@@ -17,7 +17,8 @@ the read-only start (`start --read-only`) and its line in the docstring; in the 
 ## Purpose
 After this node noodlebot can review one PR at one head with the reviewer App, the way spockbot reviews a GitLab merge
 request. It reuses spockbot's design, not its code. `scheduler/reviewer.py` lists the PRs that are eligible for a
-review: the owner's and the bot's, from a branch of the repository itself. For one PR it prepares a job folder of context and a detached worktree at the head. It validates the review
+review: the owner's and n00dl3b0t's own (by its App login exactly, which the loop knows from its own setup and never
+takes from the PR; no other bot's), from a branch of the repository itself. For one PR it prepares a job folder of context and a detached worktree at the head. It validates the review
 session's JSON review with a `draft` command, and it posts the review through G12's reviewer profile only if the PR is
 still at the head that was reviewed. The session itself runs read-only and holds no forge credential. The verdict
 follows the findings, the body's first line comes from code, and the owner's decisions (frozen-line approvals, scope,
@@ -32,12 +33,17 @@ runs it from the loop.
     (the head first seen less than the settle time ago, `--settle`, default 600 s, kept in `review/<N>/seen`) and
     `session live` (a live `session.pid` in the PR's unit: `pr/<N>`, `node/<ID>` for a `node/<ID>-*` branch,
     `issue/<N>` for a `spec/triage-<N>-*` branch, `adopt/*` for a `spec/adopt*` branch) each wait. The owner's PRs and
-    every kind of bot PR are listed alike.
+    n00dl3b0t's PRs of every kind (spec, node, triage, update, adoption) are listed alike.
   - Only a PR whose head branch is in the base repository (`fork` false) and whose author is the owner (`is_owner`,
-    not a bot) or the bot (a bot author, as the loop tells its own PRs today) can be `eligible`. Any other PR, a
-    fork's PR by the owner or the bot included, gets `outside author`, and `prepare` refuses it (exit 1, nothing
-    fetched or run): a case lists a stranger's PR from a branch of the repository and a fork's PR by the owner, and
-    both get `outside author`.
+    not a bot) or exactly n00dl3b0t's App login can be `eligible`. That login is `--bot-login LOGIN`, which the loop
+    reads from its own setup (S17); it is never taken from a PR, and a bot author is not enough. Any other author,
+    bot or human, and a fork's PR by the owner or n00dl3b0t, gets `outside author`, and `prepare` (given the same
+    `--bot-login`) refuses it (exit 1, nothing fetched or run). Cases with `--bot-login n00dl3b0t[bot]`, each also run through `prepare`: a stranger's
+    PR from a branch of the repository, a fork's PR by the owner, a `dependabot[bot]` PR from a branch of the
+    repository and a PR by another App's bot login (`other-app[bot]`) all get `outside author`; a PR by
+    `n00dl3b0t[bot]` with `--bot-login n00dl3b0t[bot]` is `eligible`. Without `--bot-login` (or with an empty one)
+    no bot PR is eligible, n00dl3b0t's included: each gets `bot login unknown`, while the owner's PRs are eligible
+    as before.
   - `prepare N` writes the job folder `review/<N>/<sha>/context/`: `pr.md` (title and body), `diff.patch` (head against
     its merge base with the base branch), `commits.txt`, `discussion.md` (every review, line comment and conversation
     comment so far, with author and head), `ci.json` (the runs and jobs at the head, with conclusions and the failing
@@ -47,7 +53,7 @@ runs it from the loop.
     at the head under `$NOODLEBOT_DATA/worktrees/<name>/review-<N>`, fetched from `pr head-ref`.
   - `checks.md` holds each regime check with its command, exit code and output. The checkers are the deployed
     noodlebot's, `plugin/skills/node/` next to `reviewer.py` (the loop keeps that checkout on `main`), never the
-    head's, and they run with every `NOODLEBOT_FORGE*` variable and every variable whose name holds `TOKEN` removed
+    head's, run with `python3 -I` (so no module of the head's tree is imported) and with every `NOODLEBOT_FORGE*` variable and every variable whose name holds `TOKEN` removed
     from their environment: a case seeds a head whose `plugin/skills/node/check-*.py` files write a marker file and print a
     marker line, and neither the file nor the line appears, while `checks.md` names the deployed checkers' paths. For a PR that changes only spec files
     (by `check-spec-diff.py`): `check-regime.py`, `check-coverage.py` and `check-spec-diff.py`, at the head and on the
@@ -59,7 +65,8 @@ runs it from the loop.
     that exists at the merge base, each line once (U05's kind (a)). The frozen paths are the paths in backticks of the
     sentence that names `the frozen paths` in the "Building a node" section of `AGENTS.md` at the base branch (for
     noodlebot `*.test.sh` and `scheduler/testdata/`), never the head's copy. A PR that changes only spec files counts 0;
-    for any other PR with no such sentence the count is `"unreadable"`. Cases: a head that changes one line and removes
+    for any other PR with no such sentence the count is `"unreadable"`, and `checks.md` says `the base's AGENTS.md names
+    no frozen paths`. Cases: a head that changes one line and removes
     another of an existing `*.test.sh` counts 2, one that only adds a new test file counts 0, one that also changes the
     head's `AGENTS.md` sentence is counted with the base's, and a base `AGENTS.md` without the sentence gives
     `"unreadable"`.
@@ -94,8 +101,12 @@ runs it from the loop.
     reason; nothing the reviewer posts asks for a re-run. Its inline comments are the findings on diff lines, and a finding outside the diff is
     a line of the body with a link to that line at `<sha>` (`repo url`).
   - The body's first line is written by code: exactly `Approved at <sha>.`, `Changes requested at <sha>.`, or, for a
-    `COMMENT`, `Ready at <sha> apart from the owner's approval of its frozen test lines.` or `Needs the owner's decision
-    at <sha>: <reasons>.`. A first line the session wrote is never the body's first line.
+    `COMMENT`, the first of these that holds: `Needs the owner's decision at <sha>: <reasons>.` (an `owner_decision`);
+    `Ready at <sha> apart from the owner's approval of its frozen test lines.` (a count above 0); `Not approved at
+    <sha>: the base's AGENTS.md names no frozen paths, so the frozen-line count could not be made.` (the code's count
+    `"unreadable"`); `Not approved at <sha>: the frozen-line count of its last Fresh review could not be read.` (that
+    review's count `"unreadable"`, U07). A case for each of the two `"unreadable"` lines checks that the body's first
+    line is that line and not the `Ready at` one. A first line the session wrote is never the body's first line.
   - Earlier threads marked `addressed` get one reply naming `<sha>` and are resolved (a reply only, when another author
     already resolved it), `outstanding` ones stay open, an `outstanding` thread another author resolved is a line of
     the body with its link, and an earlier `REQUEST_CHANGES` review of the reviewer's is dismissed when the new review
@@ -103,7 +114,8 @@ runs it from the loop.
   - `post N <sha> --no-verdict` posts one `COMMENT` review at `<sha>` whose first line is `No verdict at <sha>: the
     review session gave no valid review; this head is left to the owner.`, records it, and posts nothing when called
     again at that head.
-  - `record.json` holds the verdict, the event and the review's state and head as read back with `pr reviews`. No body,
+  - `record.json` holds the verdict, the event, the body's first line and the review's state and head as read back
+    with `pr reviews`. No body,
     comment or reply the reviewer posts holds a line beginning `Frozen lines approved`. Every write goes through the
     reviewer profile (the fake `gh` sees the reviewer's marker token on each call and no other).
 - `scheduler/harness-s16.test.sh` (new): a read-only start of the Claude Code backend, as the fake `claude` records it,
@@ -123,11 +135,12 @@ runs it from the loop.
   `owner_decision`. Each case checks one statement within one sentence or one window of lines.
 
 ## Changes
-1. **Eligibility.** `reviewer.py candidates --repo --state --settle` gives each open PR's state as the tests above
-   say: only the owner's and the bot's PRs from a branch of the repository itself can be eligible. It writes only
+1. **Eligibility.** `reviewer.py candidates --repo --state --settle --bot-login` gives each open PR's state as the
+   tests above say: only the owner's PRs and the PRs of the exact login `--bot-login` names, from a branch of the
+   repository itself, can be eligible; without that login no bot PR is. It writes only
    `review/<N>/seen` (the first time a head was seen). *S16-AC-1.*
-2. **Preparation.** `reviewer.py prepare N` writes the job folder and the worktree. The regime checks run in code,
-   with the deployed checkers and no forge variable, and their results and the frozen-line count go into `checks.md`
+2. **Preparation.** `reviewer.py prepare N` writes the job folder and the worktree. It refuses a PR `candidates` would not
+   make eligible. The regime checks run in code, with the deployed checkers under `python3 -I` and no forge variable, and their results and the frozen-line count go into `checks.md`
    for the session to judge. *S16-AC-2, S16-AC-3, S16-AC-6.*
 3. **The read-only start.** `harness.py start --read-only` starts a session that may read and run commands but not
    edit, change refs, reach the forge or read or run the credentials and the forge CLI. The Claude Code backend maps it
@@ -140,17 +153,18 @@ runs it from the loop.
 6. **`post`.** It re-reads the PR, composes the review in code, posts it through the reviewer profile, answers and
    resolves the reviewer's own earlier threads, and writes `record.json` from the forge's answer. The jobs named in
    `ci` become body lines. The event is a `COMMENT` when any of the three frozen-line counts is above 0 or
-   unreadable without the owner's approval at the head. *S16-AC-5, S16-AC-6, S16-AC-9.*
+   unreadable without the owner's approval at the head, and its first line names which: an unreadable count gets a
+   line of its own, never the `Ready at` one. *S16-AC-5, S16-AC-6, S16-AC-9.*
 7. **No verdict.** `post --no-verdict` posts the one note S17 asks for after the second failed attempt at a head.
    *S16-AC-8.*
 
 ## Gate
-- **S16-AC-1** — `reviewer.py candidates` lists an open, non-draft PR at a head with no reviewer review as `eligible` once the head is settled and CI at it has finished, and gives `draft PR`, `settling`, `CI running` or `session live` (a live session on the PR's unit) for each such case; a PR the reviewer has reviewed at its head is not listed; the owner's PRs are listed like the bot's; a PR from a fork, or by an author who is neither the owner nor the bot, gets `outside author` and is never eligible, and `prepare` refuses it with nothing fetched or run. *Verify:* `sh scheduler/reviewer.test.sh`.
-- **S16-AC-2** — `reviewer.py prepare N` writes `pr.md`, `diff.patch`, `commits.txt`, `discussion.md`, `ci.json`, `prior.json` (every thread the reviewer started that `post` has not marked addressed, resolved or not) and `checks.md` under `review/<N>/<sha>/context/` and a detached worktree at the head; the checkers it runs are the deployed noodlebot's `plugin/skills/node/` copies, never the head's (a head with changed `check-*.py` files that leave a marker leaves none), with no `NOODLEBOT_FORGE*` or `*TOKEN*` variable in their environment; and `checks.md` records the spec checkers at the head and merged onto the base for a spec-only PR, the RED and GREEN commits, the head of the last `Fresh review` and `check-owns-diff.py` (with ownership) for a node PR, and closing keywords, the CI result and the frozen-line count made in code (the `-` lines of existing files under the frozen paths named by the base's `AGENTS.md`, or `"unreadable"` without them) for every PR. *Verify:* `sh scheduler/reviewer.test.sh`.
+- **S16-AC-1** — `reviewer.py candidates` lists an open, non-draft PR at a head with no reviewer review as `eligible` once the head is settled and CI at it has finished, and gives `draft PR`, `settling`, `CI running` or `session live` (a live session on the PR's unit) for each such case; a PR the reviewer has reviewed at its head is not listed; the owner's PRs are listed like n00dl3b0t's; only a PR from a branch of the repository itself whose author is the owner or exactly the `--bot-login` login can be eligible, so with `--bot-login n00dl3b0t[bot]` a PR from a fork, a `dependabot[bot]` PR or another App's bot PR from a branch of the repository, or a stranger's PR gets `outside author`, a `n00dl3b0t[bot]` PR with `--bot-login n00dl3b0t[bot]` is eligible, and without `--bot-login` no bot PR is eligible (`bot login unknown`) while the owner's still are; `prepare` refuses every PR that is not eligible with nothing fetched or run. *Verify:* `sh scheduler/reviewer.test.sh`.
+- **S16-AC-2** — `reviewer.py prepare N` writes `pr.md`, `diff.patch`, `commits.txt`, `discussion.md`, `ci.json`, `prior.json` (every thread the reviewer started that `post` has not marked addressed, resolved or not) and `checks.md` under `review/<N>/<sha>/context/` and a detached worktree at the head; the checkers it runs are the deployed noodlebot's `plugin/skills/node/` copies under `python3 -I`, never the head's (a head with changed `check-*.py` files that leave a marker leaves none), with no `NOODLEBOT_FORGE*` or `*TOKEN*` variable in their environment; and `checks.md` records the spec checkers at the head and merged onto the base for a spec-only PR, the RED and GREEN commits, the head of the last `Fresh review` and `check-owns-diff.py` (with ownership) for a node PR, and closing keywords, the CI result and the frozen-line count made in code (the `-` lines of existing files under the frozen paths named by the base's `AGENTS.md`, or `"unreadable"` without them) for every PR. *Verify:* `sh scheduler/reviewer.test.sh`.
 - **S16-AC-3** — The review session's environment, argv and prompt hold no forge credential (a marker token reaches none of them, and no `GH_TOKEN`, `NOODLEBOT_FORGE*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*` or `GIT_CONFIG*` variable is set), its read-only start denies edits, ref-changing git commands, `gh`, `curl`, reading or running anything under `~/.config/noodlebot/` (`token`, `reviewer-token` and `oauth-token` among them) and reading or running `scheduler/forge-cli.sh` and `scheduler/forge.py` of any checkout, and its context and prompt hold nothing from a node session's state folder. *Verify:* `sh scheduler/harness-s16.test.sh` and `sh scheduler/reviewer.test.sh`.
 - **S16-AC-4** — `draft` writes `review.json` only for a valid review and rejects with a message naming each problem a verdict that does not follow the findings, an anchor neither on a diff line nor marked outside the diff, an earlier thread without a status, a failing CI job not named, a failed check without a blocker and a line beginning `Frozen lines approved`. *Verify:* `sh scheduler/reviewer-draft.test.sh`.
 - **S16-AC-5** — `post` posts nothing when the PR's head moved or the PR closed; otherwise it posts one review at the reviewed head with the findings on diff lines inline and the others as body lines linked at that head, whose first line is written by code (`Approved at <sha>.` or `Changes requested at <sha>.`), replies to and resolves the reviewer's earlier threads marked addressed (only replying where another author resolved one) and gives an outstanding one another author resolved as a linked body line, and writes `record.json` with the state and head read back from the forge, every write going through the reviewer profile. *Verify:* `sh scheduler/reviewer-post.test.sh`.
-- **S16-AC-6** — A PR whose frozen test lines change at the head (the count `prepare` made in code, the review's count, or the last `Fresh review`'s count, any of them above 0 or `"unreadable"`; a case with only the code's count above 0 included) without the owner's `Frozen lines approved at <sha>` comment at that head, or whose review names an owner decision, gets a `COMMENT` review whose first line says so, never an approval, the reviewer's earlier `REQUEST_CHANGES` review is dismissed, and nothing the reviewer posts holds a line beginning `Frozen lines approved`. *Verify:* `sh scheduler/reviewer-post.test.sh`.
+- **S16-AC-6** — A PR whose frozen test lines change at the head (the count `prepare` made in code, the review's count, or the last `Fresh review`'s count, any of them above 0 or `"unreadable"`; a case with only the code's count above 0 included) without the owner's `Frozen lines approved at <sha>` comment at that head, or whose review names an owner decision, gets a `COMMENT` review whose first line says which (an unreadable count its own line, `Not approved at <sha>: the base's AGENTS.md names no frozen paths, so the frozen-line count could not be made.` or `Not approved at <sha>: the frozen-line count of its last Fresh review could not be read.`, never the `Ready at` line), never an approval, the reviewer's earlier `REQUEST_CHANGES` review is dismissed, and nothing the reviewer posts holds a line beginning `Frozen lines approved`. *Verify:* `sh scheduler/reviewer-post.test.sh`.
 - **S16-AC-7** — `scheduler/unattended-review.md` points the session at the job folder and the repository's own regime, submits only through `draft`, runs RED and GREEN only where cheap and bounded, names an unrelated failing CI job with its check, run and job ids and why it is timing-related without asking for a re-run, answers no questions and marks scope, money, deletion and outward-facing changes as the owner's decision. *Verify:* `sh scheduler/unattended-review.test.sh`.
 - **S16-AC-8** — `post N <sha> --no-verdict` posts one `COMMENT` review at `<sha>` whose first line is the no-verdict line written by code, records it, and a second call at that head posts nothing. *Verify:* `sh scheduler/reviewer-post.test.sh`.
 - **S16-AC-9** — A failing CI job the review names in `ci` (judged unrelated to the PR) is one `minor` finding: `draft` accepts `approve` for a review whose only failing jobs are named there and that has no blocker, major or outstanding thread, rejects `request_changes` for it and rejects a `ci` entry lacking its check, run id, job id or reason or naming a job that is not failing; `post` then posts `APPROVE` at the red head with one body line per such job giving its check, run id, job id and reason, and nothing the reviewer posts asks for a re-run. *Verify:* `sh scheduler/reviewer-draft.test.sh` and `sh scheduler/reviewer-post.test.sh`.
@@ -165,9 +179,17 @@ runs it from the loop.
   the loop's user, `~/.config/noodlebot/token` prints n00dl3b0t's token to whoever runs it, and `forge-cli.sh` uses it
   by itself when no token script variable is set. Code the session runs (the PR's tests in RED and GREEN, an
   interpreter) is not bound by the deny list. What keeps a stranger's code away from the token is that only the
-  owner's and the bot's PRs from the repository itself are ever reviewed. Reviewing anyone else's PR would need the
+  owner's and n00dl3b0t's PRs from the repository itself are ever reviewed, n00dl3b0t's told by its exact App login
+  from the loop's own setup. Reviewing anyone else's PR would need the
   session isolated by the operating system (another user or a container with no access to `~/.config/noodlebot/`),
   which is a separate decision of the owner's.
+- No other bot's PR is reviewed: dependabot's and other Apps' PRs, even from branches of the repository itself, get
+  `outside author`, and the owner reviews them. Until n00dl3b0t's login is set up (S17), none of n00dl3b0t's PRs is
+  reviewed either, and the status issue says so.
+- A repository whose base `AGENTS.md` has no sentence naming `the frozen paths` (stele-browser and tuckermclean.com
+  today) gives every node PR an `"unreadable"` count, so the reviewer can never approve one there: it posts a
+  `COMMENT` saying the count could not be made. That repository needs the sentence before the reviewer can approve
+  its PRs, or the owner's `Frozen lines approved at <sha>` comment at each head.
 - An approval at a red head rests on the session's judgement that the failure is unrelated. The body names each such
   job with its ids and reason, so the owner sees it before merging, and the auto-gate (issue #175) never treats a red
   CI as green: a flake leaves the PR waiting there, and filing the flake issue is issue #275's.

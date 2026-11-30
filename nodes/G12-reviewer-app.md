@@ -14,7 +14,7 @@ or a new part file that `scheduler/forges/github.py` compiles), those operations
 `fakegh.py` and their fixtures), reviews with a head and inline comments, dismissals, the draft flag, a PR's head ref
 and a second identity; `scheduler/forge-g12.test.sh` (new) and its line in the `Makefile`'s `TESTS`; in `README.md`,
 a new section "The reviewer App" (its settings, its install steps, `~/.config/noodlebot/reviewer-token` and
-`~/.config/noodlebot/reviewer-login`);
+`~/.config/noodlebot/reviewer-login`, and n00dl3b0t's own login file `~/.config/noodlebot/login`);
 `scheduler/readme-g12.test.sh` (new) and its line in the `Makefile`'s `TESTS`.
 **Resolves:** #259
 
@@ -65,7 +65,10 @@ unchanged. The README tells the owner how to create and install the App.
   the install on the repositories in `~/.config/noodlebot/repos`, the token script `~/.config/noodlebot/reviewer-token`
   (mode 700, printing the installation token for `<owner/name>` as the existing token script does), the login file
   `~/.config/noodlebot/reviewer-login` (holding the App's `<slug>[bot]` login), and what the reviewer does until the
-  script works and until the login file exists. The "Reviewing and merging
+  script works and until the login file exists. It names n00dl3b0t's own login file `~/.config/noodlebot/login`
+  (next to `token`, holding n00dl3b0t's App login, `n00dl3b0t[bot]` here), says that the reviewer reviews only the
+  owner's PRs and the PRs of that exact login, so until the file exists it reviews only the owner's, and says that
+  no other bot's PR (dependabot's or another App's) is ever reviewed, so the owner reviews those. The "Reviewing and merging
   PRs" section's principle line (written by #259's spec change) carries principle 1's wording as `SPEC.md` §1 has it, so
   the two cannot drift apart. Each case checks one statement within one sentence
   or one window of lines.
@@ -89,13 +92,15 @@ unchanged. The README tells the owner how to create and install the App.
    webhook, the permissions above), its install on the repositories in `~/.config/noodlebot/repos`, the token script
    and the login file, which holds the App's `<slug>[bot]` login. It says that until the script works the reviewer
    logs `no reviewer App token; nothing reviewed`, and until the login file exists `no reviewer App login; nothing
-   reviewed`, and nothing else is held up. *G12-AC-4.*
+   reviewed`, and nothing else is held up. It names n00dl3b0t's own login file `~/.config/noodlebot/login` (its App
+   login, `n00dl3b0t[bot]` here): the reviewer reviews only the owner's PRs and that login's, only the owner's until
+   the file exists, and never another bot's (dependabot's or another App's), which the owner reviews. *G12-AC-4.*
 
 ## Gate
 - **G12-AC-1** — `pr review` creates one review at the given head with its inline comments and `pr reviews` reads it back with that head; an inline comment outside the diff fails the call and leaves no review; `pr dismiss-review` dismisses a review; `pr view` and `pr list` give `draft` and `fork`; `pr head-ref` gives a ref `git fetch` reads the PR's head from; the same from the GitHub backend over the fake `gh` and from the fake forge, through the interface and the CLI, with the README's rows filled; and every argument of the new operations has its accepted form in G11's check, so G11's sweep passes over them. *Verify:* `sh scheduler/forge-g12.test.sh` and `sh scheduler/forge-g11.test.sh`.
 - **G12-AC-2** — Under `NOODLEBOT_FORGE_PROFILE=reviewer` every write outside `pr review`, `pr reply`, `pr resolve-thread` and `pr dismiss-review` (merge, push, label, issue, PR edit or comment, CI rerun among them) exits 4 naming the operation with no call sent and the fake world unchanged, and a reply, resolve or dismiss of an item the reviewer's login did not write, or any reply, resolve or dismiss while the login file is missing or empty, exits 4 the same way. *Verify:* `sh scheduler/forge-g12.test.sh`.
 - **G12-AC-3** — The reviewer profile's token comes only from its own token script, appears in no argv, output, log or error text, and a missing or failing script exits 1 with `no reviewer App token` without using the default profile's token; the default profile and the existing conformance suite are unchanged. *Verify:* `sh scheduler/forge-g12.test.sh` and `sh scheduler/forge.test.sh`.
-- **G12-AC-4** — `README.md` gives the reviewer App's exact permissions, its install steps, its token script and login file (holding the App's `<slug>[bot]` login) and what happens until the script and the login file are there, and its "Reviewing and merging PRs" line carries principle 1 as `SPEC.md` §1 has it. *Verify:* `sh scheduler/readme-g12.test.sh`.
+- **G12-AC-4** — `README.md` gives the reviewer App's exact permissions, its install steps, its token script and login file (holding the App's `<slug>[bot]` login) and what happens until the script and the login file are there, n00dl3b0t's own login file `~/.config/noodlebot/login` (only the owner's PRs are reviewed until it exists), that no other bot's PR is reviewed so the owner reviews dependabot's and other Apps' PRs, and its "Reviewing and merging PRs" line carries principle 1 as `SPEC.md` §1 has it. *Verify:* `sh scheduler/readme-g12.test.sh`.
 - **G12-AC-5** — An unset or empty `NOODLEBOT_FORGE_PROFILE` is the default profile, and any other value but `reviewer` exits 2 with `unknown forge profile <value>` before any call, on the GitHub backend over the fake `gh` and on the fake forge. *Verify:* `sh scheduler/forge-g12.test.sh`.
 
 ## Risks
