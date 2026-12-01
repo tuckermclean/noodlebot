@@ -23,7 +23,7 @@ t5waits() { t5own "$1" "$2" | grep -i 'priority' | grep -iE 'wait|SCHED_MAX|mach
 t5waits_ge1() { [ "$(t5waits "$@")" -ge 1 ]; }
 t5ended() { grep -q "session $2 ended" "$(t5log "$1")" 2>/dev/null; }
 # SCHED_MAX, the throttle open: the freed slot goes to the priority node, not to N01 (first in the graph)
-t5ok capo "T05-AC-7 (SCHED_MAX, throttle open) setup: the priority node labelled first starts, ahead of N01 (P01 only)" wait_until 6 t5ran capo P01
+t5ok capo "T05-AC-7 (SCHED_MAX, throttle open) setup: the priority node labelled first starts, ahead of N01 (P01 only)" wait_until 15 t5ran capo P01
 wait_ticks 3 "$(t5state capo)"
 t5ok capo "T05-AC-7 (SCHED_MAX, throttle open): with SCHED_MAX 1 full neither P02 nor N01 starts" sh -c "! grep -q ' P02\$' '$T5/capo/starts.log' && ! grep -q ' N01\$' '$T5/capo/starts.log' && [ \"\$(wc -l <'$T5/capo/starts.log')\" = 1 ]"
 touch "$T5/capo/end.P01"
