@@ -21,6 +21,8 @@ for t in rsa rsb rsc; do
 	printf '{"type":"system","subtype":"init","session_id":"sid-7"}\n{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":%s,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":1.0,"resetsAt":%s,"status":"rejected"}}},"session_id":"sid-7"}\n' "$reset" "$reset" >"$sd/session.jsonl"
 	mkdir -p "$T5/$t/fake"
 	printf '#!/bin/sh\nwhile :; do sleep 0.2; done\n' >"$T5/$t/fake/run-session.sh"; chmod +x "$T5/$t/fake/run-session.sh"
+	# like the real run-session.sh: when its child (what stop_idle TERMs) or it is stopped, it writes session.rc
+	printf '#!/bin/sh\ntrap '"'"'echo 143 >"%s/session.rc"; exit 143'"'"' TERM\nwhile :; do sleep 0.2 || { echo 143 >"%s/session.rc"; exit 143; }; done\n' "$sd" "$sd" >"$T5/$t/fake/run-session.sh"
 	( cd "$T5/$t/data/worktrees/$t/pr-7" && exec "$T5/$t/fake/run-session.sh" "$T5/$t/data/worktrees/$t/pr-7" claude "/noodlebot:triage --feedback 7" ) </dev/null >/dev/null 2>&1 &
 	echo $! >"$sd/session.pid"; pids+=("$!")
 	if [ $t = rsb ]; then printf 'PR: 7\nBranch: spec/triage-11-plan\n' >"$sd/FEEDBACK.md"
