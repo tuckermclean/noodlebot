@@ -269,6 +269,13 @@ ok "T05-AC-3: hard is true when the 7-day window is rejected" test "$(hard)" = T
 usage 1 0.40 0.75 rejected
 ok "T05-AC-3: hard is true when a window is rejected together with the soft reasons" test "$(hard)" = True
 ok "T05-AC-3: the printed line is unchanged (rejected with soft reasons)" test "$out" = "hold: five-hour window rejected; 5-hour window projected to reach 200% before it resets (limit 90%); 7-day window 75% used at 57% of the week (more than 10% ahead of pace)"
+usage 0 0.05 0.30 allowed_warning
+ok "T05-AC-3: a 5-hour allowed_warning window holds" test "$rc" = 0 -a "$(held)" = True
+ok "T05-AC-3: hard is true for a 5-hour allowed_warning hold" test "$(hard)" = True
+ok "T05-AC-3: the printed line is unchanged (5-hour allowed_warning)" test "$out" = "hold: five-hour window allowed_warning"
+usage 0 0.05 0.30 allowed allowed_warning
+ok "T05-AC-3: a 7-day allowed_warning alone is no hold" test "$rc" = 0 -a "$(held)" = False
+ok "T05-AC-3: hard is absent for a 7-day allowed_warning alone" test "$(hard)" = absent
 usage 0 0.05 0.30
 ok "T05-AC-3: no hold: hold is false" test "$rc" = 0 -a "$(held)" = False
 ok "T05-AC-3: hard is absent with no hold" test "$(hard)" = absent
