@@ -38,6 +38,9 @@ TESTS = \
 	scheduler/loop-t05-max.test.sh \
 	scheduler/loop-t05-open.test.sh \
 	scheduler/loop-t05-machine.test.sh \
+	scheduler/loop-t05-stall.test.sh \
+	scheduler/loop-t05-resume.test.sh \
+	scheduler/loop-t05-kinds.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/status-t04.test.sh \
 	scheduler/api-s08.test.sh \
