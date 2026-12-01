@@ -8,6 +8,7 @@ DIR/<repo>/{node,issue,pr,adopt}/* sessions whose log changed in the last 7 days
 DIR/usage.json. Within a window usage only grows, so the current reading of a window is the highest
 utilization among the readings with the latest reset time; no timestamps are needed.
 
+usage.json also has `hard`: true when a window is not "allowed" (a rejected window), false when every reason is soft, absent with no hold.
 It holds new sessions (running ones are never stopped) when:
 - a window's status is not "allowed", except a 7-day window that is only "allowed_warning" (the owner's
   decision: the weekly warning does not hold new sessions; a rejected 7-day window still holds);
@@ -90,12 +91,13 @@ def main():
         samples.append([now, five["utilization"], five["resetsAt"]])
     samples = [s for s in samples if s[0] >= now - FIVE_H][-60:]
 
-    hold, why, proj = [], [], None
+    hold, why, proj, hard = [], [], None, False
     for name, w in win.items():
         if name == "seven_day" and w["status"] == "allowed_warning":
             continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
         if w["resetsAt"] > now and w["status"] != "allowed":
             hold.append("%s window %s" % (name.replace("_", "-"), w["status"]))
+            hard = True   # a rejected window: the plan's limit is reached
     if five and five["resetsAt"] > now:
         u, left = five["utilization"], five["resetsAt"] - now
         recent = [s for s in samples if s[0] >= now - 1800]
@@ -119,6 +121,7 @@ def main():
 
     state = {"updated": now, "windows": win, "samples5h": samples, "projected5h": proj, "weekElapsed": pace,
              "hold": bool(hold), "reason": "; ".join(hold) if hold else "", "summary": "; ".join(why) or "no reading yet",
+             **({"hard": hard} if hold else {}),
              "limits": {"five_hour": lim5, "seven_day_margin": margin7, "seven_day_pace": pace7}}
     with open(path + ".tmp", "w") as f:
         json.dump(state, f, indent=1)
