@@ -30,6 +30,10 @@ TESTS = \
 	scheduler/priority.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/loop-t04.test.sh \
+	scheduler/loop-t05.test.sh \
+	scheduler/loop-t05-units.test.sh \
+	scheduler/loop-t05-order.test.sh \
+	scheduler/loop-t05-budget.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/status-t04.test.sh \
 	scheduler/api-s08.test.sh \
