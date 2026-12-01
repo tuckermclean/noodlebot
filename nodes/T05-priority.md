@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | T01, T04, S07, S13, P03, L01, U01 | none | L |
 
-**Owns:** `scheduler/priority.py` (new), `scheduler/priority.test.sh` (new), `scheduler/loop-t05*.test.sh` (new), `scheduler/report-t05.test.sh` (new), `scheduler/api-t05.test.sh` (new); in `scheduler/loop.sh`, the priority step and the priority starts past the throttle; in `scheduler/usage.py`, the `hard` field of `usage.json` in `scheduler/report.py`, the **Priority:** line of the status issue's Usage section; in `scheduler/api.py`, the priority control; in `README.md`, the priority rows of the "When to step in" table and the API section; the Makefile's `TESTS` entries for the new test files.
+**Owns:** `scheduler/priority.py` (new), `scheduler/priority.test.sh` (new), `scheduler/loop-t05*.test.sh` (new), `scheduler/testdata/lib/loop-t05*` (new), `scheduler/report-t05.test.sh` (new), `scheduler/api-t05.test.sh` (new); in `scheduler/loop.sh`, the priority step and the priority starts past the throttle; in `scheduler/usage.py`, the `hard` field of `usage.json`; in `scheduler/report.py`, the **Priority:** line of the status issue's Usage section; in `scheduler/api.py`, the priority control; in `README.md`, the priority rows of the "When to step in" table and the API section; the Makefile's `TESTS` entries for the new test files.
 **Resolves:** #297
 
 ## Purpose
