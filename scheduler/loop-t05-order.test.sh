@@ -20,13 +20,15 @@ t5loop ordh; t5loop ordo
 # t5before <tag> <ID> <ID>: the first one's start event comes before the second's
 t5before() { local a b; a=$(t5sline "$1" "$2"); b=$(t5sline "$1" "$3"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
 t5first() { local a b; a=$(grep -n "$2" "$T5/$1/starts.log" | head -n1 | cut -d: -f1); b=$(grep -n "$3" "$T5/$1/starts.log" | head -n1 | cut -d: -f1); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
+# t5first_wait: t5first once both sessions are in starts.log (the fake claude writes it a moment after the start event)
+t5first_wait() { export T5; wait_until 6 sh -c 'grep -q "$2" "$T5/$1/starts.log" && grep -q "$3" "$T5/$1/starts.log"' _ "$@" && t5first "$@"; }
 t5both() { t5began "$1" P01 && t5began "$1" P02; }
 t5all() { t5began "$1" P01 && t5began "$1" P02 && t5began "$1" N01; }
 
 t5ok ordh "T05-AC-8 (throttle holding) setup: the throttle engages" wait_until 15 grep -q 'throttle engaged' "$(t5log ordh)"
 t5ok ordh "T05-AC-8 (throttle holding): both priority nodes start" wait_until 15 t5both ordh
 t5ok ordh "T05-AC-8 (throttle holding): P02, whose issue the owner labelled first, starts before P01" t5before ordh P02 P01
-t5ok ordh "T05-AC-8 (throttle holding): and its session started before P01's" t5first ordh ' P02$' ' P01$'
+t5ok ordh "T05-AC-8 (throttle holding): and its session started before P01's" t5first_wait ordh ' P02$' ' P01$'
 t5ok ordh "T05-AC-8 (throttle holding): both have a priority start line" sh -c "grep -q 'P02: priority start despite' '$(t5log ordh)' && grep -q 'P01: priority start despite' '$(t5log ordh)'"
 wait_ticks 3 "$(t5state ordh)"
 t5ok ordh "T05-AC-8 (throttle holding): the node whose issue is not priority does not start within 3 ticks" t5notran ordh N01

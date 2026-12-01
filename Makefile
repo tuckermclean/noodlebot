@@ -31,9 +31,13 @@ TESTS = \
 	scheduler/usage.test.sh \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t05.test.sh \
-	scheduler/loop-t05-units.test.sh \
+	scheduler/loop-t05-triage.test.sh \
+	scheduler/loop-t05-adopt.test.sh \
+	scheduler/loop-t05-feedback.test.sh \
 	scheduler/loop-t05-order.test.sh \
-	scheduler/loop-t05-budget.test.sh \
+	scheduler/loop-t05-max.test.sh \
+	scheduler/loop-t05-open.test.sh \
+	scheduler/loop-t05-machine.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/status-t04.test.sh \
 	scheduler/api-s08.test.sh \
