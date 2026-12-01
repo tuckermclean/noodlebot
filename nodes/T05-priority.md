@@ -10,7 +10,7 @@
 ## Purpose
 After this node the owner can mark work as priority, so that it goes ahead while the throttle holds everything else, instead of loosening the throttle for all work. The mark is the owner's label `noodlebot-priority` on a unit's home issue (U01): the issue a triage works on, the issue a node's spec **Resolves:**, an adoption's issue. Every unit whose home issue is open and carries the owner's label is a **priority unit**: its triage, its node builds and retries, its feedback rounds and its updates. The mark ends when the owner removes the label or the issue closes (the loop closes a home issue itself once every node resolving it is merged, U01). P03's release starts one node past the throttle once; priority holds for the issue's whole flow and covers every kind of unit.
 
-A priority unit starts while the throttle holds for a **soft** reason only: the 5-hour window projected past `USAGE_5H_LIMIT`, or the 7-day window ahead of pace (T03, T04). It does not start while a usage window is rejected (the plan's limit is reached: nothing can run), and it never passes `SCHED_MAX`, the machine budget (`SCHED_MACHINE_MAX`, S13) or any hold that protects the machine. Priority units skip the start queue (S07), like a released node, in the order the owner marked them.
+A priority unit starts while the throttle holds for a **soft** reason only: the 5-hour window projected past `USAGE_5H_LIMIT`, or the 7-day window ahead of pace (T03, T04). It does not start while a usage window is rejected (the plan's limit is reached: nothing can run), and it never passes `SCHED_MAX`, the machine budget (`SCHED_MACHINE_MAX`, S13) or any hold that protects the machine. Priority units skip the start queue (S07), like a released node, in the order the owner marked them, whatever their kind (an earlier-marked issue's triage goes before a later-marked issue's node). A priority unit whose start fails never holds back the loop's other units.
 
 ## Tests
 - `scheduler/priority.test.sh` (new): `priority.py` against a fake forge (G04's fake), every case offline.
@@ -47,5 +47,5 @@ A priority unit starts while the throttle holds for a **soft** reason only: the 
 - Priority spends the week's budget on purpose: every priority unit can run while the weekly pace hold protects the rest, so many priority issues at once can still run the week out. The status issue's **Priority:** line shows what passed the hold.
 - A rejected window still stops everything: priority cannot buy usage the plan does not have.
 - The mark lives on the home issue, so it covers every unit of that issue, including the nodes a triage plans from it. To prioritise one node of a multi-node issue only, use P03's release.
-- `priority.py sync` adds forge calls each tick (one list call, and one events call per labelled issue); with no labelled issue it is one list call.
+- `priority.py sync` adds forge calls each tick: the label list, the labelled-issue list, and one events call per labelled issue; with no labelled issue it is two calls.
 - An issue labelled before this node lands counts only once the loop runs it; labels added by a bot never count.
