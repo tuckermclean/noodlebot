@@ -136,7 +136,7 @@ declare -A relheld=()   # released nodes the machine budget holds (their line is
 # pprio = this tick's ready nodes whose home issue is priority; pwant[key] = the place of a waiting unit's home issue; nhome = node -> home issue;
 # pwait/pseen = the waiting units whose "waits" line is said (kept while they keep waiting)
 porder=() pstart=0 preason='' psync_failed=0
-declare -A pidx=() pprio=() pwant=() nhome=() pwait=() pseen=()
+declare -A pidx=() pprio=() pwant=() nhome=() pwait=() pseen=() pdone=()
 mmax=0   # 1 when turn.py count says a machine budget is set (read once at the start; the loop does not parse SCHED_MACHINE_MAX)
 # The runtime root must not lie inside a Git working tree (sessions would load its CLAUDE.md and
 # AGENTS.md). The root may not exist yet: ask from its nearest existing ancestor.
@@ -1654,7 +1654,14 @@ unit_home() {
 		case $a in
 		"$state"/node/*) nhome_of "$(basename "$a")" ;;
 		"$state"/issue/*) REPLY=$(basename "$a") ;;
-		"$state"/pr/*) if [ -e "$a/node" ]; then nhome_of "$(cat "$a/node")"; fi ;;
+		"$state"/pr/*)
+			if [ -e "$a/node" ]; then nhome_of "$(cat "$a/node")"
+			else
+				# a spec PR: its branch (open-prs.tsv column 2, else FEEDBACK.md `Branch:`) names the home issue
+				b=$(awk -v n="$(basename "$a")" '$1 == n { r = $2 } END { print r }' "$state/open-prs.tsv" 2>/dev/null) || b=''
+				[ -n "$b" ] || b=$(sed -n 's/^Branch:[[:space:]]*//p' "$a/FEEDBACK.md" 2>/dev/null | head -n1) || b=''
+				spec_home "$b"
+			fi ;;
 		"$state"/adopt/*) adopt_home ;;
 		esac ;;
 	esac
@@ -1665,16 +1672,17 @@ prio_idx() { [ -n "${1:-}" ] && [ -n "${pidx[$1]+x}" ] || return 1; REPLY=${pidx
 # prio_sync <saw>: once a tick, after the throttle reading: priority.py sync, then porder and pstart from priority.json and usage.json.
 prio_sync() {
 	local saw=$1 n i=0 f
-	pidx=() pprio=() pwant=() nhome=() porder=() pstart=0
+	pidx=() pprio=() pwant=() nhome=() porder=() pstart=0 pdone=()
 	if ! timeout 120 python3 -I "$here/priority.py" sync --repo "$repo" --state "$state" --owner "$owner" 2>>"$state/report.log"; then
 		[ "$psync_failed" = 1 ] || say "$saw; priority.py sync failed (see report.log); going on with the last priority.json"
 		psync_failed=1
 	else psync_failed=0; fi
+	[ "$ramp" = 1 ] || return 0   # no start queue: priority changes nothing
 	while read -r n; do
 		[[ $n =~ ^[0-9]+$ ]] || continue
 		porder+=("$n"); pidx[$n]=$i; i=$((i + 1))
 	done < <(grep -o '"number": *[0-9][0-9]*' "$state/priority.json" 2>/dev/null | grep -o '[0-9][0-9]*$')
-	[ "${#porder[@]}" -gt 0 ] && [ "$throttled" = 1 ] && [ "$ramp" = 1 ] || return 0
+	[ "${#porder[@]}" -gt 0 ] && [ "$throttled" = 1 ] || return 0
 	# a soft hold only: usage.json says hold with hard false; true, or absent (unknown), starts nothing
 	f=$(dirname "$state")/usage.json
 	grep -q '"hold": *true' "$f" 2>/dev/null && grep -q '"hard": *false' "$f" 2>/dev/null && pstart=1
@@ -1718,16 +1726,19 @@ prio_ready() {
 	ready=$(printf '%s\n' "${pl[@]}" | sort -s -k1,1 | cut -d' ' -f2-)$'\n'$rest
 }
 
-# prio_round <saw>: the throttle holds softly: each waiting priority unit that is not a ready node (those are the ready loop's)
+# prio_round <saw> [place]: the throttle holds softly: each waiting priority unit that is not a ready node (those are the ready loop's)
 # takes its start with turn.py took, in priority.json's order; SCHED_MAX counts, the machine budget's exit 3 makes it wait.
+# With a place, only the units of issues marked before it (the ready loop calls so before a priority node); each unit once a tick.
 prio_round() {
-	local saw=$1 k i t a b c d e name out trc slot
+	local saw=$1 lim=${2:-999999} k i t a b c d e name out trc slot
 	local -a order=()
 	for k in "${!pwant[@]}"; do order+=("$(printf '%06d' "${pwant[$k]}") $k"); done
 	[ "${#order[@]}" -gt 0 ] || return 0
 	while read -r i k; do
+		[ "$((10#$i))" -lt "$lim" ] && [ -z "${pdone[$k]:-}" ] || continue
 		IFS='|' read -r t a b c d e <<<"${wspec[$k]:-}"
 		[ -n "$t" ] && [ "$t" != node ] || continue
+		pdone[$k]=1
 		name=$(unit_name "$k")
 		slot=0
 		case $t in triage|adopt|fbspec) slot=1 ;; update) [ -n "$e" ] || slot=1 ;; esac
@@ -1800,7 +1811,8 @@ machine_hold() {
 # open, ask for a turn and start that unit; a failed start gives the turn back and the next unit is asked for.
 # A failing turn.py is logged and starts nothing.
 queue_round() {
-	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l
+	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l narrowed=''
+	local -a rest
 	for d in "${wdir[@]}"; do keep+=("$d"); done
 	for f in "$state"/node/*/waiting "$state"/issue/*/waiting "$state"/pr/*/waiting "$state"/adopt/*/waiting; do
 		# a failed issues.py next says nothing about the issues: their records stay
@@ -1811,7 +1823,7 @@ queue_round() {
 	if [ "$throttled" != 1 ] && [ "${#pwant[@]}" -gt 0 ]; then
 		key=''
 		for d in "${!pwant[@]}"; do [ -n "$key" ] && [ "${pwant[$d]}" -ge "${pwant[$key]}" ] || key=$d; done
-		for l in "${wlist[@]}"; do [ "${l%% *}" = "$key" ] && lines=("$l"); done
+		for l in "${wlist[@]}"; do [ "${l%% *}" = "$key" ] && lines=("$l") && narrowed=$key; done
 	fi
 	out=$(printf '%s\n' "${lines[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
 		{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
@@ -1827,6 +1839,15 @@ queue_round() {
 		fi
 		turn_note=''
 		python3 -I "$here/turn.py" giveback "$key" "${targs[@]}" >/dev/null 2>&1 || { note "$saw; turn.py giveback failed; nothing more started"; return; }
+		if [ -n "$narrowed" ] && [ "$key" = "$narrowed" ]; then
+			# the priority unit failed to start: the list is made again without it, and the others are asked for in the normal order
+			rest=()
+			for l in "${wlist[@]}"; do [ "${l%% *}" = "$key" ] || rest+=("$l"); done
+			narrowed=''
+			[ "${#rest[@]}" -gt 0 ] || return
+			out=$(printf '%s\n' "${rest[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
+				{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
+		fi
 	done
 }
 
@@ -2111,6 +2132,8 @@ tick_run() {
 	while read -r id name kind; do
 		[ -n "$id" ] || continue
 		[ -e "$state/node/$id/session.pid" ] && continue   # its session is running
+		# a priority node under a soft hold: the units of earlier-marked issues start before it
+		if [ "$pstart" = 1 ] && [ -n "${pprio[$id]:-}" ]; then nhome_of "$id"; prio_idx "$REPLY" && prio_round "$saw" "$REPLY"; fi
 		# feedback work (a FEEDBACK.md, or feedback that the loop just wanted) is the feedback step's, never a plain start
 		[ -n "${wspec[$id]:-}" ] && continue
 		# (a WAITING-PR holds feedback, so the start that releases it once its spec PR is merged is not skipped)
