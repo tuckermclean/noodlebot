@@ -6,8 +6,7 @@
 
 `sync` lists the open issues labelled `noodlebot-priority`, keeps those whose label the owner added (the latest
 `labeled` event for it, by the owner, with no `unlabeled` after it) and writes
-{"version": 1, "issues": [{"number", "marked_at", "by": "label"}, ...]}, oldest mark first; entries the API
-marked ("by": "api") are kept. A forge failure keeps the last file, is reported on stderr and exits non-zero.
+{"version": 1, "issues": [{"number", "marked_at", "by": "label"}, ...]}, oldest mark first. A forge failure keeps the last file, is reported on stderr and exits non-zero.
 The forge is reached through forge.py; stdlib only.
 """
 import argparse, json, os, sys, tempfile
@@ -53,8 +52,6 @@ def sync(a):
         if m and m[0] == a.owner:
             out.append({"number": i["number"], "marked_at": m[1], "by": "label"})
     out.sort(key=lambda x: (x["marked_at"] or "", x["number"]))
-    have = {x["number"] for x in out}
-    out += [x for x in load(a.state) if x.get("by") == "api" and x["number"] not in have]
     os.makedirs(a.state, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".priority.json.", dir=a.state)
     try:

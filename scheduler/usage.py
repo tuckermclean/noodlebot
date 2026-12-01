@@ -8,7 +8,8 @@ DIR/<repo>/{node,issue,pr,adopt}/* sessions whose log changed in the last 7 days
 DIR/usage.json. Within a window usage only grows, so the current reading of a window is the highest
 utilization among the readings with the latest reset time; no timestamps are needed.
 
-usage.json also has `hard`: true when a window is not "allowed" (a rejected window), false when every reason is soft, absent with no hold.
+usage.json also has `hard`: true when a window's own status is not "allowed" (rejected, or a 5-hour allowed_warning), false when every reason is soft (only the
+5-hour projection and the 7-day pace are soft holds priority may pass), absent with no hold.
 It holds new sessions (running ones are never stopped) when:
 - a window's status is not "allowed", except a 7-day window that is only "allowed_warning" (the owner's
   decision: the weekly warning does not hold new sessions; a rejected 7-day window still holds);
@@ -97,7 +98,7 @@ def main():
             continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
         if w["resetsAt"] > now and w["status"] != "allowed":
             hold.append("%s window %s" % (name.replace("_", "-"), w["status"]))
-            hard = True   # a rejected window: the plan's limit is reached
+            hard = True   # a window's own status is not allowed (rejected, or a 5-hour allowed_warning); only the 5-hour projection and 7-day pace are soft
     if five and five["resetsAt"] > now:
         u, left = five["utilization"], five["resetsAt"] - now
         recent = [s for s in samples if s[0] >= now - 1800]
