@@ -204,18 +204,22 @@ def pr_feedback(state, task):
 
 def pr_home(state, task):
     """The home issue number of a spec-PR feedback unit: issue N for a PR on spec/triage-<N>-*, else the PR itself."""
-    num = task[4:]
+    m = re.match(r"spec/triage-(\d+)-", pr_branch(state, task))
+    return int(m.group(1) if m else task[4:])
+
+
+def pr_branch(state, task):
+    """The branch of a "PR #N" unit: open-prs.tsv column 2, else FEEDBACK.md's `Branch:` line, else empty."""
     branch = ""
     for f in (l.split() for l in read_lines(os.path.join(state, "open-prs.tsv"))):
-        if len(f) > 1 and f[0] == num:
+        if len(f) > 1 and f[0] == task[4:]:
             branch = f[1]
     if not branch:
         for l in read_lines(os.path.join(tdir(state, task), "FEEDBACK.md")):
             if l.startswith("Branch:"):
                 branch = l.split(":", 1)[1].strip()
                 break
-    m = re.match(r"spec/triage-(\d+)-", branch)
-    return int(m.group(1) if m else num)
+    return branch
 
 
 def pr_node(state, task):
@@ -581,12 +585,19 @@ def priority_line(a):
         except (OSError, ValueError, IndexError):
             ad = None
         for t in nodes(a.state):
-            if t in homes.get(ad, []) or any(t in v for v in homes.values()):
+            if any(t in v for v in homes.values()):
                 continue
             if t.startswith("adopt/") and ad is not None:
                 homes.setdefault(ad, []).append(t)
             elif re.match(r"#\d+$", t):
                 homes.setdefault(int(t[1:]), []).append(t)
+            elif t.startswith("PR #") and pr_node(a.state, t) is None:  # a spec PR's feedback or update, as loop.sh's spec_home maps it
+                br = pr_branch(a.state, t)
+                m = re.match(r"spec/triage-(\d+)-", br)
+                if m:
+                    homes.setdefault(int(m.group(1)), []).append(t)
+                elif br.startswith("spec/adopt") and ad is not None:
+                    homes.setdefault(ad, []).append(t)
         today = now().strftime("%Y-%m-%d")
         k = sum(1 for l in read_lines(os.path.join(a.state, "status.log"))
                 if "priority start despite" in l and local_date(l.split(";", 1)[0].strip()) == today)
