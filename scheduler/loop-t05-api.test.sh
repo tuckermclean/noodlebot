@@ -1,0 +1,47 @@
+#!/bin/bash
+# T05-AC-10, the loop part: an API mark (a POST record) makes a node's issue priority from the loop's next tick, with no label;
+# an API unmark (a DELETE record) ends it. Part of the end-to-end test of scheduler/loop.sh (fixture: testdata/lib/loop-t05.sh).
+# THE RECORD (written by api.py, see api-t05.test.sh): state/<name>/priority-requests/<issue>, one line, "mark <UTC ISO time>"
+# or "unmark <UTC ISO time>"; the loop's end-of-tick `priority.py sync` applies it, as it does the labels.
+# One loop over o/api, the 7-day pace holds (soft); graph N01 (resolves #20, never marked), R01 (resolves #11, an open issue
+# with no label at all). #11 is marked by the record; once priority.json no longer lists #11 (the unmark), a second node R02
+# resolving #11 is added to main and must not start within 3 ticks.
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # the runner runs *.test.sh with sh, except loop.test.sh
+. "$(dirname "$0")/testdata/lib/loop-prelude.sh"
+exec </dev/null
+. "$src/testdata/lib/loop-t05.sh"
+
+t=api
+t5new $t "N01:20 R01:11"
+t5issue $t 11 ""
+t5issue $t 20 ""
+t5soft7 $t
+t5loop $t
+req() {   # <issue> <mark|unmark>: the API's request record, written whole (rename), as api.py does
+	local d; d=$(t5state $t)/priority-requests
+	mkdir -p "$d"; echo "$2 $(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$d/.tmp-$1"; mv "$d/.tmp-$1" "$d/$1"
+}
+listed11() { grep -qE '"number": *11[,}]' "$(t5state $t)/priority.json" 2>/dev/null; }
+unlisted11() { [ -s "$(t5state $t)/priority.json" ] && ! listed11; }
+
+t5ok $t "T05-AC-10 setup: the throttle engages for the 7-day window" wait_until 15 grep -q 'throttle engaged.*7-day window' "$(t5log $t)"
+t5ok $t "T05-AC-10 setup: the loop has synced once (priority.json exists, without #11)" wait_until 15 unlisted11
+wait_ticks 3 "$(t5state $t)"
+t5ok $t "T05-AC-10 setup: with no mark, the node resolving #11 does not start within 3 ticks" t5notran $t R01
+req 11 mark
+t5ok $t "T05-AC-10: after the POST record for #11, a ready node resolving #11 starts within 15 s, with no label (a session of R01)" wait_until 15 t5ran $t R01
+t5ok $t "T05-AC-10: its start is the status log's 'R01: priority start despite 7-day window ...'" wait_until 4 t5prio_has $t R01 '7-day window'
+t5ok $t "T05-AC-10: priority.json lists #11 as an API mark" wait_until 4 grep -qE '"by": *"api"' "$(t5state $t)/priority.json"
+t5ok $t "T05-AC-10: the node whose issue (#20) is not marked does not start" t5notran $t N01
+# DELETE: the mark ends; then a second ready node of #11
+req 11 unmark
+t5ok $t "T05-AC-10: after the DELETE record, priority.json no longer lists #11 (within 6 s)" wait_until 6 unlisted11
+printf '# R02\n\n| Track | Deps | Unlocks | Size |\n|---|---|---|---|\n| now | none | none | S |\n**Resolves:** #11\n' >"$T5/$t/work/nodes/R02-u-R02.md"
+printf '  - {id: R02, name: u-R02, deps: []}\n' >>"$T5/$t/work/docs/graph.yaml"
+git -C "$T5/$t/work" add -A && git -C "$T5/$t/work" -c user.name=t -c user.email=t@t commit -q -m r02 && git -C "$T5/$t/work" push -q "$T5/$t/remote.git" main
+t5file $t node/R02/issue 11
+t5ok $t "T05-AC-10 setup: the loop has read the new node R02 (its graph copy names it)" wait_until 8 grep -q 'id: *R02' "$(t5state $t)/graph.yaml"
+wait_ticks 3 "$(t5state $t)"
+t5ok $t "T05-AC-10: after the DELETE, a second ready node of #11 does not start within 3 ticks (no session of R02)" t5notran $t R02
+t5ok $t "T05-AC-10: nor is it logged as a priority start" test -z "$(t5prio $t R02 '.*')"
+loop_end

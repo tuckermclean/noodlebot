@@ -45,6 +45,10 @@ TESTS = \
 	scheduler/loop-t05-latemark.test.sh \
 	scheduler/loop-t05-next.test.sh \
 	scheduler/report-t04.test.sh \
+	scheduler/report-t05.test.sh \
+	scheduler/api-t05.test.sh \
+	scheduler/priority-api.test.sh \
+	scheduler/loop-t05-api.test.sh \
 	scheduler/status-t04.test.sh \
 	scheduler/api-s08.test.sh \
 	scheduler/turn.test.sh \
