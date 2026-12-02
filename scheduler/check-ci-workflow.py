@@ -76,8 +76,12 @@ def check_shard(job, value):
     strat = job.get("strategy")
     matrix = strat.get("matrix") if isinstance(strat, dict) else None
     vals = matrix.get(key) if isinstance(matrix, dict) else None
+    if isinstance(vals, list) and isinstance(matrix.get("exclude"), list):
+        gone = [e[key] for e in matrix["exclude"] if isinstance(e, dict) and key in e]
+        vals = [v for v in vals if v not in gone]
     ok = (
-        isinstance(vals, list)
+        n >= 1
+        and isinstance(vals, list)
         and all(isinstance(v, int) and not isinstance(v, bool) for v in vals)
         and sorted(vals) == list(range(1, n + 1))
     )

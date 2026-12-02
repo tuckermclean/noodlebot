@@ -18,7 +18,8 @@
 # trap, so its own scratch folders can stay behind.
 # TEST_SHARD=k/n (1 <= k <= n) runs only the files at positions p (1-based, in the order given) with
 # (p - 1) mod n = k - 1, and prints "SHARD k/n: <m> of <N> files" first; CI runs the shards as separate jobs.
-# The value is read as decimal (1/010 is 1/10) and removed from the environment of the files. A malformed value is one line on stderr and exit 2, with no file run. Unset or empty: every file.
+# The value is read as decimal (1/010 is 1/10) and removed from the environment of the files. A
+# malformed value is one line on stderr and exit 2, with no file run. Unset or empty: every file.
 set -u
 jobs=${TEST_JOBS:-$(expr 2 \* "$(nproc 2>/dev/null || echo 1)")}
 fbudget=${TEST_FILE_BUDGET:-30}
