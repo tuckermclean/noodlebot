@@ -80,8 +80,11 @@
 # With SCHED_MACHINE_MAX full, turn.py took refuses (exit 3): the node is not started, that is no failed took, one line says it waits, and the
 # RELEASE marker is put back, so the next tick takes it again and the node starts, released, once a session ends.
 # That kept release is dropped like every RELEASE when a tick ends before the ready list (a fetch, forge or graph failure).
-# Priority (T05): each tick, after the tick's starts (but before them on a loop's first tick with no priority.json yet), priority.py sync writes state/<name>/priority.json (the open issues the owner labelled
-# noodlebot-priority, in the order of the marks; a failure is said once per streak and the last file is kept). While the throttle holds and
+# Priority (T05): each tick, after the tick's starts, the loop starts priority.py sync in the background (at most one in flight, 30 s at most;
+# not waited for) and a later tick reads the state/<name>/priority.json it wrote (the open issues the owner labelled noodlebot-priority, in the
+# order of the marks; a failure is said once per streak and the last file is kept); on a loop's first tick with no priority.json yet the sync
+# runs before the starts and is waited for. The sync ensures the label until one has succeeded in this loop run (then --no-label); with
+# SCHED_RAMP=0 there is no sync. issues.py next triages the oldest-marked priority issue first. While the throttle holds and
 # usage.json's hard is false (a soft hold: the 5-hour projection or the 7-day pace), a unit whose home issue is priority (a node's **Resolves:**
 # issue, an adoption's state/adopt/scaffold/issue, a triage's own issue) starts as a released node does: no queue turn and no gap, turn.py took
 # (the machine budget's exit 3 makes it wait, said once per streak), SCHED_MAX still counts it; one line "<unit>: priority start despite <reason>".
@@ -136,6 +139,7 @@ declare -A relheld=()   # released nodes the machine budget holds (their line is
 # pprio = this tick's ready nodes whose home issue is priority; pwant[key] = the place of a waiting unit's home issue; nhome = node -> home issue;
 # pwait/pseen = the waiting units whose "waits" line is said (kept while they keep waiting)
 porder=() pstart=0 preason='' psync_failed=0 psync_done=0 psync_first=0 psync_saw=''
+psync_pid='' psync_pre='' psync_n=0 plabel=0   # the background sync in flight, its files' prefix and count; plabel=1: the label is ensured
 declare -A pidx=() pprio=() pwant=() nhome=() pwait=() pseen=() pdone=()
 mmax=0   # 1 when turn.py count says a machine budget is set (read once at the start; the loop does not parse SCHED_MACHINE_MAX)
 # The runtime root must not lie inside a Git working tree (sessions would load its CLAUDE.md and
@@ -1669,27 +1673,59 @@ unit_home() {
 }
 prio_idx() { [ -n "${1:-}" ] && [ -n "${pidx[$1]+x}" ] || return 1; REPLY=${pidx[$1]}; }
 
-# prio_pull <saw>: once a tick, AFTER the tick's starts: priority.py sync writes priority.json (30 s at most), so a slow forge
-# never delays a start or the start queue's liveness check; the next tick's starts use the file it wrote.
+# prio_pull <saw> [now]: once a tick, AFTER the tick's starts: start priority.py sync in the background (30 s at most) and do not wait
+# for it, so a slow forge never lengthens a tick, delays a start or the start queue's liveness check; a later tick's starts use the file
+# it wrote (by rename). None starts while the last one runs. With "now" (the loop's first tick with no priority.json) it runs in the
+# foreground. Its files are per run ($state/priority-sync.<loop pid>.<n>.*): the exit status goes to .rc, by rename, when it ends.
 prio_pull() {
-	local saw=$1
+	local saw=$1 a
+	[ "$ramp" = 1 ] || return 0   # no start queue: priority changes nothing, so no sync at all
 	[ "$psync_done" = 1 ] && return 0   # at most once a tick (the loop's first tick may have synced early)
 	psync_done=1
-	if ! timeout 30 python3 -I "$here/priority.py" sync --repo "$repo" --state "$state" --owner "$owner" 2>>"$state/report.log"; then
-		[ "$psync_failed" = 1 ] || say "$saw; priority.py sync failed (see report.log); going on with the last priority.json"
-		psync_failed=1
-	else psync_failed=0; fi
+	prio_reap "$saw"
+	[ -z "$psync_pid" ] || return 0   # the last sync still runs: at most one in flight
+	a=(sync --repo "$repo" --state "$state" --owner "$owner"); [ "$plabel" = 1 ] && a+=(--no-label)   # the label once a run
+	if [ -n "${2:-}" ]; then
+		timeout 30 python3 -I "$here/priority.py" "${a[@]}" </dev/null >/dev/null 2>>"$state/report.log"
+		prio_rc "$saw" $?; return 0
+	fi
+	psync_n=$((psync_n + 1)); psync_pre=$state/priority-sync.$$.$psync_n
+	( timeout 30 python3 -I "$here/priority.py" "${a[@]}" </dev/null >/dev/null 2>>"$state/report.log"
+	  echo $? >"$psync_pre.tmp" && mv -f "$psync_pre.tmp" "$psync_pre.rc" ) 9>&- &
+	psync_pid=$!
 	return 0
+}
+# prio_reap <saw>: a background sync that has ended is reaped (its wait does not block: the process is gone) and its exit status read
+# (no .rc: it was killed); prio_rc <saw> <status>: a failure is said once per streak; a success means the label is ensured for this run.
+prio_reap() {
+	[ -n "$psync_pid" ] && ! kill -0 "$psync_pid" 2>/dev/null || return 0
+	wait "$psync_pid" 2>/dev/null; psync_pid=''
+	local rc=1; [ -s "$psync_pre.rc" ] && rc=$(cat "$psync_pre.rc")
+	rm -f "$psync_pre".*
+	prio_rc "$1" "$rc"
+}
+prio_rc() {
+	if [ "$2" = 0 ]; then psync_failed=0 plabel=1; return 0; fi
+	[ "$psync_failed" = 1 ] || say "$1; priority.py sync failed (see report.log); going on with the last priority.json"
+	psync_failed=1
+}
+# prio_stop: kill a background sync (the subshell and its timeout, which passes the signal on to priority.py), reap it, clear its files
+prio_stop() {
+	[ -n "$psync_pid" ] || return 0
+	local kids; kids=$(pgrep -P "$psync_pid" 2>/dev/null)
+	kill $psync_pid $kids 2>/dev/null; wait "$psync_pid" 2>/dev/null; psync_pid=''
+	rm -f "$psync_pre".*
 }
 
 # prio_sync <saw>: once a tick, after the throttle reading: porder and pstart from the last synced priority.json and usage.json.
 prio_sync() {
 	local saw=$1 n i=0 f
 	psync_done=0 psync_saw=$saw   # tick() ends this tick with prio_pull if the tick returned before it
+	prio_reap "$saw"   # the last tick's background sync, when it has ended
 	# the loop's first tick with no priority.json yet (no tick has written one): sync first, once, so that tick's starts have the list
 	if [ "${psync_first:-0}" = 0 ]; then
 		psync_first=1
-		[ -e "$state/priority.json" ] || prio_pull "$saw"
+		[ -e "$state/priority.json" ] || prio_pull "$saw" now
 	fi
 	pidx=() pprio=() pwant=() nhome=() porder=() pstart=0 pdone=()
 	[ "$ramp" = 1 ] || return 0   # no start queue: priority changes nothing
@@ -2281,7 +2317,7 @@ pause() {
 # loop have other names, are removed at start-up and never read. fb_stop: kill the run (the wrapper and its timeout/python
 # only, never a session), reap it and clear its files.
 declare -A fbcarry=()   # PRs with new feedback from the last whole run, not yet handed over (PR -> branch)
-rm -rf "$state"/feedback-run.* "$state/feedback-carry"
+rm -rf "$state"/feedback-run.* "$state/feedback-carry" "$state"/priority-sync.*
 fb_launch() {
 	[ -z "$fb_pid" ] && [ "$fb_ok" = 1 ] && [ -n "$1" ] || return 0
 	fb_n=$((fb_n + 1)); fb_pre=$state/feedback-run.$$.$fb_n
@@ -2297,7 +2333,7 @@ fb_stop() {
 	kill $fb_pid $kids 2>/dev/null; wait "$fb_pid" 2>/dev/null; fb_pid=''
 	rm -f "$fb_pre".*
 }
-trap fb_stop EXIT
+trap 'fb_stop; prio_stop' EXIT
 
 while :; do
 	requests
@@ -2317,7 +2353,7 @@ while :; do
 	deploy   # after the tick body, so one tick never mixes the old loop with new helpers
 	if [ -n "$start_head" ] && [ "$(git -C "$nb" rev-parse -q --verify HEAD 2>/dev/null)" != "$start_head" ] &&
 		{ "$here/deploy.sh" --runtime-changed "$nb" "$start_head" 9>&-; [ $? != 1 ]; }; then
-		fb_stop; exec bash "$here/loop.sh" "$spec" 9>&-   # 9>&-: the new process takes the lock itself
+		fb_stop; prio_stop; exec bash "$here/loop.sh" "$spec" 9>&-   # 9>&-: the new process takes the lock itself
 	fi
 	pause
 done

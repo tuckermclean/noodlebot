@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Which issues' work is priority: open issues the owner labelled `noodlebot-priority`.
 
-  priority.py sync --repo OWNER/NAME --state DIR --owner LOGIN   write DIR/priority.json, creating the label when missing
-  priority.py is --state DIR <issue>                              exit 0 when the issue is priority, 1 when not
+  priority.py sync --repo OWNER/NAME --state DIR --owner LOGIN [--no-label]
+                                       write DIR/priority.json, creating the label when missing (--no-label: no label call,
+                                       for a loop that ensured it earlier in its run)
+  priority.py is --state DIR <issue>   exit 0 when the issue is priority, 1 when not
 
 `sync` lists the open issues labelled `noodlebot-priority`, keeps those whose label the owner added (the latest
 `labeled` event for it, by the owner, with no `unlabeled` after it) and writes
@@ -65,7 +67,7 @@ def requests(state):
 
 def sync(a):
     f = forge.open(a.repo)
-    if LABEL not in {(l["name"] or "").lower() for l in f.label_list()}:
+    if not a.no_label and LABEL not in {(l["name"] or "").lower() for l in f.label_list()}:
         f.label_ensure(name=LABEL, color="d93f0b", description=DESC)   # an "already exists" answer is success
     out = []
     for i in f.issue_list(label=LABEL, state="open"):
@@ -112,6 +114,7 @@ def main():
     p.add_argument("--repo")
     p.add_argument("--state", required=True)
     p.add_argument("--owner", default="")
+    p.add_argument("--no-label", action="store_true")
     a = p.parse_intermixed_args()  # an optional positional before options: 3.12.3 plain parse_args rejects it
     if a.cmd == "is":
         if a.issue is None:
