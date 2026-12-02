@@ -71,6 +71,8 @@ if method == "GET" and re.search(r"/issues/\d+/events$", u.path):
     print(json.dumps(load("events.json", {}).get(u.path.split("/")[-2], []))); sys.exit(0)
 if method == "GET" and u.path.endswith("/issues"):
     want = q.get("labels", [None])[0]; st = q.get("state", ["open"])[0]
+    if want == "noodlebot-priority":
+        import time; time.sleep(float(os.environ.get("T5_SLOW", "0")))   # a slow forge: T5_SLOW seconds per priority list
     out = [{"number": i["number"], "title": "t%d" % i["number"], "state": i["state"], "user": {"login": "o"},
             "labels": [{"name": n} for n in i["labels"]]} for i in load("issues.json", [])
            if (st == "all" or i["state"] == st) and (not want or want in i["labels"])]
