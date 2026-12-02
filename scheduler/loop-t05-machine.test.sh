@@ -43,7 +43,9 @@ t5ok mach "T05-AC-7 (machine budget): with the budget full (took exit 3) the fir
 t5ok mach "T05-AC-7 (machine budget): nor does any other node" sh -c "[ \"\$(wc -l <'$T5/mach/starts.log')\" = 0 ]"
 t5ok mach "T05-AC-7 (machine budget): the status log says P01 waits, once, over those ticks" test "$(t5waits mach P01)" = 1
 rm -f "$T5/mach/full"
+t5after=$(t5ticks mach)   # ticks begun once the slot is free; the first tick that begins after it is tick t5after+1
 t5ok mach "T05-AC-7 (machine budget): at the first tick after a slot frees, P01 starts" wait_until 15 t5ran mach P01
 t5ok mach "T05-AC-7 (machine budget): its start is a priority start" wait_until 15 t5prio_has mach P01 '7-day window'
+t5ok mach "T05-AC-7 (machine budget), in ticks: P01 starts no later than the first tick after the slot frees (tick $t5after+1; started in tick $(t5startick mach P01))" t5tick_le mach P01 $((t5after + 1))
 
 loop_end

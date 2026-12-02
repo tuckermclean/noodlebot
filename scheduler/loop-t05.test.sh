@@ -23,6 +23,7 @@ t5ok h7 "T05-AC-4 setup (7-day pace): the throttle engages for the 7-day window"
 t5ok h7 "T05-AC-4 (7-day pace): the ready node whose issue is priority starts (a session of P01)" wait_until 15 t5ran h7 P01
 t5ok h7 "T05-AC-4 (7-day pace): its start is in the status log" wait_until 15 t5began h7 P01
 t5ok h7 "T05-AC-4 (7-day pace): the status log has 'P01: priority start despite 7-day window ...'" wait_until 15 t5prio_has h7 P01 '7-day window'
+t5ok h7 "T05-AC-4 (7-day pace), in ticks: P01 starts in tick 1, the tick whose reading first holds (started in tick $(t5startick h7 P01))" t5tick_le h7 P01 1
 wait_ticks 3 "$(t5state h7)"
 t5ok h7 "T05-AC-4 (7-day pace): the ready node whose issue is not priority does not start within 3 ticks (no session of N01)" t5notran h7 N01
 t5ok h7 "T05-AC-4 (7-day pace): nor is it logged as started" test -z "$(t5sline h7 N01)"
@@ -33,6 +34,7 @@ t5ok h5 "T05-AC-4 setup (5-hour projection): the throttle engages for the 5-hour
 t5ok h5 "T05-AC-4 (5-hour projection): the ready node whose issue is priority starts (a session of P01)" wait_until 15 t5ran h5 P01
 t5ok h5 "T05-AC-4 (5-hour projection): its start is in the status log" wait_until 15 t5began h5 P01
 t5ok h5 "T05-AC-4 (5-hour projection): the status log has 'P01: priority start despite 5-hour window ...'" wait_until 15 t5prio_has h5 P01 '5-hour window'
+t5ok h5 "T05-AC-4 (5-hour projection), in ticks: P01 starts in tick 1, the tick whose reading first holds (started in tick $(t5startick h5 P01))" t5tick_le h5 P01 1
 wait_ticks 3 "$(t5state h5)"
 t5ok h5 "T05-AC-4 (5-hour projection): the ready node whose issue is not priority does not start within 3 ticks" t5notran h5 N01
 t5ok h5 "T05-AC-4 (5-hour projection): nor is it logged as started" test -z "$(t5sline h5 N01)"

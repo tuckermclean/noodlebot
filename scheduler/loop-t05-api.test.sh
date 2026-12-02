@@ -29,9 +29,12 @@ t5ok $t "T05-AC-10 setup: the loop has synced once (priority.json exists, withou
 wait_ticks 3 "$(t5state $t)"
 t5ok $t "T05-AC-10 setup: with no mark, the node resolving #11 does not start within 3 ticks" t5notran $t R01
 req 11 mark
+t5apitick=0; sync11() { t5apitick=$(t5ticks $t); listed11; }   # the tick count when the sync of the record shows (at a tick's end, so the sync is in that tick or the one before)
 t5ok $t "T05-AC-10: after the POST record for #11, a ready node resolving #11 starts within 15 s, with no label (a session of R01)" wait_until 15 t5ran $t R01
 t5ok $t "T05-AC-10: its start is the status log's 'R01: priority start despite 7-day window ...'" wait_until 4 t5prio_has $t R01 '7-day window'
 t5ok $t "T05-AC-10: priority.json lists #11 as an API mark" wait_until 4 grep -qE '"by": *"api"' "$(t5state $t)/priority.json"
+t5ok $t "T05-AC-10 setup: the sync of the POST record is seen (priority.json lists #11)" wait_until 4 sync11
+t5ok $t "T05-AC-10, in ticks: R01 starts no later than the tick after the one whose end synced the POST record (sync seen in tick $t5apitick; started in tick $(t5startick $t R01))" t5tick_le $t R01 $((t5apitick + 1))
 t5ok $t "T05-AC-10: the node whose issue (#20) is not marked does not start" t5notran $t N01
 # DELETE: the mark ends; then a second ready node of #11
 req 11 unmark

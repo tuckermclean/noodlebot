@@ -223,4 +223,18 @@ ok "T05-AC-10 (priority.py): priority.py is exits 1 for the unmarked issue" sh -
 req 60 mark 2026-11-30T14:00:00Z
 sync
 ok "T05-AC-10 (priority.py): a mark after the unmark counts again, at its own time" shape "30:2026-11-30T10:00:00Z:label 61:2026-11-30T11:00:00Z:api 62:2026-11-30T12:00:00Z:api 60:2026-11-30T14:00:00Z:api"
+
+# a DELETE ends a label's mark; the label added again counts again (change 7): label 10:00, unmark 11:00, relabel 12:00
+rm -rf "$reqdir"
+db '{"issues": [{"number": 70, "state": "open", "labels": ["noodlebot-priority"]}],
+     "events": {"70": ['"$(lab owner 2026-11-30T10:00:00Z)"']}}'
+sync
+ok "T05-AC-10 (priority.py, change 7): the owner's label at 10:00 lists #70 by label" shape "70:2026-11-30T10:00:00Z:label"
+req 70 unmark 2026-11-30T11:00:00Z
+sync
+ok "T05-AC-10 (priority.py, change 7): an unmark at 11:00 after the label (10:00) drops #70 although the label is still on" test "$rc" = 0 -a "$(listed)" = empty
+db '{"issues": [{"number": 70, "state": "open", "labels": ["noodlebot-priority"]}],
+     "events": {"70": ['"$(lab owner 2026-11-30T10:00:00Z), $(lab owner 2026-11-30T12:00:00Z)"']}}'
+sync
+ok "T05-AC-10 (priority.py, change 7): the label added again at 12:00 (a new labeled event, after the unmark) lists #70 again, at 12:00" test "$rc" = 0 && shape "70:2026-11-30T12:00:00Z:label"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi

@@ -119,3 +119,11 @@ t5prio_has() { [ -n "$(t5prio "$@")" ]; }
 t5noprio() { ! grep -q 'priority start' "$(t5log "$1")" 2>/dev/null; }
 t5state_has() { grep -qE "$2" "$(t5state "$1")/priority.json" 2>/dev/null; }
 t5gone() { ! pgrep -f "$T5/$1/nb/scheduler/loop.sh" >/dev/null 2>&1; }
+# Ticks, counted (the fake gh appends a line to $T5/<tag>/forge/ticks at each tick's PR-list fetch, its first act), so a check of
+# "within a tick" holds under load. t5tickof <tag> <epoch.ns>: the tick that event fell in (the ticks begun by then).
+# t5startick <tag> <ID>: the tick the node's session was started in (node/<ID>/session.pid is written by the start, in that tick).
+t5ticks() { local n; n=$(wc -l <"$T5/$1/forge/ticks" 2>/dev/null) && echo "${n:-0}" || echo 0; }
+t5tickof() { awk -v e="$2" '$1 + 0 <= e + 0 { n++ } END { print n + 0 }' "$T5/$1/forge/ticks" 2>/dev/null; }
+t5startick() { local f; f=$(t5state "$1")/node/$2/session.pid; [ -e "$f" ] && t5tickof "$1" "$(stat -c %.9Y "$f")"; }
+# t5tick_le <tag> <ID> <max tick>: the node's start tick is known and at most <max tick>
+t5tick_le() { local n; n=$(t5startick "$1" "$2") && [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le "$3" ]; }
