@@ -135,7 +135,7 @@ declare -A relheld=()   # released nodes the machine budget holds (their line is
 # priority (T05): porder = the priority issues in the owner's order; pidx[issue] = its place; pstart = 1 while a soft hold lets priority start;
 # pprio = this tick's ready nodes whose home issue is priority; pwant[key] = the place of a waiting unit's home issue; nhome = node -> home issue;
 # pwait/pseen = the waiting units whose "waits" line is said (kept while they keep waiting)
-porder=() pstart=0 preason='' psync_failed=0 psync_done=0 psync_first=0
+porder=() pstart=0 preason='' psync_failed=0 psync_done=0 psync_first=0 psync_saw=''
 declare -A pidx=() pprio=() pwant=() nhome=() pwait=() pseen=() pdone=()
 mmax=0   # 1 when turn.py count says a machine budget is set (read once at the start; the loop does not parse SCHED_MACHINE_MAX)
 # The runtime root must not lie inside a Git working tree (sessions would load its CLAUDE.md and
@@ -1685,7 +1685,7 @@ prio_pull() {
 # prio_sync <saw>: once a tick, after the throttle reading: porder and pstart from the last synced priority.json and usage.json.
 prio_sync() {
 	local saw=$1 n i=0 f
-	psync_done=0
+	psync_done=0 psync_saw=$saw   # tick() ends this tick with prio_pull if the tick returned before it
 	# the loop's first tick with no priority.json yet (no tick has written one): sync first, once, so that tick's starts have the list
 	if [ "${psync_first:-0}" = 0 ]; then
 		psync_first=1
@@ -1911,10 +1911,13 @@ print(" ".join((c + " " + t).split()))' "$f" 2>/dev/null) && [ -n "$out" ]; then
 open='' merged='' tick_forge='' live=() throttled=0 listed=0 fb_failed=0 fb_pid='' fb_pre='' fb_n=0 fb_ok=0 open_limit=500 rels=()
 # tick: one pass (tick_run). A pass that ends before queue_round listed its units (a failed fetch, token, gh
 # or ready.py, or SCHED_RAMP=0) must not leave an old list in the order, holding the other loops: it goes.
+# A pass that ran prio_sync and returned before its prio_pull (no graph on origin/main, ready.py failed) syncs here,
+# after its starts and queue_round, so a later mark still reaches priority.json.
 tick() {
-	listed=0
+	listed=0 psync_saw=''
 	[ "$ramp" = 1 ] || rm -f "$state"/node/*/waiting "$state"/issue/*/waiting "$state"/pr/*/waiting "$state"/adopt/*/waiting   # no queue: nothing waits
 	tick_run
+	if [ -n "$psync_saw" ] && [ "$psync_done" = 0 ]; then prio_pull "$psync_saw"; fi
 	[ "$listed" = 1 ] || rm -f "$state/waiting.json"
 }
 # spec_scope <saw>: a node waiting (WAITING-PR, no session) on an OPEN spec PR is checked against the spec files, once per
