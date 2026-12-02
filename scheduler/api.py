@@ -1010,6 +1010,7 @@ def r_priority(m, req):
 def priority_request(repo, issue, mark):
     sd = listed(repo)
     n = int(issue)
+    issue = str(n)   # /priority/007 and /priority/7 are one record
     listing = listed_priority(sd)
     if not (os.path.isdir(os.path.join(sd, "issue", issue)) or n in listing or spec_resolves(repo, n)):
         raise Err(404, "no such issue: " + issue)
@@ -1019,7 +1020,7 @@ def priority_request(repo, issue, mark):
         if len(w) == 2 and w[0] == "mark":
             marked = True
         elif len(w) == 2 and w[0] == "unmark":
-            marked = n in listing and listing[n] > w[1]   # a label put after the unmark counts again
+            marked = n in listing and listing[n] >= w[1]   # a label put after the unmark counts again
         else:
             marked = n in listing
         if marked == mark:

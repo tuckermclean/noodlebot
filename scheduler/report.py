@@ -574,8 +574,19 @@ def priority_line(a):
     try:
         if not issues:
             return None
-        homes = home_units(a)
+        homes = {k: list(v) for k, v in home_units(a).items()}
         live = {t for t, _, _ in sessions(a.state)} | set(waiting(a.state))
+        try:  # an adoption step's home is the scaffold's issue, a triage's its own (as home_issue decides, without writing)
+            ad = int(open(os.path.join(a.state, "adopt", "scaffold", "issue")).read().split()[0])
+        except (OSError, ValueError, IndexError):
+            ad = None
+        for t in nodes(a.state):
+            if t in homes.get(ad, []) or any(t in v for v in homes.values()):
+                continue
+            if t.startswith("adopt/") and ad is not None:
+                homes.setdefault(ad, []).append(t)
+            elif re.match(r"#\d+$", t):
+                homes.setdefault(int(t[1:]), []).append(t)
         today = now().strftime("%Y-%m-%d")
         k = sum(1 for l in read_lines(os.path.join(a.state, "status.log"))
                 if "priority start despite" in l and local_date(l.split(";", 1)[0].strip()) == today)
