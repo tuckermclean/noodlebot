@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Issues the owner hands to the bot: open issues labelled `noodlebot`, triaged with /noodlebot:triage.
 
-  issues.py next --repo OWNER/NAME --state DIR [--owner LOGIN]   print the first issue to triage, or nothing
+  issues.py next --repo OWNER/NAME --state DIR [--owner LOGIN] [--no-priority]   print the first issue to triage, or nothing
   issues.py done --repo OWNER/NAME --number N                    swap `noodlebot` for `noodlebot-triaged`
 
 `next` skips an issue unless the repository owner added the label (checked in the issue's events,
 so a collaborator, a template or a workflow cannot hand work to the bot), and skips one whose
 $NOODLEBOT_DATA/state/<repo>/issue/<N>/ holds FAILED or an unanswered QUESTION.md. Of the issues left, it prints the first one
 <state>/priority.json lists (T05: the owner's priority marks, oldest first), else the oldest; a missing or unreadable
-priority.json means no priority.
+priority.json means no priority, and so does --no-priority (the loop's start queue off: SCHED_RAMP=0).
 `next` also writes every non-PR issue it read to <state>/issues.json (number, title, whether the owner labelled it; a held issue is written with "labelled": null, gh is not asked about it). The forge is reached through forge.py (the token script named by $NOODLEBOT_FORGE_TOKEN_SCRIPT, or a GH_TOKEN in the environment); stdlib only.
 """
 import argparse, json, os, sys, tempfile, time
@@ -70,6 +70,7 @@ def main():
     p.add_argument("--state", default="")
     p.add_argument("--owner", default="")
     p.add_argument("--number", type=int)
+    p.add_argument("--no-priority", action="store_true")   # priority.json is not read
     a = p.parse_args()
     owner = a.owner or a.repo.split("/")[0]
     if a.cmd == "next":
@@ -96,7 +97,8 @@ def main():
                     first = i["number"]
         if a.state:
             write_cache(a.state, seen)
-            first = next((n for n in priority(a.state) if n in ok), first)   # the oldest-marked priority issue goes first
+            if not a.no_priority:
+                first = next((n for n in priority(a.state) if n in ok), first)   # the oldest-marked priority issue goes first
         if first is not None:
             print(first)
     else:

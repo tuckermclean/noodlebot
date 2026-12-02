@@ -2096,7 +2096,8 @@ tick_run() {
 	if [ "$adopt_on" = 1 ]; then
 		asay triage "$saw; triage waits: the adoption of this repository is not finished (docs/graph.yaml on origin/main is missing or has adoption)"
 	elif asay_clear triage; { [ -z "$triaging" ] && ! full; } || [ "$throttled" = 1 ]; then
-		if n=$(python3 -I -S "$here/issues.py" next --repo "$repo" --state "$state" --owner "$owner" 2>>"$state/report.log"); then
+		local nopri=(); [ "$ramp" = 1 ] || nopri=(--no-priority)   # no start queue: priority changes nothing (a leftover priority.json too)
+		if n=$(python3 -I -S "$here/issues.py" next --repo "$repo" --state "$state" --owner "$owner" "${nopri[@]}" 2>>"$state/report.log"); then
 			if [ -z "$n" ] || full || [ -n "$triaging" ]; then :
 			elif [ "$ramp" = 1 ]; then want "#$n" triage - "$state/issue/$n" "triage|$n"   # a candidate for the slot, not holding it
 			else start_triage "$n" "$saw" && live+=("$pid $n") && triaging=$n; fi
