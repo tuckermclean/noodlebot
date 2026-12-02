@@ -212,6 +212,8 @@ TESTS = \
 	scheduler/quiet-reads.test.sh \
 	site/site.test.sh \
 	scheduler/runtests.test.sh \
+	scheduler/runtests-d26.test.sh \
+	scheduler/check-ci-workflow-d26.test.sh \
 	scheduler/runtests-d08.test.sh \
 	scheduler/runtests-d11.test.sh \
 	scheduler/runtests-d16.test.sh \
