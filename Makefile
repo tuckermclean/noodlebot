@@ -42,6 +42,7 @@ TESTS = \
 	scheduler/loop-t05-resume.test.sh \
 	scheduler/loop-t05-kinds.test.sh \
 	scheduler/loop-t05-slowsync.test.sh \
+	scheduler/loop-t05-latemark.test.sh \
 	scheduler/loop-t05-next.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/status-t04.test.sh \
