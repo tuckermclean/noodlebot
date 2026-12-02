@@ -63,6 +63,26 @@ def triggers(wf):
     return {}
 
 
+SHARD_RE = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}/([0-9]+)$")
+
+
+def check_shard(job, value):
+    """D26: None when the job's strategy.matrix gives shards 1..n once each, else the rest of the problem line."""
+    m = SHARD_RE.match(value)
+    if not m:
+        return "cannot be read"
+    key, n = m.group(1), int(m.group(2))
+    strat = job.get("strategy")
+    matrix = strat.get("matrix") if isinstance(strat, dict) else None
+    vals = matrix.get(key) if isinstance(matrix, dict) else None
+    ok = (
+        isinstance(vals, list)
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in vals)
+        and sorted(vals) == list(range(1, n + 1))
+    )
+    return None if ok else "does not cover shards 1..%d" % n
+
+
 def check(wf):
     out = []
     trig = triggers(wf)
@@ -132,6 +152,11 @@ def check(wf):
             for lvl in (wf_env, job_env, step_env):
                 if isinstance(lvl, dict):
                     env.update({str(k): v for k, v in lvl.items()})
+            shard = env.get("TEST_SHARD")
+            if shard is not None and str(shard).strip() != "":
+                problem = check_shard(job, str(shard).strip())
+                if problem:
+                    out.append("%s: TEST_SHARD %s %s" % (pre, shard, problem))
             expr_seen = set()
             for e in sorted(evs):
                 runs[e].append(jid)
