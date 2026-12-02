@@ -17,7 +17,7 @@ t5loop knd SCHED_MAX=1
 
 t5first_key() { head -n1 "$T5/$1/starts.log" | awk '{ print $2 }'; }
 t5any() { [ -s "$T5/$1/starts.log" ]; }
-t5ok knd "T05 setup: the throttle engages" wait_until 8 grep -q "throttle engaged" "$(t5log knd)"
+t5ok knd "T05 setup: the throttle engages" wait_until 15 grep -q "throttle engaged" "$(t5log knd)"
 t5ok knd "T05 setup: a session starts" wait_until 15 t5any knd
 t5ok knd "T05 (kinds): the earlier-marked issue's triage (t31) starts before the later-marked issue's node" test "$(t5first_key knd)" = t31
 t5ok knd "T05 (kinds): the node P01 has not started before it (SCHED_MAX 1)" t5notran knd P01

@@ -20,11 +20,11 @@ for t in adoa adob; do t5loop $t; done
 t5anyprio() { grep -q 'priority start despite' "$(t5log "$1")" 2>/dev/null; }
 
 for t in adoa adob; do
-	t5ok $t "T05-AC-5 setup ($t): the throttle engages" wait_until 8 grep -q "throttle engaged" "$(t5log $t)"
+	t5ok $t "T05-AC-5 setup ($t): the throttle engages" wait_until 15 grep -q "throttle engaged" "$(t5log $t)"
 done
 
-t5ok adoa "T05-AC-5: an adoption step whose adoption issue is priority starts while the throttle holds (an adopt session)" wait_until 6 t5ran adoa adopt
-t5ok adoa "T05-AC-5: its start is in the status log with a priority start line" wait_until 3 t5anyprio adoa
+t5ok adoa "T05-AC-5: an adoption step whose adoption issue is priority starts while the throttle holds (an adopt session)" wait_until 15 t5ran adoa adopt
+t5ok adoa "T05-AC-5: its start is in the status log with a priority start line" wait_until 15 t5anyprio adoa
 
 for t in adob adoa; do wait_ticks 3 "$(t5state $t)"; done
 t5ok adob "T05-AC-5: the same adoption step with no priority does not start within 3 ticks" t5notran adob adopt

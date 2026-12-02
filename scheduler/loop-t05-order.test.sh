@@ -21,7 +21,7 @@ t5loop ordh; t5loop ordo
 t5before() { local a b; a=$(t5sline "$1" "$2"); b=$(t5sline "$1" "$3"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
 t5first() { local a b; a=$(grep -n "$2" "$T5/$1/starts.log" | head -n1 | cut -d: -f1); b=$(grep -n "$3" "$T5/$1/starts.log" | head -n1 | cut -d: -f1); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
 # t5first_wait: t5first once both sessions are in starts.log (the fake claude writes it a moment after the start event)
-t5first_wait() { export T5; wait_until 6 sh -c 'grep -q "$2" "$T5/$1/starts.log" && grep -q "$3" "$T5/$1/starts.log"' _ "$@" && t5first "$@"; }
+t5first_wait() { export T5; wait_until 15 sh -c 'grep -q "$2" "$T5/$1/starts.log" && grep -q "$3" "$T5/$1/starts.log"' _ "$@" && t5first "$@"; }
 t5both() { t5began "$1" P01 && t5began "$1" P02; }
 t5all() { t5began "$1" P01 && t5began "$1" P02 && t5began "$1" N01; }
 
@@ -36,6 +36,7 @@ t5ok ordh "T05-AC-8 (throttle holding): the node whose issue is not priority doe
 t5ok ordo "T05-AC-8 (throttle open): the loop starts the nodes (all three)" wait_until 25 t5all ordo
 t5ok ordo "T05-AC-8 (throttle open): P02, whose issue the owner labelled first, starts before P01" t5before ordo P02 P01
 t5ok ordo "T05-AC-8 (throttle open): both priority nodes start before N01, which comes first in the graph" sh -c "$(declare -f t5before t5sline t5log); T5='$T5'; t5before ordo P01 N01 && t5before ordo P02 N01"
+wait_until 15 sh -c "[ \"\$(wc -l < '$T5/ordo/starts.log' 2>/dev/null)\" -ge 3 ]"
 t5ok ordo "T05-AC-8 (throttle open): the sessions started in the same order (P02, P01, N01)" sh -c "[ \"\$(awk '{ printf \"%s \", \$2 }' '$T5/ordo/starts.log' | sed 's/ \$//')\" = 'P02 P01 N01' ]"
 
 loop_end

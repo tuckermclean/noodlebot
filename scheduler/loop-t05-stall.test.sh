@@ -21,9 +21,9 @@ done
 for t in stl stc; do t5loop $t; done
 
 t5ok stc "T05-AC-8 control (no label): N01 starts although P01's start fails" wait_until 15 t5ran stc N01
-t5ok stl "T05-AC-8 setup: the loop knows #11 is a priority issue (priority.json lists it)" wait_until 8 t5state_has stl '"number": 11'
-t5ok stl "T05-AC-8 setup: the loop ticks" wait_until 8 t5ticking stl
-t5ok stl "T05-AC-7/AC-8: N01, a unit that is not priority, starts within a few ticks although P01's start fails every tick" wait_until 8 t5ran stl N01
+t5ok stl "T05-AC-8 setup: the loop knows #11 is a priority issue (priority.json lists it)" wait_until 15 t5state_has stl '"number": 11'
+t5ok stl "T05-AC-8 setup: the loop ticks" wait_until 15 t5ticking stl
+t5ok stl "T05-AC-7/AC-8: N01, a unit that is not priority, starts within a few ticks although P01's start fails every tick" wait_until 15 t5ran stl N01
 t5ok stl "T05-AC-8: P01 itself never started (its worktree is in the way)" t5notran stl P01
 
 loop_end

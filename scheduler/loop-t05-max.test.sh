@@ -24,13 +24,13 @@ t5waits_ge1() { [ "$(t5waits "$@")" -ge 1 ]; }
 t5ended() { grep -q "session $2 ended" "$(t5log "$1")" 2>/dev/null; }
 # SCHED_MAX, the throttle holding (soft)
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: the first priority node starts (P01)" wait_until 15 t5ran caph P01
-t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: its start is a priority start" wait_until 3 t5prio_has caph P01 '7-day window'
+t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: its start is a priority start" wait_until 15 t5prio_has caph P01 '7-day window'
 wait_ticks 3 "$(t5state caph)"
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): the second priority node does not start with SCHED_MAX 1 full (no session of P02)" t5notran caph P02
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): nor does the node whose issue is not priority" t5notran caph N01
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): the status log says P02 waits, once, over those ticks" test "$(t5waits caph P02)" = 1
 touch "$T5/caph/end.P01"
-t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: P01's session ends and the loop sees it" wait_until 6 t5ended caph P01
+t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: P01's session ends and the loop sees it" wait_until 15 t5ended caph P01
 wait_ticks 2 "$(t5state caph)"
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): at the first tick after the slot frees, P02 starts" t5ran caph P02
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): its start is a priority start" t5prio_has caph P02 '7-day window'

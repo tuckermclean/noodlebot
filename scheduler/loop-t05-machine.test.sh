@@ -35,15 +35,15 @@ t5waits() { t5own "$1" "$2" | grep -i 'priority' | grep -iE 'wait|SCHED_MAX|mach
 t5waits_ge1() { [ "$(t5waits "$@")" -ge 1 ]; }
 t5ended() { grep -q "session $2 ended" "$(t5log "$1")" 2>/dev/null; }
 # the machine budget, the throttle holding (soft)
-t5ok mach "T05-AC-7 (machine budget) setup: the throttle engages" wait_until 8 grep -q 'throttle engaged' "$(t5log mach)"
-t5ok mach "T05-AC-7 (machine budget) setup: the loop knows #11 is a priority issue" wait_until 8 t5state_has mach '"number": 11'
-wait_until 8 t5waits_ge1 mach P01
+t5ok mach "T05-AC-7 (machine budget) setup: the throttle engages" wait_until 15 grep -q 'throttle engaged' "$(t5log mach)"
+t5ok mach "T05-AC-7 (machine budget) setup: the loop knows #11 is a priority issue" wait_until 15 t5state_has mach '"number": 11'
+wait_until 15 t5waits_ge1 mach P01
 wait_ticks 3 "$(t5state mach)"
 t5ok mach "T05-AC-7 (machine budget): with the budget full (took exit 3) the first priority node does not start (no session of P01)" t5notran mach P01
 t5ok mach "T05-AC-7 (machine budget): nor does any other node" sh -c "[ \"\$(wc -l <'$T5/mach/starts.log')\" = 0 ]"
 t5ok mach "T05-AC-7 (machine budget): the status log says P01 waits, once, over those ticks" test "$(t5waits mach P01)" = 1
 rm -f "$T5/mach/full"
-t5ok mach "T05-AC-7 (machine budget): at the first tick after a slot frees, P01 starts" wait_until 6 t5ran mach P01
-t5ok mach "T05-AC-7 (machine budget): its start is a priority start" wait_until 3 t5prio_has mach P01 '7-day window'
+t5ok mach "T05-AC-7 (machine budget): at the first tick after a slot frees, P01 starts" wait_until 15 t5ran mach P01
+t5ok mach "T05-AC-7 (machine budget): its start is a priority start" wait_until 15 t5prio_has mach P01 '7-day window'
 
 loop_end

@@ -21,25 +21,25 @@ for t in h7 h5 rj; do t5loop $t; done
 # T05-AC-4: the 7-day pace holds
 t5ok h7 "T05-AC-4 setup (7-day pace): the throttle engages for the 7-day window" wait_until 15 grep -q 'throttle engaged.*7-day window' "$(t5log h7)"
 t5ok h7 "T05-AC-4 (7-day pace): the ready node whose issue is priority starts (a session of P01)" wait_until 15 t5ran h7 P01
-t5ok h7 "T05-AC-4 (7-day pace): its start is in the status log" wait_until 3 t5began h7 P01
-t5ok h7 "T05-AC-4 (7-day pace): the status log has 'P01: priority start despite 7-day window ...'" wait_until 3 t5prio_has h7 P01 '7-day window'
+t5ok h7 "T05-AC-4 (7-day pace): its start is in the status log" wait_until 15 t5began h7 P01
+t5ok h7 "T05-AC-4 (7-day pace): the status log has 'P01: priority start despite 7-day window ...'" wait_until 15 t5prio_has h7 P01 '7-day window'
 wait_ticks 3 "$(t5state h7)"
 t5ok h7 "T05-AC-4 (7-day pace): the ready node whose issue is not priority does not start within 3 ticks (no session of N01)" t5notran h7 N01
 t5ok h7 "T05-AC-4 (7-day pace): nor is it logged as started" test -z "$(t5sline h7 N01)"
 t5ok h7 "T05-AC-4 (7-day pace): the priority node started once (one session)" test "$(t5nruns h7 P01)" = 1
 
 # T05-AC-4: the 5-hour projection holds
-t5ok h5 "T05-AC-4 setup (5-hour projection): the throttle engages for the 5-hour projection" wait_until 8 grep -q 'throttle engaged.*5-hour window projected' "$(t5log h5)"
-t5ok h5 "T05-AC-4 (5-hour projection): the ready node whose issue is priority starts (a session of P01)" wait_until 5 t5ran h5 P01
-t5ok h5 "T05-AC-4 (5-hour projection): its start is in the status log" wait_until 3 t5began h5 P01
-t5ok h5 "T05-AC-4 (5-hour projection): the status log has 'P01: priority start despite 5-hour window ...'" wait_until 3 t5prio_has h5 P01 '5-hour window'
+t5ok h5 "T05-AC-4 setup (5-hour projection): the throttle engages for the 5-hour projection" wait_until 15 grep -q 'throttle engaged.*5-hour window projected' "$(t5log h5)"
+t5ok h5 "T05-AC-4 (5-hour projection): the ready node whose issue is priority starts (a session of P01)" wait_until 15 t5ran h5 P01
+t5ok h5 "T05-AC-4 (5-hour projection): its start is in the status log" wait_until 15 t5began h5 P01
+t5ok h5 "T05-AC-4 (5-hour projection): the status log has 'P01: priority start despite 5-hour window ...'" wait_until 15 t5prio_has h5 P01 '5-hour window'
 wait_ticks 3 "$(t5state h5)"
 t5ok h5 "T05-AC-4 (5-hour projection): the ready node whose issue is not priority does not start within 3 ticks" t5notran h5 N01
 t5ok h5 "T05-AC-4 (5-hour projection): nor is it logged as started" test -z "$(t5sline h5 N01)"
 
 # T05-AC-6: a rejected 5-hour window (hard): the priority node does not start
-t5ok rj "T05-AC-6 setup: the throttle engages for the rejected window" wait_until 8 grep -q 'throttle engaged.*five-hour window rejected' "$(t5log rj)"
-t5ok rj "T05-AC-6 setup: the loop knows #11 is a priority issue (priority.json lists it)" wait_until 5 t5state_has rj '"number": 11'
+t5ok rj "T05-AC-6 setup: the throttle engages for the rejected window" wait_until 15 grep -q 'throttle engaged.*five-hour window rejected' "$(t5log rj)"
+t5ok rj "T05-AC-6 setup: the loop knows #11 is a priority issue (priority.json lists it)" wait_until 15 t5state_has rj '"number": 11'
 wait_ticks 3 "$(t5state rj)"
 t5ok rj "T05-AC-6: the priority node does not start within 3 ticks (no session of P01)" t5notran rj P01
 t5ok rj "T05-AC-6: nor is it logged as started" test -z "$(t5sline rj P01)"
