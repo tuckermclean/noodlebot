@@ -10,7 +10,7 @@
 exec </dev/null
 . "$src/testdata/lib/loop-t05.sh"
 
-for t in bgs lab rmp; do
+for t in bgs ctl lab rmp; do
 	t5new $t "N01:20 P01:11"
 	t5issue $t 11 noodlebot-priority 2026-11-30T09:00:00Z
 	t5issue $t 20 ""
@@ -21,7 +21,7 @@ done
 for t in lab rmp; do
 	echo '[{"name":"noodlebot"},{"name":"noodlebot-triaged"},{"name":"noodlebot-status"},{"name":"noodlebot-unit"},{"name":"noodlebot-priority"}]' >"$T5/$t/forge/labels.json"
 done
-t5loop bgs T5_SLOW=3; t5loop lab; t5loop rmp SCHED_RAMP=0
+t5loop bgs T5_SLOW=3; t5loop ctl; t5loop lab; t5loop rmp SCHED_RAMP=0
 
 t5mark() {   # <tag> <n>: the owner labels issue n noodlebot-priority now
 	python3 -I -c '
@@ -41,7 +41,11 @@ t5listcalls() { grep -c 'labels=noodlebot-priority' "$T5/$1/forge/calls.log" 2>/
 # bgs: pace. Tick 1 may sync first (no priority.json yet), so the count starts from tick 2.
 t5ok bgs "T05-AC-4 (slow sync) setup: the loop ticks" wait_until 15 t5ticks_ge bgs 2
 n0=$(t5ticks bgs)
-t5ok bgs "T05-AC-4 (slow sync, change 4): the ticks keep their pace: 5 more ticks within 8 s while every sync takes 3 s" wait_until 8 t5ticks_ge bgs $((n0 + 5))
+t5ok ctl "T05-AC-4 (slow sync) setup: the control loop (fast sync, same graph) ticks" wait_until 15 t5ticks_ge ctl 2
+n0=$(t5ticks bgs); c0=$(t5ticks ctl)
+sleep 10
+nb=$(( $(t5ticks bgs) - n0 )); nc=$(( $(t5ticks ctl) - c0 ))
+t5ok bgs "T05-AC-4 (slow sync, change 4): the ticks keep their pace: over 10 s with every sync 3 s, at least 3 ticks and at least the fast-sync control's minus 1 (saw $nb, control $nc)" sh -c "[ $nb -ge 3 ] && [ $nb -ge $((nc - 1)) ]"
 t5mark bgs 12
 t5ok bgs "T05-AC-2 (slow sync, change 4): a mark added later still reaches priority.json within 15 s" wait_until 15 t5state_has bgs '"number": *12'
 
