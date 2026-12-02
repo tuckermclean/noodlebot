@@ -4,6 +4,7 @@
 #   python3 -I scheduler/check-ci-workflow.py [<workflow>]
 # The expected env values are D08-AC-1's, with the budgets D15 set from the CI record in D15's PR.
 # Change them here (and in test.yml) when the CI budgets change.
+# D26: a job whose env sets TEST_SHARD must take it from a matrix that lists shards 1/n..n/n once each (check_shard).
 import fnmatch
 import os
 import re
