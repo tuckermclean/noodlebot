@@ -135,7 +135,7 @@ declare -A relheld=()   # released nodes the machine budget holds (their line is
 # priority (T05): porder = the priority issues in the owner's order; pidx[issue] = its place; pstart = 1 while a soft hold lets priority start;
 # pprio = this tick's ready nodes whose home issue is priority; pwant[key] = the place of a waiting unit's home issue; nhome = node -> home issue;
 # pwait/pseen = the waiting units whose "waits" line is said (kept while they keep waiting)
-porder=() pstart=0 preason='' psync_failed=0
+porder=() pstart=0 preason='' psync_failed=0 psync_done=0 psync_first=0
 declare -A pidx=() pprio=() pwant=() nhome=() pwait=() pseen=() pdone=()
 mmax=0   # 1 when turn.py count says a machine budget is set (read once at the start; the loop does not parse SCHED_MACHINE_MAX)
 # The runtime root must not lie inside a Git working tree (sessions would load its CLAUDE.md and
@@ -1669,14 +1669,29 @@ unit_home() {
 }
 prio_idx() { [ -n "${1:-}" ] && [ -n "${pidx[$1]+x}" ] || return 1; REPLY=${pidx[$1]}; }
 
-# prio_sync <saw>: once a tick, after the throttle reading: priority.py sync, then porder and pstart from priority.json and usage.json.
-prio_sync() {
-	local saw=$1 n i=0 f
-	pidx=() pprio=() pwant=() nhome=() porder=() pstart=0 pdone=()
-	if ! timeout 120 python3 -I "$here/priority.py" sync --repo "$repo" --state "$state" --owner "$owner" 2>>"$state/report.log"; then
+# prio_pull <saw>: once a tick, AFTER the tick's starts: priority.py sync writes priority.json (30 s at most), so a slow forge
+# never delays a start or the start queue's liveness check; the next tick's starts use the file it wrote.
+prio_pull() {
+	local saw=$1
+	[ "$psync_done" = 1 ] && return 0   # at most once a tick (the loop's first tick may have synced early)
+	psync_done=1
+	if ! timeout 30 python3 -I "$here/priority.py" sync --repo "$repo" --state "$state" --owner "$owner" 2>>"$state/report.log"; then
 		[ "$psync_failed" = 1 ] || say "$saw; priority.py sync failed (see report.log); going on with the last priority.json"
 		psync_failed=1
 	else psync_failed=0; fi
+	return 0
+}
+
+# prio_sync <saw>: once a tick, after the throttle reading: porder and pstart from the last synced priority.json and usage.json.
+prio_sync() {
+	local saw=$1 n i=0 f
+	psync_done=0
+	# the loop's first tick with no priority.json yet (no tick has written one): sync first, once, so that tick's starts have the list
+	if [ "${psync_first:-0}" = 0 ]; then
+		psync_first=1
+		[ -e "$state/priority.json" ] || prio_pull "$saw"
+	fi
+	pidx=() pprio=() pwant=() nhome=() porder=() pstart=0 pdone=()
 	[ "$ramp" = 1 ] || return 0   # no start queue: priority changes nothing
 	while read -r n; do
 		[[ $n =~ ^[0-9]+$ ]] || continue
@@ -1811,8 +1826,17 @@ machine_hold() {
 # open, ask for a turn and start that unit; a failed start gives the turn back and the next unit is asked for.
 # A failing turn.py is logged and starts nothing.
 queue_round() {
-	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l narrowed=''
+	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l narrowed='' nxt
 	local -a rest
+	local -A ptried=()
+	# pnext: nxt = the waiting priority unit not yet tried that comes first in priority.json's order ('' if none)
+	pnext() {
+		nxt=''
+		for d in "${!pwant[@]}"; do
+			[ -z "${ptried[$d]:-}" ] || continue
+			[ -n "$nxt" ] && [ "${pwant[$d]}" -ge "${pwant[$nxt]}" ] || nxt=$d
+		done
+	}
 	for d in "${wdir[@]}"; do keep+=("$d"); done
 	for f in "$state"/node/*/waiting "$state"/issue/*/waiting "$state"/pr/*/waiting "$state"/adopt/*/waiting; do
 		# a failed issues.py next says nothing about the issues: their records stay
@@ -1821,9 +1845,8 @@ queue_round() {
 	done
 	# the throttle open and a priority unit waiting: the turn is asked for that unit alone (the first in priority.json's order)
 	if [ "$throttled" != 1 ] && [ "${#pwant[@]}" -gt 0 ]; then
-		key=''
-		for d in "${!pwant[@]}"; do [ -n "$key" ] && [ "${pwant[$d]}" -ge "${pwant[$key]}" ] || key=$d; done
-		for l in "${wlist[@]}"; do [ "${l%% *}" = "$key" ] && lines=("$l") && narrowed=$key; done
+		pnext
+		for l in "${wlist[@]}"; do [ "${l%% *}" = "$nxt" ] && lines=("$l") && narrowed=$nxt; done
 	fi
 	out=$(printf '%s\n' "${lines[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
 		{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
@@ -1841,9 +1864,13 @@ queue_round() {
 		python3 -I "$here/turn.py" giveback "$key" "${targs[@]}" >/dev/null 2>&1 || { note "$saw; turn.py giveback failed; nothing more started"; return; }
 		if [ -n "$narrowed" ] && [ "$key" = "$narrowed" ]; then
 			# the priority unit failed to start: the list is made again without it, and the others are asked for in the normal order
-			rest=()
-			for l in "${wlist[@]}"; do [ "${l%% *}" = "$key" ] || rest+=("$l"); done
-			narrowed=''
+			ptried[$key]=1; pnext; narrowed=''; rest=()
+			if [ -n "$nxt" ]; then
+				for l in "${wlist[@]}"; do [ "${l%% *}" = "$nxt" ] && rest=("$l") && narrowed=$nxt; done
+			fi
+			if [ -z "$narrowed" ]; then
+				for l in "${wlist[@]}"; do [ -n "${ptried[${l%% *}]:-}" ] || rest+=("$l"); done
+			fi
 			[ "${#rest[@]}" -gt 0 ] || return
 			out=$(printf '%s\n' "${rest[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
 				{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
@@ -2209,6 +2236,7 @@ tick_run() {
 		fi
 	done
 	rels=()
+	prio_pull "$saw"
 
 	local held=''; [ "$throttled" = 1 ] && held="; throttle holding new sessions"
 	if [ "${#live[@]}" = 0 ]; then note "$saw; nothing ready$held"
