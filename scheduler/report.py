@@ -578,7 +578,8 @@ def priority_line(a):
     try:
         if not issues:
             return None
-        homes = {k: list(v) for k, v in home_units(a).items()}
+        spec = lambda t: t.startswith("PR #") and pr_node(a.state, t) is None  # a spec PR's feedback or update
+        homes = {k: [t for t in v if not spec(t)] for k, v in home_units(a).items()}  # spec PRs: mapped below, as spec_home
         live = {t for t, _, _ in sessions(a.state)} | set(waiting(a.state))
         try:  # an adoption step's home is the scaffold's issue, a triage's its own (as home_issue decides, without writing)
             ad = int(open(os.path.join(a.state, "adopt", "scaffold", "issue")).read().split()[0])
@@ -591,12 +592,12 @@ def priority_line(a):
                 homes.setdefault(ad, []).append(t)
             elif re.match(r"#\d+$", t):
                 homes.setdefault(int(t[1:]), []).append(t)
-            elif t.startswith("PR #") and pr_node(a.state, t) is None:  # a spec PR's feedback or update, as loop.sh's spec_home maps it
+            elif spec(t):  # a spec PR's feedback or update, as loop.sh's spec_home maps it
                 br = pr_branch(a.state, t)
                 m = re.match(r"spec/triage-(\d+)-", br)
                 if m:
                     homes.setdefault(int(m.group(1)), []).append(t)
-                elif br.startswith("spec/adopt") and ad is not None:
+                elif (br == "spec/adopt" or br.startswith("spec/adopt-")) and ad is not None:
                     homes.setdefault(ad, []).append(t)
         today = now().strftime("%Y-%m-%d")
         k = sum(1 for l in read_lines(os.path.join(a.state, "status.log"))
