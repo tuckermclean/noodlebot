@@ -107,4 +107,52 @@ for v in @unset ""; do
 	fi
 done
 
+# D26-AC-1: the files runtests.sh runs get no TEST_SHARD in their environment.
+mkdir "$tmp/e"
+printf '#!/bin/sh\nif [ "${TEST_SHARD+set}" = set ]; then echo "set:$TEST_SHARD"; else echo unset; fi >"%s/e/env"\n' "$tmp" >"$tmp/e/probe.test.sh"
+env TEST_SHARD=1/1 TEST_JOBS=2 sh "$rt" "$tmp/e/probe.test.sh" >"$tmp/out" 2>"$tmp/err" </dev/null
+if [ "$(cat "$tmp/e/env" 2>/dev/null)" = unset ]; then
+	pass "D26-AC-1: a file run under TEST_SHARD=1/1 has TEST_SHARD unset in its environment"
+else
+	fail "D26-AC-1: a file run under TEST_SHARD=1/1 sees TEST_SHARD as [$(cat "$tmp/e/env" 2>/dev/null)], want unset"
+fi
+
+# D26-AC-1: a nested runtests.sh over stubs, inside a file of an outer 2/3 shard, runs every stub.
+mkdir "$tmp/n" "$tmp/nran"
+for i in 1 2 3; do
+	printf '#!/bin/sh\necho ran >"%s/nran/%s"\n' "$tmp" "$i" >"$tmp/n/s$i.test.sh"
+done
+printf '#!/bin/sh\nexit 0\n' >"$tmp/n/first.test.sh"
+printf '#!/bin/sh\nsh "%s" "%s/n/s1.test.sh" "%s/n/s2.test.sh" "%s/n/s3.test.sh" >/dev/null 2>&1\n' "$rt" "$tmp" "$tmp" "$tmp" >"$tmp/n/outer.test.sh"
+env TEST_SHARD=2/3 TEST_JOBS=2 sh "$rt" "$tmp/n/first.test.sh" "$tmp/n/outer.test.sh" "$tmp/n/first.test.sh" >"$tmp/out" 2>"$tmp/err" </dev/null
+got=$(cd "$tmp/nran" && ls 2>/dev/null | sort | tr '\n' ' ')
+if [ "$got" = "1 2 3 " ]; then
+	pass "D26-AC-1: a nested runtests.sh inside an outer TEST_SHARD=2/3 run runs all 3 inner stubs"
+else
+	fail "D26-AC-1: nested runtests.sh under outer TEST_SHARD=2/3 ran stubs [$got], want [1 2 3 ]"
+fi
+
+# D26-AC-1: shard numbers are decimal, whatever their zero padding.
+files11=""
+for i in 1 2 3 4 5 6 7 8 9 10 11; do
+	printf '#!/bin/sh\necho ran >"%s/ran/%s"\n' "$tmp" "$i" >"$tmp/t/g$i.test.sh"
+	files11="$files11 $tmp/t/g$i.test.sh"
+done
+go 1/10 $files11
+ref10=$(ranlist)
+go 1/010 $files11
+if [ "$rc" -eq 0 ] && [ "$(ranlist)" = "1 11 " ] && [ "$(ranlist)" = "$ref10" ]; then
+	pass "D26-AC-1: TEST_SHARD=1/010 over 11 files runs exactly positions 1 and 11, as 1/10 does"
+else
+	fail "D26-AC-1: TEST_SHARD=1/010 over 11 files: exit $rc, ran [$(ranlist)], want [1 11 ]"
+fi
+go 1/8 $files11
+ref8=$(ranlist)
+go 01/08 $files11
+if [ "$rc" -eq 0 ] && [ -n "$ref8" ] && [ "$(ranlist)" = "$ref8" ]; then
+	pass "D26-AC-1: TEST_SHARD=01/08 runs the same files as 1/8, exit 0"
+else
+	fail "D26-AC-1: TEST_SHARD=01/08: exit $rc, ran [$(ranlist)], 1/8 ran [$ref8]"
+fi
+
 [ "$fails" -eq 0 ] || exit 1
