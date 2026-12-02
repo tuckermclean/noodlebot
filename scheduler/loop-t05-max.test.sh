@@ -39,4 +39,8 @@ t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): the node whose issue is not p
 
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding), in ticks: P02 starts no later than the first tick after the slot frees (tick $((t5freed + 1)); started in tick $(t5startick caph P02))" t5tick_le caph P02 $((t5freed + 1))
 
+# the anchor from P01's end itself (the mtime of its session.rc, written when the session exits; S15 reaps it at the next tick), not from the poll that saw it
+t5endtick=$(t5tickof caph "$(stat -c %.9Y "$(t5state caph)/node/P01/session.rc")")
+t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding), in ticks from P01's session.rc: P02 starts no later than the tick after P01 ended (tick $((t5endtick + 1)); started in tick $(t5startick caph P02))" t5tick_le caph P02 $((t5endtick + 1))
+
 loop_end

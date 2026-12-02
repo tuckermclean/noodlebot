@@ -105,5 +105,29 @@ out4=$(PATH=$tmp/bin2:$PATH python3 -I "$src/issues.py" next --repo owner/repo -
 ok "P01-AC-6: with gh failing on the events of a held issue listed first, next still prints the eligible one" test "$out4" = 21
 ok "P01-AC-6: ... and exits 0" test "$rc4" = 0
 
+# --- T05 change 4 (amended): `next` prefers the oldest-marked priority issue that waits for a triage ---
+# Issues 40 (older), 41 and 42 are the owner's, 43 was labelled by mallory. priority.json is in --state, the file loop.sh reads.
+python3 -I -c "
+import json
+db = json.load(open('$tmp/db.json'))
+lab = lambda who: [{'event': 'labeled', 'label': {'name': 'noodlebot'}, 'actor': {'login': who}}]
+db['issues'] = [{'number': n, 'title': 't%d' % n} for n in (40, 41, 42, 43)]
+db['events'] = {'40': lab('owner'), '41': lab('owner'), '42': lab('owner'), '43': lab('mallory')}
+json.dump(db, open('$tmp/db.json', 'w'))"
+pj() { mkdir -p "$1"; printf '{"version": 1, "issues": [%s]}\n' "$2" >"$1/priority.json"; }
+e() { printf '{"number": %s, "marked_at": "2026-11-30T09:00:00Z", "by": "label"}' "$1"; }
+nextin() { python3 -I "$src/issues.py" next --repo owner/repo --state "$1" 2>/dev/null; }
+ok "T05 (change 4): with no priority.json next prints the oldest issue, as before" test "$(nextin "$tmp/pr0")" = 40
+pj "$tmp/pr1" "$(e 42)"
+ok "T05 (change 4): with a priority issue in the state's priority.json next prints it, not the older one" test "$(nextin "$tmp/pr1")" = 42
+pj "$tmp/pr2" "$(e 42), $(e 41)"
+ok "T05 (change 4): of two priority issues next prints the one marked first (the first in priority.json)" test "$(nextin "$tmp/pr2")" = 42
+pj "$tmp/pr3" "$(e 99), $(e 43), $(e 41)"
+ok "T05 (change 4): a priority issue that is not waiting for a triage (not listed, or labelled by someone else) is passed over for the next one" test "$(nextin "$tmp/pr3")" = 41
+pj "$tmp/pr4" "$(e 99)"
+ok "T05 (change 4): a priority.json naming no waiting issue leaves the oldest" test "$(nextin "$tmp/pr4")" = 40
+mkdir -p "$tmp/pr5/issue/42"; touch "$tmp/pr5/issue/42/FAILED"; pj "$tmp/pr5" "$(e 42)"
+ok "T05 (change 4): a priority issue that failed is not waiting: the oldest is next" test "$(nextin "$tmp/pr5")" = 40
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all issues checks"
