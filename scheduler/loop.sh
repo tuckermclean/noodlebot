@@ -80,7 +80,7 @@
 # With SCHED_MACHINE_MAX full, turn.py took refuses (exit 3): the node is not started, that is no failed took, one line says it waits, and the
 # RELEASE marker is put back, so the next tick takes it again and the node starts, released, once a session ends.
 # That kept release is dropped like every RELEASE when a tick ends before the ready list (a fetch, forge or graph failure).
-# Priority (T05): each tick, after the throttle reading, priority.py sync writes state/<name>/priority.json (the open issues the owner labelled
+# Priority (T05): each tick, after the tick's starts (but before them on a loop's first tick with no priority.json yet), priority.py sync writes state/<name>/priority.json (the open issues the owner labelled
 # noodlebot-priority, in the order of the marks; a failure is said once per streak and the last file is kept). While the throttle holds and
 # usage.json's hard is false (a soft hold: the 5-hour projection or the 7-day pace), a unit whose home issue is priority (a node's **Resolves:**
 # issue, an adoption's state/adopt/scaffold/issue, a triage's own issue) starts as a released node does: no queue turn and no gap, turn.py took

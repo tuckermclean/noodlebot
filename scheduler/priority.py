@@ -112,7 +112,7 @@ def main():
     p.add_argument("--repo")
     p.add_argument("--state", required=True)
     p.add_argument("--owner", default="")
-    a = p.parse_args()
+    a = p.parse_intermixed_args()  # an optional positional before options: 3.12.3 plain parse_args rejects it
     if a.cmd == "is":
         if a.issue is None:
             p.error("is needs an issue number")
