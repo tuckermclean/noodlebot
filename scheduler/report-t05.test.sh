@@ -79,4 +79,31 @@ cp "$t5/with/state/proj/status.log" "$t5/nofile/state/proj/status.log"
 body nofile
 ok "T05-AC-9: no priority.json: no Priority line" sh -c "! grep -q -F -- '**Priority:**' '$t5/body-nofile'"
 ok "T05-AC-9: outside its one line the Usage section is the same with and without a priority issue" sh -c "grep -v -F -- '**Priority:**' '$t5/sec-with' | cmp -s - '$t5/sec-none'"
+# Units without an `issue` file of their own, as the loop leaves them (it writes none; report.py records a unit's home issue when
+# it posts the unit's first milestone): a priority issue's own triage (state/issue/41, unit "#41") and the steps of an adoption
+# (state/adopt/<step>, unit "adopt/<step>"; the loop's adopt_home gives every step the issue in adopt/scaffold/issue).
+prio41() { printf '{"version": 1, "issues": [{"number": 41, "marked_at": "2026-11-30T09:00:00Z", "by": "label"}]}\n' >"$t5/$1/state/proj/priority.json"; }
+# running triage of #41: a live session on issue/41, no question, no start line in the log
+mk triage
+prio41 triage
+mkdir -p "$t5/triage/state/proj/issue/41"
+sh "$tmp/rs/run-session.sh" /w/triage /noodlebot:triage 41 &
+echo $! >>"$t5/pids"; echo $! >"$t5/triage/state/proj/issue/41/session.pid"
+rs_wait $!
+body triage
+section "$t5/body-triage" >"$t5/sec-triage"
+ok "T05-AC-9 setup: the run with a running triage has its Usage section" test -s "$t5/sec-triage"
+ok "T05-AC-9: priority issue #41 with its triage running (a live session on issue/41): the line names the triage '#41' in its parentheses" grep -qxF -- '- **Priority:** #41 (#41); 0 started today while the throttle held' "$t5/sec-triage"
+# running adoption step adopt/wrap; adopt/scaffold/issue names #41 (the scaffold itself has no session)
+mk adopt
+prio41 adopt
+mkdir -p "$t5/adopt/state/proj/adopt/scaffold" "$t5/adopt/state/proj/adopt/wrap"
+echo 41 >"$t5/adopt/state/proj/adopt/scaffold/issue"
+sh "$tmp/rs/run-session.sh" /w/adopt /noodlebot:adopt adopt/wrap &
+echo $! >>"$t5/pids"; echo $! >"$t5/adopt/state/proj/adopt/wrap/session.pid"
+rs_wait $!
+body adopt
+section "$t5/body-adopt" >"$t5/sec-adopt"
+ok "T05-AC-9 setup: the run with a running adoption step has its Usage section" test -s "$t5/sec-adopt"
+ok "T05-AC-9: adopt/scaffold/issue names #41 and the step adopt/wrap runs (a live session): the line names 'adopt/wrap' in #41's parentheses" grep -qxF -- '- **Priority:** #41 (adopt/wrap); 0 started today while the throttle held' "$t5/sec-adopt"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
