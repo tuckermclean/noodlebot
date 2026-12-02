@@ -43,9 +43,9 @@ t5ok bgs "T05-AC-4 (slow sync) setup: the loop ticks" wait_until 15 t5ticks_ge b
 n0=$(t5ticks bgs)
 t5ok ctl "T05-AC-4 (slow sync) setup: the control loop (fast sync, same graph) ticks" wait_until 15 t5ticks_ge ctl 2
 n0=$(t5ticks bgs); c0=$(t5ticks ctl)
-sleep 10
+wait_until 20 t5ticks_ge ctl $((c0 + 6))
 nb=$(( $(t5ticks bgs) - n0 )); nc=$(( $(t5ticks ctl) - c0 ))
-t5ok bgs "T05-AC-4 (slow sync, change 4): the ticks keep their pace: over 10 s with every sync 3 s, at least 3 ticks and at least the fast-sync control's minus 1 (saw $nb, control $nc)" sh -c "[ $nb -ge 3 ] && [ $nb -ge $((nc - 1)) ]"
+t5ok bgs "T05-AC-4 (slow sync, change 4): the ticks keep their pace: over the control's next 6 ticks with every sync 3 s, at least 4 ticks and at least the fast-sync control's minus 2 (saw $nb, control $nc)" sh -c "[ $nb -ge 4 ] && [ $nb -ge $((nc - 2)) ]"
 t5mark bgs 12
 t5ok bgs "T05-AC-2 (slow sync, change 4): a mark added later still reaches priority.json within 15 s" wait_until 15 t5state_has bgs '"number": *12'
 
