@@ -133,4 +133,26 @@ body prfb2
 section "$t5/body-prfb2" >"$t5/sec-prfb2"
 ok "T05-AC-9 setup: the run with a feedback session whose branch is only in FEEDBACK.md has its Usage section" test -s "$t5/sec-prfb2"
 ok "T05-AC-9: the branch spec/triage-41-x only in FEEDBACK.md's Branch: line, session running: the line names 'PR #12' in #41's parentheses" grep -qxF -- '- **Priority:** #41 (PR #12); 0 started today while the throttle held' "$t5/sec-prfb2"
+# A spec-PR feedback unit whose question waits (QUESTION.md, no ANSWER.md, no live session): loop.sh's unit_home resumes pr/* and gives
+# it spec_home's issue: the scaffold issue for spec/adopt-*, the triage issue for spec/triage-<N>-*, nothing for any other spec branch.
+mk adoptq
+prio41 adoptq
+mkdir -p "$t5/adoptq/state/proj/adopt/scaffold" "$t5/adoptq/state/proj/pr/13"
+echo 41 >"$t5/adoptq/state/proj/adopt/scaffold/issue"
+printf 'Branch: spec/adopt-core\n' >"$t5/adoptq/state/proj/pr/13/FEEDBACK.md"
+printf 'Which way?\n' >"$t5/adoptq/state/proj/pr/13/QUESTION.md"
+body adoptq
+section "$t5/body-adoptq" >"$t5/sec-adoptq"
+ok "T05-AC-9 setup: the run with a waiting adoption spec-PR question has its Usage section" test -s "$t5/sec-adoptq"
+ok "T05-AC-9: adopt/scaffold/issue names #41, PR 13 (FEEDBACK.md branch spec/adopt-core) has a waiting question: the line names 'PR #13' in #41's parentheses" grep -qxF -- '- **Priority:** #41 (PR #13); 0 started today while the throttle held' "$t5/sec-adoptq"
+# the reverse: a waiting feedback on spec/misc has no home (spec_home gives ''), so it is not named under a priority issue #12
+mk miscq
+printf '{"version": 1, "issues": [{"number": 12, "marked_at": "2026-11-30T09:00:00Z", "by": "label"}]}\n' >"$t5/miscq/state/proj/priority.json"
+mkdir -p "$t5/miscq/state/proj/pr/12"
+printf 'Branch: spec/misc\n' >"$t5/miscq/state/proj/pr/12/FEEDBACK.md"
+printf 'Which way?\n' >"$t5/miscq/state/proj/pr/12/QUESTION.md"
+body miscq
+section "$t5/body-miscq" >"$t5/sec-miscq"
+ok "T05-AC-9 setup: the run with a waiting question on an unrelated spec PR has its Usage section" test -s "$t5/sec-miscq"
+ok "T05-AC-9: PR 12 on spec/misc (no home) has a waiting question: the line is '#12 (no unit running or waiting)', PR #12 not named" grep -qxF -- '- **Priority:** #12 (no unit running or waiting); 0 started today while the throttle held' "$t5/sec-miscq"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
