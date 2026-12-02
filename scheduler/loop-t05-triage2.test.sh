@@ -29,4 +29,16 @@ t5ok t2s "T05-AC-5 (two pending issues, soft hold): the older issue's triage (t3
 t5ok t2o "T05-AC-8 setup (throttle open): a triage starts" wait_until 15 t5anytri t2o
 t5ok t2o "T05-AC-8 (two pending issues, throttle open): the priority issue's triage (t31) starts before #30's" test "$(t5first t2o)" = t31
 
+# t2z: SCHED_RAMP=0, throttle open: priority changes nothing (T05 change 4), so a priority.json left from an earlier run, listing #31,
+# does not put #31's triage before #30's (#30 the older, both labelled noodlebot only).
+t5new t2z "N01:0"
+t5issue t2z 30 noodlebot
+t5issue t2z 31 noodlebot
+t5open t2z
+mkdir -p "$(t5state t2z)"
+echo '{"issues": [{"number": 31, "marked_at": "2026-11-30T09:00:00Z"}]}' >"$(t5state t2z)/priority.json"
+t5loop t2z SCHED_RAMP=0
+t5ok t2z "T05-AC-8 setup (SCHED_RAMP=0, a leftover priority.json): a triage starts" wait_until 15 t5anytri t2z
+t5ok t2z "T05-AC-8 (SCHED_RAMP=0, a leftover priority.json listing #31): #30's triage starts first, not #31's (saw $(t5first t2z))" test "$(t5first t2z)" = t30
+
 loop_end
