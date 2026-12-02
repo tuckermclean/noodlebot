@@ -6,7 +6,10 @@
 
 `sync` lists the open issues labelled `noodlebot-priority`, keeps those whose label the owner added (the latest
 `labeled` event for it, by the owner, with no `unlabeled` after it) and writes
-{"version": 1, "issues": [{"number", "marked_at", "by": "label"}, ...]}, oldest mark first. A forge failure keeps the last file, is reported on stderr and exits non-zero.
+{"version": 1, "issues": [{"number", "marked_at", "by": "label"}, ...]}, oldest mark first.
+The API's records (DIR/priority-requests/<issue>, one line `mark <UTC time>` or `unmark <UTC time>`) join the list as
+"by": "api" marks, an issue marked both ways once, at its earlier mark; an API-marked issue is dropped once it closes, and an
+unmark made after a label's mark ends that mark too. A forge failure keeps the last file, is reported on stderr and exits non-zero.
 The forge is reached through forge.py; stdlib only.
 """
 import argparse, json, os, sys, tempfile
@@ -40,6 +43,26 @@ def load(state):
         return []
 
 
+def requests(state):
+    """{issue: (word, time)} of the API's request records under DIR/priority-requests; unreadable ones are ignored."""
+    d = os.path.join(state, "priority-requests")
+    out = {}
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for n in names:
+        if not n.isdigit():
+            continue
+        try:
+            w = open(os.path.join(d, n)).read().split()
+        except OSError:
+            continue
+        if len(w) == 2 and w[0] in ("mark", "unmark"):
+            out[int(n)] = (w[0], w[1])
+    return out
+
+
 def sync(a):
     f = forge.open(a.repo)
     if LABEL not in {(l["name"] or "").lower() for l in f.label_list()}:
@@ -51,6 +74,21 @@ def sync(a):
         m = marked(f, i["number"])
         if m and m[0] == a.owner:
             out.append({"number": i["number"], "marked_at": m[1], "by": "label"})
+    open_nums = None   # the open issues, listed once and only when an API mark needs its issue's state
+    for n, (word, t) in requests(a.state).items():
+        mine = [x for x in out if x["number"] == n]
+        if word == "unmark":
+            if mine and t > mine[0]["marked_at"]:   # the owner ended it over the API after the label's mark
+                out.remove(mine[0])
+            continue
+        if mine:
+            if t < mine[0]["marked_at"]:
+                mine[0].update(marked_at=t, by="api")
+            continue
+        if open_nums is None:
+            open_nums = {i["number"] for i in f.issue_list(state="open") if not i.get("is_pr")}
+        if n in open_nums:
+            out.append({"number": n, "marked_at": t, "by": "api"})
     out.sort(key=lambda x: (x["marked_at"] or "", x["number"]))
     os.makedirs(a.state, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".priority.json.", dir=a.state)

@@ -562,7 +562,34 @@ def bar(u, width=20):
     return "`" + "█" * n + "░" * (width - n) + "`"
 
 
-def usage_lines(state):
+def priority_line(a):
+    """`- **Priority:** #N (units running or waiting), ...; K started today while the throttle held` from priority.json, or None."""
+    try:
+        issues = [int(x["number"]) for x in json.load(open(os.path.join(a.state, "priority.json")))["issues"]]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print("report.py: cannot read the priority list: %s" % e, file=sys.stderr)
+        return None
+    try:
+        if not issues:
+            return None
+        homes = home_units(a)
+        live = {t for t, _, _ in sessions(a.state)} | set(waiting(a.state))
+        today = now().strftime("%Y-%m-%d")
+        k = sum(1 for l in read_lines(os.path.join(a.state, "status.log"))
+                if "priority start despite" in l and local_date(l.split(";", 1)[0].strip()) == today)
+        parts = []
+        for n in issues:
+            us = [u for u in homes.get(n, []) if u in live]
+            parts.append("#%d (%s)" % (n, ", ".join(us) if us else "no unit running or waiting"))
+        return "- **Priority:** %s; %d started today while the throttle held" % (", ".join(parts), k)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+        print("report.py: cannot read the priority list: %s" % e, file=sys.stderr)
+        return None
+
+
+def usage_lines(state, a=None):
     """The plan's usage from usage.py's file (shared by every repository's loop), or nothing."""
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
@@ -583,6 +610,9 @@ def usage_lines(state):
         out.append(line)
     out.append("- **Throttle:** " + ("**holding new sessions**: " + u["reason"] if u.get("hold")
                                     else "open (new sessions start)"))
+    pl = priority_line(a) if a is not None else None
+    if pl:
+        out.append(pl)
     lim = u.get("limits") or {}
     if "seven_day_pace" in lim:
         if lim["seven_day_pace"]:
@@ -718,7 +748,7 @@ def body_for(a, sts, prs, rs=None):
     if log.get("prev"):
         out.append("")
         out.append("Previous day's log: #%s" % log["prev"])
-    out += [""] + usage_lines(state) + ["## Waiting on you"]
+    out += [""] + usage_lines(state, a) + ["## Waiting on you"]
     items = waiting_items(a, sts, prs, rs)
     out += items or ["- nothing"]
 
