@@ -31,10 +31,12 @@ t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): nor does the node whose issue
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): the status log says P02 waits, once, over those ticks" test "$(t5waits caph P02)" = 1
 touch "$T5/caph/end.P01"
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: P01's session ends and the loop sees it" wait_until 15 t5ended caph P01
+t5freed=$(t5ticks caph)   # ticks begun when the loop has seen the session end (the slot is free); the first tick after it is tick t5freed+1
 wait_ticks 2 "$(t5state caph)"
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): at the first tick after the slot frees, P02 starts" t5ran caph P02
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): its start is a priority start" t5prio_has caph P02 '7-day window'
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): the node whose issue is not priority still has not started" t5notran caph N01
 
+t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding), in ticks: P02 starts no later than the first tick after the slot frees (tick $((t5freed + 1)); started in tick $(t5startick caph P02))" t5tick_le caph P02 $((t5freed + 1))
 
 loop_end

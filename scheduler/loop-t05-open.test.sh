@@ -28,9 +28,11 @@ wait_ticks 3 "$(t5state capo)"
 t5ok capo "T05-AC-7 (SCHED_MAX, throttle open): with SCHED_MAX 1 full neither P02 nor N01 starts" sh -c "! grep -q ' P02\$' '$T5/capo/starts.log' && ! grep -q ' N01\$' '$T5/capo/starts.log' && [ \"\$(wc -l <'$T5/capo/starts.log')\" = 1 ]"
 touch "$T5/capo/end.P01"
 t5ok capo "T05-AC-7 (SCHED_MAX, throttle open) setup: P01's session ends and the loop sees it" wait_until 15 t5ended capo P01
+t5freed=$(t5ticks capo)   # ticks begun when the loop has seen the session end (the slot is free); the first tick after it is tick t5freed+1
 wait_ticks 2 "$(t5state capo)"
 t5ok capo "T05-AC-7 (SCHED_MAX, throttle open): at the first tick after the slot frees, the waiting priority node P02 starts" t5ran capo P02
 t5ok capo "T05-AC-7 (SCHED_MAX, throttle open): ahead of N01, which waited (and comes first in the graph) and has not started" t5notran capo N01
 
+t5ok capo "T05-AC-7 (SCHED_MAX, throttle open), in ticks: P02 starts no later than the first tick after the slot frees (tick $((t5freed + 1)); started in tick $(t5startick capo P02))" t5tick_le capo P02 $((t5freed + 1))
 
 loop_end
