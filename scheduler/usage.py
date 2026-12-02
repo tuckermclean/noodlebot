@@ -8,12 +8,14 @@ DIR/<repo>/{node,issue,pr,adopt}/* sessions whose log changed in the last 7 days
 DIR/usage.json. Within a window usage only grows, so the current reading of a window is the highest
 utilization among the readings with the latest reset time; no timestamps are needed.
 
+usage.json also has `hard`: true when a window's own status is not "allowed" (rejected, or a 5-hour allowed_warning), false when every reason is soft (only the
+5-hour projection and the 7-day pace are soft holds priority may pass), absent with no hold.
 It holds new sessions (running ones are never stopped) when:
 - a window's status is not "allowed", except a 7-day window that is only "allowed_warning" (the owner's
   decision: the weekly warning does not hold new sessions; a rejected 7-day window still holds);
 - the 5-hour window is projected to pass USAGE_5H_LIMIT (default 0.90) by its reset, at the burn rate
   of the last 30 minutes (or of the whole window so far, with too few samples);
-- only with USAGE_7D_PACE=1 (off by default): the 7-day window is more than USAGE_7D_MARGIN (default 0.10)
+- only with USAGE_7D_PACE=1 (the loop passes 1 unless its environment sets it; a run by hand without it keeps the hold off): the 7-day window is more than USAGE_7D_MARGIN (default 0.10)
   ahead of an even pace for the week. The reading is kept in usage.json either way.
 Prints one line: "open: ..." or "hold: <reason>"; exits 0 either way (1 only on an error).
 """
@@ -90,12 +92,13 @@ def main():
         samples.append([now, five["utilization"], five["resetsAt"]])
     samples = [s for s in samples if s[0] >= now - FIVE_H][-60:]
 
-    hold, why, proj = [], [], None
+    hold, why, proj, hard = [], [], None, False
     for name, w in win.items():
         if name == "seven_day" and w["status"] == "allowed_warning":
             continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
         if w["resetsAt"] > now and w["status"] != "allowed":
             hold.append("%s window %s" % (name.replace("_", "-"), w["status"]))
+            hard = True   # a window's own status is not allowed (rejected, or a 5-hour allowed_warning); only the 5-hour projection and 7-day pace are soft
     if five and five["resetsAt"] > now:
         u, left = five["utilization"], five["resetsAt"] - now
         recent = [s for s in samples if s[0] >= now - 1800]
@@ -119,6 +122,7 @@ def main():
 
     state = {"updated": now, "windows": win, "samples5h": samples, "projected5h": proj, "weekElapsed": pace,
              "hold": bool(hold), "reason": "; ".join(hold) if hold else "", "summary": "; ".join(why) or "no reading yet",
+             **({"hard": hard} if hold else {}),
              "limits": {"five_hour": lim5, "seven_day_margin": margin7, "seven_day_pace": pace7}}
     with open(path + ".tmp", "w") as f:
         json.dump(state, f, indent=1)

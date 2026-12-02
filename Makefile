@@ -27,7 +27,31 @@ TESTS = \
 	scheduler/report-u07.test.sh \
 	scheduler/issues.test.sh \
 	scheduler/labels.test.sh \
+	scheduler/priority.test.sh \
 	scheduler/usage.test.sh \
+	scheduler/loop-t04.test.sh \
+	scheduler/loop-t05.test.sh \
+	scheduler/loop-t05-triage.test.sh \
+	scheduler/loop-t05-adopt.test.sh \
+	scheduler/loop-t05-feedback.test.sh \
+	scheduler/loop-t05-order.test.sh \
+	scheduler/loop-t05-max.test.sh \
+	scheduler/loop-t05-open.test.sh \
+	scheduler/loop-t05-machine.test.sh \
+	scheduler/loop-t05-stall.test.sh \
+	scheduler/loop-t05-resume.test.sh \
+	scheduler/loop-t05-kinds.test.sh \
+	scheduler/loop-t05-slowsync.test.sh \
+	scheduler/loop-t05-bgsync.test.sh \
+	scheduler/loop-t05-triage2.test.sh \
+	scheduler/loop-t05-latemark.test.sh \
+	scheduler/loop-t05-next.test.sh \
+	scheduler/report-t04.test.sh \
+	scheduler/report-t05.test.sh \
+	scheduler/api-t05.test.sh \
+	scheduler/priority-api.test.sh \
+	scheduler/loop-t05-api.test.sh \
+	scheduler/status-t04.test.sh \
 	scheduler/api-s08.test.sh \
 	scheduler/turn.test.sh \
 	scheduler/turn-gap.test.sh \
@@ -36,6 +60,7 @@ TESTS = \
 	scheduler/turn-lock.test.sh \
 	scheduler/turn-took.test.sh \
 	scheduler/turn-place.test.sh \
+	scheduler/turn-budget.test.sh \
 	plugin/skills/node/check-regime.test.sh \
 	plugin/skills/node/check-coverage.test.sh \
 	plugin/skills/node/check-owns-diff.test.sh \
@@ -62,6 +87,7 @@ TESTS = \
 	scheduler/loop-s09-off.test.sh \
 	scheduler/loop-s09-budget.test.sh \
 	scheduler/loop-s03.test.sh \
+	scheduler/loop-s15.test.sh \
 	scheduler/loop-s01.test.sh \
 	scheduler/loop-s01-closed.test.sh \
 	scheduler/loop-s01-fail.test.sh \
@@ -76,6 +102,8 @@ TESTS = \
 	scheduler/loop-s06-update.test.sh \
 	scheduler/loop-s07-failed.test.sh \
 	scheduler/loop-s07-turnpy.test.sh \
+	scheduler/loop-s13.test.sh \
+	scheduler/loop-s13-again.test.sh \
 	scheduler/loop-w02-fail.test.sh \
 	scheduler/loop-w02-off.test.sh \
 	scheduler/loop-w05.test.sh \
@@ -200,10 +228,13 @@ TESTS = \
 	scheduler/pickup-s10.test.sh \
 	scheduler/forge.test.sh \
 	scheduler/forge-g11.test.sh \
+	scheduler/forge-g09.test.sh \
 	scheduler/quick-gate.test.sh \
 	scheduler/quiet-reads.test.sh \
 	site/site.test.sh \
 	scheduler/runtests.test.sh \
+	scheduler/runtests-d26.test.sh \
+	scheduler/check-ci-workflow-d26.test.sh \
 	scheduler/runtests-d08.test.sh \
 	scheduler/runtests-d11.test.sh \
 	scheduler/runtests-d16.test.sh \

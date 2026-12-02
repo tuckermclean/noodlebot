@@ -16,12 +16,44 @@
 # own group, and exits non-zero. A watcher in a session of its own, holding none of the runner's stdio, does it too
 # when the runner is gone (killed with KILL) and ends with it. A test file stopped that way may not run its EXIT
 # trap, so its own scratch folders can stay behind.
+# TEST_SHARD=k/n (1 <= k <= n) runs only the files at positions p (1-based, in the order given) with
+# (p - 1) mod n = k - 1, and prints "SHARD k/n: <m> of <N> files" first; CI runs the shards as separate jobs.
+# The value is read as decimal (1/010 is 1/10) and removed from the environment of the files. A
+# malformed value is one line on stderr and exit 2, with no file run. Unset or empty: every file.
 set -u
 jobs=${TEST_JOBS:-$(expr 2 \* "$(nproc 2>/dev/null || echo 1)")}
 fbudget=${TEST_FILE_BUDGET:-30}
 tbudget=${TEST_BUDGET:-180}
 enforce=${TEST_BUDGET_ENFORCE:-0}
 [ "$jobs" -ge 1 ] 2>/dev/null || jobs=1
+shard_bad() { echo "runtests.sh: TEST_SHARD '$TEST_SHARD' is not k/n with 1 <= k <= n" >&2; exit 2; }
+if [ -n "${TEST_SHARD:-}" ]; then
+	case $TEST_SHARD in
+	*[!0-9/]* | /* | */ | */*/*) shard_bad ;;
+	esac
+	case $TEST_SHARD in */*) ;; *) shard_bad ;; esac
+	sk=${TEST_SHARD%/*}
+	sn=${TEST_SHARD#*/}
+	[ "$sk" -ge 1 ] 2>/dev/null && [ "$sn" -ge 1 ] 2>/dev/null && [ "$sk" -le "$sn" ] || shard_bad
+	# Decimal, whatever the leading zeros; and the test files must not see TEST_SHARD (a nested runtests.sh would shard again).
+	sk=$(expr "$sk" + 0)
+	sn=$(expr "$sn" + 0)
+	unset TEST_SHARD
+	total_files=$#
+	keep=0
+	pos=0
+	# Rotate the argument list once, keeping only the files of this shard.
+	while [ "$pos" -lt "$total_files" ]; do
+		f=$1
+		shift
+		if [ $((pos % sn)) -eq $((sk - 1)) ]; then
+			set -- "$@" "$f"
+			keep=$((keep + 1))
+		fi
+		pos=$((pos + 1))
+	done
+	echo "SHARD $sk/$sn: $keep of $total_files files"
+fi
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 

@@ -11,9 +11,12 @@ rl6 0.01 $(($(date +%s) + 7200))
 loop6
 wait_ticks 1   # the loop is running and its PR list works
 # F: a failing PR list starts nothing.
+fail_at=$(wc -l <"$state/status.log")   # #305: the log up to the moment the list starts failing
 touch "$GD/open.fail"
+wait_until 15 grep -qi 'pr list failed' "$state/status.log"   # the loop has logged the failing list before the PR appears (#305)
 echo "108 spec/late app/noodlebot true CONFLICTING" >>"$GD/prs.tsv"
 lines6=$(wc -l <"$state/status.log")
+lines6=$fail_at   # #305: the failure is logged once (a repeated note is quiet), and the wait above has seen it; count it as new
 wait_ticks 3
 ok "G01-AC-5: when the PR list fails, no update starts" runsis 108 0
 ok "G01-AC-5: and the failure is logged" sh -c "tail -n +$((lines6 + 1)) '$state/status.log' | grep -qi 'pr list failed'"

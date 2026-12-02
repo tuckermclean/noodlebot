@@ -204,18 +204,22 @@ def pr_feedback(state, task):
 
 def pr_home(state, task):
     """The home issue number of a spec-PR feedback unit: issue N for a PR on spec/triage-<N>-*, else the PR itself."""
-    num = task[4:]
+    m = re.match(r"spec/triage-(\d+)-", pr_branch(state, task))
+    return int(m.group(1) if m else task[4:])
+
+
+def pr_branch(state, task):
+    """The branch of a "PR #N" unit: open-prs.tsv column 2, else FEEDBACK.md's `Branch:` line, else empty."""
     branch = ""
     for f in (l.split() for l in read_lines(os.path.join(state, "open-prs.tsv"))):
-        if len(f) > 1 and f[0] == num:
+        if len(f) > 1 and f[0] == task[4:]:
             branch = f[1]
     if not branch:
         for l in read_lines(os.path.join(tdir(state, task), "FEEDBACK.md")):
             if l.startswith("Branch:"):
                 branch = l.split(":", 1)[1].strip()
                 break
-    m = re.match(r"spec/triage-(\d+)-", branch)
-    return int(m.group(1) if m else num)
+    return branch
 
 
 def pr_node(state, task):
@@ -562,7 +566,53 @@ def bar(u, width=20):
     return "`" + "█" * n + "░" * (width - n) + "`"
 
 
-def usage_lines(state):
+def priority_line(a):
+    """`- **Priority:** #N (units running or waiting), ...; K started today while the throttle held` from priority.json, or None."""
+    try:
+        issues = [int(x["number"]) for x in json.load(open(os.path.join(a.state, "priority.json")))["issues"]]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print("report.py: cannot read the priority list: %s" % e, file=sys.stderr)
+        return None
+    try:
+        if not issues:
+            return None
+        spec = lambda t: t.startswith("PR #") and pr_node(a.state, t) is None  # a spec PR's feedback or update
+        homes = {k: [t for t in v if not spec(t)] for k, v in home_units(a).items()}  # spec PRs: mapped below, as spec_home
+        live = {t for t, _, _ in sessions(a.state)} | set(waiting(a.state))
+        try:  # an adoption step's home is the scaffold's issue, a triage's its own (as home_issue decides, without writing)
+            ad = int(open(os.path.join(a.state, "adopt", "scaffold", "issue")).read().split()[0])
+        except (OSError, ValueError, IndexError):
+            ad = None
+        for t in nodes(a.state):
+            if any(t in v for v in homes.values()):
+                continue
+            if t.startswith("adopt/") and ad is not None:
+                homes.setdefault(ad, []).append(t)
+            elif re.match(r"#\d+$", t):
+                homes.setdefault(int(t[1:]), []).append(t)
+            elif spec(t):  # a spec PR's feedback or update, as loop.sh's spec_home maps it
+                br = pr_branch(a.state, t)
+                m = re.match(r"spec/triage-(\d+)-", br)
+                if m:
+                    homes.setdefault(int(m.group(1)), []).append(t)
+                elif (br == "spec/adopt" or br.startswith("spec/adopt-")) and ad is not None:
+                    homes.setdefault(ad, []).append(t)
+        today = now().strftime("%Y-%m-%d")
+        k = sum(1 for l in read_lines(os.path.join(a.state, "status.log"))
+                if "priority start despite" in l and local_date(l.split(";", 1)[0].strip()) == today)
+        parts = []
+        for n in issues:
+            us = [u for u in homes.get(n, []) if u in live]
+            parts.append("#%d (%s)" % (n, ", ".join(us) if us else "no unit running or waiting"))
+        return "- **Priority:** %s; %d started today while the throttle held" % (", ".join(parts), k)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+        print("report.py: cannot read the priority list: %s" % e, file=sys.stderr)
+        return None
+
+
+def usage_lines(state, a=None):
     """The plan's usage from usage.py's file (shared by every repository's loop), or nothing."""
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
@@ -583,6 +633,16 @@ def usage_lines(state):
         out.append(line)
     out.append("- **Throttle:** " + ("**holding new sessions**: " + u["reason"] if u.get("hold")
                                     else "open (new sessions start)"))
+    pl = priority_line(a) if a is not None else None
+    if pl:
+        out.append(pl)
+    lim = u.get("limits") or {}
+    if "seven_day_pace" in lim:
+        if lim["seven_day_pace"]:
+            out.append("- **Weekly pace hold:** on (holds new sessions while the 7-day window is more than %.0f%% ahead of pace)"
+                       % (lim.get("seven_day_margin", 0.10) * 100))
+        else:
+            out.append("- **Weekly pace hold:** off (`USAGE_7D_PACE=0`)")
     return out + [""]
 
 
@@ -711,7 +771,7 @@ def body_for(a, sts, prs, rs=None):
     if log.get("prev"):
         out.append("")
         out.append("Previous day's log: #%s" % log["prev"])
-    out += [""] + usage_lines(state) + ["## Waiting on you"]
+    out += [""] + usage_lines(state, a) + ["## Waiting on you"]
     items = waiting_items(a, sts, prs, rs)
     out += items or ["- nothing"]
 

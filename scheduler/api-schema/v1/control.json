@@ -19,6 +19,8 @@
     "stop",
     "unstop",
     "release",
+    "priority-mark",
+    "priority-unmark",
     "retry",
     "rollback"
    ]

@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | T01, T03 | none | S |
+| now | T01, T03 | T05 | S |
 
 **Owns:** in `scheduler/loop.sh`, the `USAGE_7D_PACE` default of the throttle's `usage.py` call and its comment there; in `scheduler/usage.py`, the docstring line of `USAGE_7D_PACE`; in `scheduler/report.py`, the weekly pace hold line of the status issue's Usage section; in `scheduler/status.sh`, the weekly pace hold clause of its `usage:` line; in `README.md`, the `USAGE_7D_PACE` row of the Tuning table, the Tuning paragraph's example and the 7-day clause of the `HOLDING:` row; `scheduler/loop-t04*.test.sh`, `scheduler/report-t04.test.sh` and `scheduler/status-t04.test.sh` (new) and their lines in the Makefile's `TESTS`.
 **Resolves:** #277

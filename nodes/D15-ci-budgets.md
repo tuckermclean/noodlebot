@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | D10 | none | S |
+| now | D10 | D26 | S |
 
 **Owns:** in `.github/workflows/test.yml`: the values of `TEST_FILE_BUDGET` and `TEST_BUDGET` in both `make test`
 steps and the comment on those steps; in `scheduler/check-ci-workflow.py`: the budget values it expects and the
