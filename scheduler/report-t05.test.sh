@@ -106,4 +106,31 @@ body adopt
 section "$t5/body-adopt" >"$t5/sec-adopt"
 ok "T05-AC-9 setup: the run with a running adoption step has its Usage section" test -s "$t5/sec-adopt"
 ok "T05-AC-9: adopt/scaffold/issue names #41 and the step adopt/wrap runs (a live session): the line names 'adopt/wrap' in #41's parentheses" grep -qxF -- '- **Priority:** #41 (adopt/wrap); 0 started today while the throttle held' "$t5/sec-adopt"
+# A spec-PR feedback session (unit "PR #12", state/pr/12 with a FEEDBACK.md and no `node` file) has no `issue` file; the loop's
+# unit_home gives it the issue of its branch spec/triage-<N>-* (report.py's pr_home reads the branch from open-prs.tsv, else FEEDBACK.md's Branch: line).
+# running feedback session on spec/triage-41-x, the branch from open-prs.tsv; no QUESTION.md
+mk prfb
+prio41 prfb
+mkdir -p "$t5/prfb/state/proj/pr/12"
+printf '12\tspec/triage-41-x\n' >"$t5/prfb/state/proj/open-prs.tsv"
+printf 'Branch: spec/triage-41-x\n' >"$t5/prfb/state/proj/pr/12/FEEDBACK.md"
+sh "$tmp/rs/run-session.sh" /w/prfb /noodlebot:feedback 12 &
+echo $! >>"$t5/pids"; echo $! >"$t5/prfb/state/proj/pr/12/session.pid"
+rs_wait $!
+body prfb
+section "$t5/body-prfb" >"$t5/sec-prfb"
+ok "T05-AC-9 setup: the run with a running spec-PR feedback session has its Usage section" test -s "$t5/sec-prfb"
+ok "T05-AC-9: priority issue #41, its spec PR 12 (branch spec/triage-41-x in open-prs.tsv) has a running feedback session: the line names 'PR #12' in #41's parentheses" grep -qxF -- '- **Priority:** #41 (PR #12); 0 started today while the throttle held' "$t5/sec-prfb"
+# the same, the branch only in FEEDBACK.md's Branch: line (no open-prs.tsv row)
+mk prfb2
+prio41 prfb2
+mkdir -p "$t5/prfb2/state/proj/pr/12"
+printf 'Branch: spec/triage-41-x\n' >"$t5/prfb2/state/proj/pr/12/FEEDBACK.md"
+sh "$tmp/rs/run-session.sh" /w/prfb2 /noodlebot:feedback 12 &
+echo $! >>"$t5/pids"; echo $! >"$t5/prfb2/state/proj/pr/12/session.pid"
+rs_wait $!
+body prfb2
+section "$t5/body-prfb2" >"$t5/sec-prfb2"
+ok "T05-AC-9 setup: the run with a feedback session whose branch is only in FEEDBACK.md has its Usage section" test -s "$t5/sec-prfb2"
+ok "T05-AC-9: the branch spec/triage-41-x only in FEEDBACK.md's Branch: line, session running: the line names 'PR #12' in #41's parentheses" grep -qxF -- '- **Priority:** #41 (PR #12); 0 started today while the throttle held' "$t5/sec-prfb2"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
