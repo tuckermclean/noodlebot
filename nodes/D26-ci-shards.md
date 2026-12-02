@@ -4,8 +4,8 @@
 |---|---|---|---|
 | now | D08, D10, D15 | none | M |
 
-**Owns:** in `scheduler/runtests.sh`, `TEST_SHARD` and its summary line; in `.github/workflows/test.yml`, the `test` job's `strategy` (matrix and `fail-fast`), its `TEST_SHARD` and `TEST_JOBS` settings and the comment on them; in `scheduler/check-ci-workflow.py`, the check of a sharded `make test` step; `scheduler/runtests-d26.test.sh` (new), `scheduler/check-ci-workflow-d26.test.sh` (new); in `AGENTS.md`, the sentence naming the test runner's settings (it gains `TEST_SHARD`); the Makefile's `TESTS` entries for the new test files.
-**Resolves:** #302, #303
+**Owns:** in `scheduler/runtests.sh`, `TEST_SHARD` and its summary line; in `.github/workflows/test.yml`, the `test` job's `strategy` (matrix and `fail-fast`), its `TEST_SHARD` and `TEST_JOBS` settings and the comment on them; in `scheduler/check-ci-workflow.py`, the check of a sharded `make test` step; `scheduler/runtests-d26.test.sh` (new), `scheduler/check-ci-workflow-d26.test.sh` (new); in `AGENTS.md`, the sentence naming the test runner's settings (it gains `TEST_SHARD`); the Makefile's `TESTS` entries for the new test files. In `scheduler/loop-g01-list.test.sh`, added lines only: a wait between the PR list failing and the new PR row (#305).
+**Resolves:** #302, #303, #305
 
 ## Purpose
 CI runs the whole `make test` suite in one job on a 4-CPU runner, `TEST_JOBS` defaulting to twice the CPUs: about eight test files at once, many of them end-to-end loop tests whose loops tick every second. Under that load the loop tests' real-time bounds fail at random (#255, #302, #303: `loop-g03-bg`, `loop-s03`, `loop-g01-throttle`, a different one each run), and the suite's total now passes the pull request budget (`TEST_BUDGET` 630 s, enforced on pull requests): PR #299's run took 697 s. After this node CI splits the suite into three shards that run as parallel jobs, each running one file per CPU, so each runner carries a third of the files at half the concurrency, and the time budgets apply per shard. Nothing changes for a local `make test`.
@@ -13,6 +13,7 @@ CI runs the whole `make test` suite in one job on a 4-CPU runner, `TEST_JOBS` de
 ## Tests
 - `scheduler/runtests-d26.test.sh` (new): `runtests.sh` with `TEST_SHARD` over stub test files, as the other `runtests-*.test.sh` do.
 - `scheduler/check-ci-workflow-d26.test.sh` (new): `check-ci-workflow.py` on fixture workflows with and without a matrix, as `check-ci-workflow.test.sh` does.
+- `scheduler/loop-g01-list.test.sh` (existing, G01): added lines only, so that G01-AC-5's "when the PR list fails, no update starts" holds at the faster ticks of a sharded run (#305): the case adds PR 108 only after the loop has logged the failing list.
 - The existing `scheduler/runtests*.test.sh` and `scheduler/check-ci-workflow*.test.sh`, unchanged, at the node's base and head; `check-ci-workflow.py` on the repository's own `test.yml` prints `PROBLEMS 0`.
 
 ## Changes
