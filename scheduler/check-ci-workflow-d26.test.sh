@@ -92,6 +92,29 @@ bad "matrix [1, 2, 2, 3] with /3" '    strategy:
 bad "no matrix with /3" '' "$S" '^unit / make test (pull_request): TEST_SHARD .*/3 does not cover shards 1\.\.3$'
 bad "matrix.other with x" "$GOOD" '          TEST_SHARD: ${{ matrix.other }}x' '^unit / make test (pull_request): TEST_SHARD .*matrix\.other.*x cannot be read$'
 
+# Change 3: the matrix's exclude, an empty matrix, a literal value
+bad "matrix [1, 2, 3] with exclude shard 2" '    strategy:
+      matrix:
+        shard: [1, 2, 3]
+        exclude:
+          - shard: 2' "$S" '^unit / make test (pull_request): TEST_SHARD .*does not cover shards 1\.\.3$'
+bad "matrix [] with /0" '    strategy:
+      matrix:
+        shard: []' '          TEST_SHARD: ${{ matrix.shard }}/0' '^unit / make test (pull_request): TEST_SHARD '
+bad "literal TEST_SHARD 1/3" "$GOOD" '          TEST_SHARD: 1/3' '^unit / make test (pull_request): TEST_SHARD .*cannot be read$'
+mk "$tmp/ex.yml" '    strategy:
+      matrix:
+        shard: [1, 2, 3]
+        os: [a]
+        exclude:
+          - os: x' "$S" "$S"
+run "$tmp/ex.yml"
+if [ "$rc" -eq 0 ] && grep -qx 'PROBLEMS 0' "$tmp/out"; then
+	pass "D26-AC-3: exclude naming another key (os) removes no shard: PROBLEMS 0"
+else
+	fail "D26-AC-3: exclude naming another key (os) removes no shard: exit $rc: $(head -c 300 "$tmp/out" | tr '\n' '|')"
+fi
+
 # AC-4: the repository's test.yml
 wf=$root/.github/workflows/test.yml
 cat >"$tmp/wf.py" <<'EOT'
