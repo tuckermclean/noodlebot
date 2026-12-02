@@ -90,6 +90,27 @@ if recok 9 unmark; then pass "T05-AC-10: DELETE writes state/alpha/priority-requ
 refused "DELETE of an issue whose mark was just ended (9)" DELETE $R/priority/9 409
 req5 POST $R/priority/9
 if [ "$code" = 202 ] && recok 9 mark; then pass "T05-AC-10: after the unmark, POST .../priority/9 marks again (202, 'mark <time>')"; else fail "T05-AC-10: POST after the unmark answered $code, record [$(cat "$rec/9" 2>/dev/null)]"; fi
+
+# change 7, the issues the control knows: one with no folder state/alpha/issue/<N> is known too when a node spec on main names it on its
+# **Resolves:** line (the clone $data/repos/alpha, origin/main:nodes/*.md, as loop.sh and site.py read the specs), or when priority.json lists it
+# (this contract fixes the clone's place; issue 99 stays unknown above: no folder, no spec names it, priority.json does not list it)
+r5clone=$r5data/repos/alpha
+mkdir -p "$r5clone/nodes"
+printf '# N12 resolves-one\n\n**Resolves:** #77\n' >"$r5clone/nodes/N12-resolves-one.md"
+git -C "$r5clone" init -q 2>/dev/null; git -C "$r5clone" add -A >/dev/null 2>&1
+git -C "$r5clone" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m specs >/dev/null 2>&1
+git -C "$r5clone" update-ref refs/remotes/origin/main HEAD 2>/dev/null
+[ ! -d "$r5a/issue/77" ] && [ ! -d "$r5a/issue/55" ] || fail "T05-AC-10 setup: issues 77 and 55 must have no folder"
+req5 POST $R/priority/77
+if [ "$code" = 202 ]; then pass "T05-AC-10: POST of an issue with no folder that a node spec on main names on its Resolves line (77) is answered 202"; else fail "T05-AC-10: POST .../priority/77 (named by a spec's Resolves line) answered $code: $(head -c 150 "$tmp/resp")"; fi
+if recok 77 mark; then pass "T05-AC-10: POST of 77 writes state/alpha/priority-requests/77: 'mark <UTC time>'"; else fail "T05-AC-10: POST of 77 wrote no one-line 'mark <time>' record at $rec/77: [$(cat "$rec/77" 2>/dev/null)]"; fi
+refused "POST of 77 with a pending mark" POST $R/priority/77 409
+printf '{"version": 1, "issues": [{"number": 8, "marked_at": "2026-11-30T09:00:00Z", "by": "label"}, {"number": 55, "marked_at": "2026-11-30T10:00:00Z", "by": "label"}]}\n' >"$r5a/priority.json"
+req5 DELETE $R/priority/55
+if [ "$code" = 202 ]; then pass "T05-AC-10: DELETE of an issue with no folder that priority.json lists (55) is answered 202"; else fail "T05-AC-10: DELETE .../priority/55 (listed by priority.json) answered $code: $(head -c 150 "$tmp/resp")"; fi
+if recok 55 unmark; then pass "T05-AC-10: DELETE of 55 writes state/alpha/priority-requests/55: 'unmark <UTC time>'"; else fail "T05-AC-10: DELETE of 55 wrote no one-line 'unmark <time>' record at $rec/55: [$(cat "$rec/55" 2>/dev/null)]"; fi
+req5 POST $R/priority/55
+if [ "$code" = 202 ] && recok 55 mark; then pass "T05-AC-10: after that DELETE, POST of 55 (no folder, listed by priority.json) is answered 202 and marks again"; else fail "T05-AC-10: POST .../priority/55 after its unmark answered $code, record [$(cat "$rec/55" 2>/dev/null)]"; fi
 if [ ! -s "$tmp/gh.log" ]; then pass "T05-AC-10: the requests called no gh"; else fail "T05-AC-10: gh was called by a request"; fi
 kill -9 "$r5pid" 2>/dev/null; wait "$r5pid" 2>/dev/null
 [ $fails = 0 ] || { echo "$fails failed"; exit 1; }
