@@ -27,9 +27,30 @@ TESTS = \
 	scheduler/report-u07.test.sh \
 	scheduler/issues.test.sh \
 	scheduler/labels.test.sh \
+	scheduler/priority.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/loop-t04.test.sh \
+	scheduler/loop-t05.test.sh \
+	scheduler/loop-t05-triage.test.sh \
+	scheduler/loop-t05-adopt.test.sh \
+	scheduler/loop-t05-feedback.test.sh \
+	scheduler/loop-t05-order.test.sh \
+	scheduler/loop-t05-max.test.sh \
+	scheduler/loop-t05-open.test.sh \
+	scheduler/loop-t05-machine.test.sh \
+	scheduler/loop-t05-stall.test.sh \
+	scheduler/loop-t05-resume.test.sh \
+	scheduler/loop-t05-kinds.test.sh \
+	scheduler/loop-t05-slowsync.test.sh \
+	scheduler/loop-t05-bgsync.test.sh \
+	scheduler/loop-t05-triage2.test.sh \
+	scheduler/loop-t05-latemark.test.sh \
+	scheduler/loop-t05-next.test.sh \
 	scheduler/report-t04.test.sh \
+	scheduler/report-t05.test.sh \
+	scheduler/api-t05.test.sh \
+	scheduler/priority-api.test.sh \
+	scheduler/loop-t05-api.test.sh \
 	scheduler/status-t04.test.sh \
 	scheduler/api-s08.test.sh \
 	scheduler/turn.test.sh \

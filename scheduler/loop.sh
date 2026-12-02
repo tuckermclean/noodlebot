@@ -80,6 +80,16 @@
 # With SCHED_MACHINE_MAX full, turn.py took refuses (exit 3): the node is not started, that is no failed took, one line says it waits, and the
 # RELEASE marker is put back, so the next tick takes it again and the node starts, released, once a session ends.
 # That kept release is dropped like every RELEASE when a tick ends before the ready list (a fetch, forge or graph failure).
+# Priority (T05): each tick, after the tick's starts, the loop starts priority.py sync in the background (at most one in flight, 30 s at most;
+# not waited for) and a later tick reads the state/<name>/priority.json it wrote (the open issues the owner labelled noodlebot-priority, in the
+# order of the marks; a failure is said once per streak and the last file is kept); on a loop's first tick with no priority.json yet the sync
+# runs before the starts and is waited for. The sync ensures the label until one has succeeded in this loop run (then --no-label); with
+# SCHED_RAMP=0 there is no sync. issues.py next triages the oldest-marked priority issue first. While the throttle holds and
+# usage.json's hard is false (a soft hold: the 5-hour projection or the 7-day pace), a unit whose home issue is priority (a node's **Resolves:**
+# issue, an adoption's state/adopt/scaffold/issue, a triage's own issue) starts as a released node does: no queue turn and no gap, turn.py took
+# (the machine budget's exit 3 makes it wait, said once per streak), SCHED_MAX still counts it; one line "<unit>: priority start despite <reason>".
+# With hard true or unknown nothing starts for priority. With the throttle open, the priority units go ahead of the others, in priority.json's
+# order (ready nodes are taken in that order, and the queue is asked for the first priority unit alone). Only with the start queue on (SCHED_RAMP=1).
 # At start, once, it makes sure the labels noodlebot, noodlebot-triaged, noodlebot-status and noodlebot-unit exist (labels.py).
 # After each tick's report it publishes the status site (site.py publish) when ~/.config/noodlebot/gist and
 # ~/.config/noodlebot/gist-token exist and SCHED_SITE is not 0; the gist token goes only to that one command.
@@ -125,6 +135,12 @@ unset SCHED_UNITS; units=; [ -e "$HOME/.config/noodlebot/units" ] && units=1
 log=$state/status.log
 tick_s=${SCHED_TICK:-60} poll_s=${SCHED_POLL:-2} quiet_s=600 ramp=${SCHED_RAMP:-1} turn_note='' mhold=0
 declare -A relheld=()   # released nodes the machine budget holds (their line is written once)
+# priority (T05): porder = the priority issues in the owner's order; pidx[issue] = its place; pstart = 1 while a soft hold lets priority start;
+# pprio = this tick's ready nodes whose home issue is priority; pwant[key] = the place of a waiting unit's home issue; nhome = node -> home issue;
+# pwait/pseen = the waiting units whose "waits" line is said (kept while they keep waiting)
+porder=() pstart=0 preason='' psync_failed=0 psync_done=0 psync_first=0 psync_saw=''
+psync_pid='' psync_pre='' psync_n=0 plabel=0   # the background sync in flight, its files' prefix and count; plabel=1: the label is ensured
+declare -A pidx=() pprio=() pwant=() nhome=() pwait=() pseen=() pdone=()
 mmax=0   # 1 when turn.py count says a machine budget is set (read once at the start; the loop does not parse SCHED_MACHINE_MAX)
 # The runtime root must not lie inside a Git working tree (sessions would load its CLAUDE.md and
 # AGENTS.md). The root may not exist yet: ask from its nearest existing ancestor.
@@ -1608,6 +1624,193 @@ want() {
 		echo "$since" >"$4/waiting.tmp" && mv "$4/waiting.tmp" "$4/waiting" || note "could not write $4/waiting"
 	}
 	wlist+=("$1 $2 $3 $since"); wspec[$1]=$5 wdir[$1]=$4
+	[ "${#porder[@]}" -gt 0 ] || return 0
+	unit_home "$5"
+	if prio_idx "$REPLY"; then pwant[$1]=$REPLY; else unset "pwant[$1]"; fi
+	return 0
+}
+
+# The home issue of a unit (T05). nhome_of <ID>, spec_home <branch> and unit_home <want's spec> set REPLY to the issue number ('' when none);
+# prio_idx <issue> sets REPLY to its place in priority.json's order and fails when it is not a priority issue.
+nhome_of() {
+	if [ -n "${nhome[$1]+x}" ]; then REPLY=${nhome[$1]}; return 0; fi
+	REPLY=$(git -C "$clone" grep -h -e '^\*\*Resolves:\*\*' origin/main -- "nodes/$1-*.md" 2>/dev/null | head -n1 | grep -o '#[0-9][0-9]*' | head -n1 | tr -d '#') || REPLY=''
+	[ -n "$REPLY" ] || REPLY=$(head -n1 "$state/node/$1/issue" 2>/dev/null | tr -dc '0-9') || REPLY=''
+	nhome[$1]=$REPLY
+}
+adopt_home() { REPLY=$(head -n1 "$state/adopt/scaffold/issue" 2>/dev/null | tr -dc '0-9') || REPLY=''; }
+spec_home() {
+	if [[ $1 =~ ^spec/triage-([0-9]+)- ]]; then REPLY=${BASH_REMATCH[1]}
+	elif is_adopt_br "$1"; then adopt_home
+	else REPLY=''; fi
+}
+unit_home() {
+	local t a b c d e
+	IFS='|' read -r t a b c d e <<<"$1"
+	REPLY=''
+	case $t in
+	triage) REPLY=$a ;;
+	adopt) adopt_home ;;
+	node|fbnode) nhome_of "$a" ;;
+	update) if [ -n "$e" ]; then nhome_of "$e"; else spec_home "$b"; fi ;;
+	fbspec) spec_home "$b" ;;
+	resume)
+		case $a in
+		"$state"/node/*) nhome_of "$(basename "$a")" ;;
+		"$state"/issue/*) REPLY=$(basename "$a") ;;
+		"$state"/pr/*)
+			if [ -e "$a/node" ]; then nhome_of "$(cat "$a/node")"
+			else
+				# a spec PR: its branch (open-prs.tsv column 2, else FEEDBACK.md `Branch:`) names the home issue
+				b=$(awk -v n="$(basename "$a")" '$1 == n { r = $2 } END { print r }' "$state/open-prs.tsv" 2>/dev/null) || b=''
+				[ -n "$b" ] || b=$(sed -n 's/^Branch:[[:space:]]*//p' "$a/FEEDBACK.md" 2>/dev/null | head -n1) || b=''
+				spec_home "$b"
+			fi ;;
+		"$state"/adopt/*) adopt_home ;;
+		esac ;;
+	esac
+	return 0
+}
+prio_idx() { [ -n "${1:-}" ] && [ -n "${pidx[$1]+x}" ] || return 1; REPLY=${pidx[$1]}; }
+
+# prio_pull <saw> [now]: once a tick, AFTER the tick's starts: start priority.py sync in the background (30 s at most) and do not wait
+# for it, so a slow forge never lengthens a tick, delays a start or the start queue's liveness check; a later tick's starts use the file
+# it wrote (by rename). None starts while the last one runs. With "now" (the loop's first tick with no priority.json) it runs in the
+# foreground. Its files are per run ($state/priority-sync.<loop pid>.<n>.*): the exit status goes to .rc, by rename, when it ends.
+prio_pull() {
+	local saw=$1 a
+	[ "$ramp" = 1 ] || return 0   # no start queue: priority changes nothing, so no sync at all
+	[ "$psync_done" = 1 ] && return 0   # at most once a tick (the loop's first tick may have synced early)
+	psync_done=1
+	prio_reap "$saw"
+	[ -z "$psync_pid" ] || return 0   # the last sync still runs: at most one in flight
+	a=(sync --repo "$repo" --state "$state" --owner "$owner"); [ "$plabel" = 1 ] && a+=(--no-label)   # the label once a run
+	if [ -n "${2:-}" ]; then
+		timeout 30 python3 -I "$here/priority.py" "${a[@]}" </dev/null >/dev/null 2>>"$state/report.log"
+		prio_rc "$saw" $?; return 0
+	fi
+	psync_n=$((psync_n + 1)); psync_pre=$state/priority-sync.$$.$psync_n
+	( timeout 30 python3 -I "$here/priority.py" "${a[@]}" </dev/null >/dev/null 2>>"$state/report.log"
+	  echo $? >"$psync_pre.tmp" && mv -f "$psync_pre.tmp" "$psync_pre.rc" ) 9>&- &
+	psync_pid=$!
+	return 0
+}
+# prio_reap <saw>: a background sync that has ended is reaped (its wait does not block: the process is gone) and its exit status read
+# (no .rc: it was killed); prio_rc <saw> <status>: a failure is said once per streak; a success means the label is ensured for this run.
+prio_reap() {
+	[ -n "$psync_pid" ] && ! kill -0 "$psync_pid" 2>/dev/null || return 0
+	wait "$psync_pid" 2>/dev/null; psync_pid=''
+	local rc=1; [ -s "$psync_pre.rc" ] && rc=$(cat "$psync_pre.rc")
+	rm -f "$psync_pre".*
+	prio_rc "$1" "$rc"
+}
+prio_rc() {
+	if [ "$2" = 0 ]; then psync_failed=0 plabel=1; return 0; fi
+	[ "$psync_failed" = 1 ] || say "$1; priority.py sync failed (see report.log); going on with the last priority.json"
+	psync_failed=1
+}
+# prio_stop: kill a background sync (the subshell and its timeout, which passes the signal on to priority.py), reap it, clear its files
+prio_stop() {
+	[ -n "$psync_pid" ] || return 0
+	local kids; kids=$(pgrep -P "$psync_pid" 2>/dev/null)
+	kill $psync_pid $kids 2>/dev/null; wait "$psync_pid" 2>/dev/null; psync_pid=''
+	rm -f "$psync_pre".*
+}
+
+# prio_sync <saw>: once a tick, after the throttle reading: porder and pstart from the last synced priority.json and usage.json.
+prio_sync() {
+	local saw=$1 n i=0 f
+	psync_done=0 psync_saw=$saw   # tick() ends this tick with prio_pull if the tick returned before it
+	prio_reap "$saw"   # the last tick's background sync, when it has ended
+	# the loop's first tick with no priority.json yet (no tick has written one): sync first, once, so that tick's starts have the list
+	if [ "${psync_first:-0}" = 0 ]; then
+		psync_first=1
+		[ -e "$state/priority.json" ] || prio_pull "$saw" now
+	fi
+	pidx=() pprio=() pwant=() nhome=() porder=() pstart=0 pdone=()
+	[ "$ramp" = 1 ] || return 0   # no start queue: priority changes nothing
+	while read -r n; do
+		[[ $n =~ ^[0-9]+$ ]] || continue
+		porder+=("$n"); pidx[$n]=$i; i=$((i + 1))
+	done < <(grep -o '"number": *[0-9][0-9]*' "$state/priority.json" 2>/dev/null | grep -o '[0-9][0-9]*$')
+	[ "${#porder[@]}" -gt 0 ] && [ "$throttled" = 1 ] || return 0
+	# a soft hold only: usage.json says hold with hard false; true, or absent (unknown), starts nothing
+	f=$(dirname "$state")/usage.json
+	grep -q '"hold": *true' "$f" 2>/dev/null && grep -q '"hard": *false' "$f" 2>/dev/null && pstart=1
+	preason=${site_usage#hold: }
+	return 0
+}
+
+# unit_name <want key>: how the status log names a waiting unit
+unit_name() {
+	case $1 in
+	PR#*) echo "PR #${1#PR#}" ;;
+	adopt-*) echo "adopt/${1#adopt-}" ;;
+	*) echo "$1" ;;
+	esac
+}
+
+# prio_wait <key> <name> <text>: a priority unit waits (SCHED_MAX, the machine budget): one line per streak
+prio_wait() {
+	pseen[$1]=1
+	[ -z "${pwait[$1]:-}" ] || return 0
+	pwait[$1]=1; say "$saw; $2: priority start waits: $3"
+}
+# prio_tidy: a unit that did not wait this tick starts its next streak anew
+prio_tidy() {
+	local k
+	for k in "${!pwait[@]}"; do [ -n "${pseen[$k]:-}" ] || unset "pwait[$k]"; done
+	pseen=()
+}
+
+# prio_ready: this tick's ready list (in `ready`): the priority nodes first, in priority.json's order, the others after in graph order; sets pprio
+prio_ready() {
+	local l id first rest='' i
+	local -a pl=()
+	while read -r l; do
+		[ -n "$l" ] || continue
+		id=${l%% *}
+		nhome_of "$id"
+		if prio_idx "$REPLY"; then pprio[$id]=1; pl+=("$(printf '%06d' "$REPLY") $l"); else rest+="$l"$'\n'; fi
+	done <<<"$ready"
+	[ "${#pl[@]}" -gt 0 ] || return 0
+	ready=$(printf '%s\n' "${pl[@]}" | sort -s -k1,1 | cut -d' ' -f2-)$'\n'$rest
+}
+
+# prio_round <saw> [place]: the throttle holds softly: each waiting priority unit that is not a ready node (those are the ready loop's)
+# takes its start with turn.py took, in priority.json's order; SCHED_MAX counts, the machine budget's exit 3 makes it wait.
+# With a place, only the units of issues marked before it (the ready loop calls so before a priority node); each unit once a tick.
+prio_round() {
+	local saw=$1 lim=${2:-999999} k i t a b c d e name out trc slot
+	local -a order=()
+	for k in "${!pwant[@]}"; do order+=("$(printf '%06d' "${pwant[$k]}") $k"); done
+	[ "${#order[@]}" -gt 0 ] || return 0
+	while read -r i k; do
+		[ "$((10#$i))" -lt "$lim" ] && [ -z "${pdone[$k]:-}" ] || continue
+		IFS='|' read -r t a b c d e <<<"${wspec[$k]:-}"
+		[ -n "$t" ] && [ "$t" != node ] || continue
+		pdone[$k]=1
+		name=$(unit_name "$k")
+		slot=0
+		case $t in triage|adopt|fbspec) slot=1 ;; update) [ -n "$e" ] || slot=1 ;; esac
+		[ "$slot" = 0 ] || [ -z "$triaging" ] || continue
+		if [ "$t" != resume ] && [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then
+			prio_wait "$k" "$name" "SCHED_MAX ($cap) sessions are running"; continue
+		fi
+		out=$(python3 -I "$here/turn.py" took "$k" --root "$root" --repo "$rtname" 2>&1); trc=$?
+		if [ "$trc" = 3 ]; then
+			prio_wait "$k" "$name" "$(echo "$out" | tr '\n' ' ' | sed 's/ *$//') (machine budget)"; continue
+		elif [ "$trc" != 0 ]; then
+			note "$saw; $name: priority start: turn.py took failed ($(echo "$out" | tr '\n' ' ')); nothing more started"; return 0
+		fi
+		if start_turn "$k" "$saw"; then
+			say "$saw; $name: priority start despite $preason"
+			rm -f "${wdir[$k]}/waiting"; mhold=0; unset "pwait[$k]"
+		else
+			python3 -I "$here/turn.py" giveback "$k" --root "$root" --repo "$rtname" >/dev/null 2>&1 || { note "$saw; turn.py giveback failed; nothing more started"; return 0; }
+		fi
+	done < <(printf '%s\n' "${order[@]}" | sort -s -k1,1)
+	return 0
 }
 
 # node_updating <ID>: a node-PR update session (pr/<N>/node names the ID) of that node is running.
@@ -1659,17 +1862,32 @@ machine_hold() {
 # open, ask for a turn and start that unit; a failed start gives the turn back and the next unit is asked for.
 # A failing turn.py is logged and starts nothing.
 queue_round() {
-	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=()
+	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l narrowed='' nxt
+	local -a rest
+	local -A ptried=()
+	# pnext: nxt = the waiting priority unit not yet tried that comes first in priority.json's order ('' if none)
+	pnext() {
+		nxt=''
+		for d in "${!pwant[@]}"; do
+			[ -z "${ptried[$d]:-}" ] || continue
+			[ -n "$nxt" ] && [ "${pwant[$d]}" -ge "${pwant[$nxt]}" ] || nxt=$d
+		done
+	}
 	for d in "${wdir[@]}"; do keep+=("$d"); done
 	for f in "$state"/node/*/waiting "$state"/issue/*/waiting "$state"/pr/*/waiting "$state"/adopt/*/waiting; do
 		# a failed issues.py next says nothing about the issues: their records stay
 		[ "$inext_failed" = 1 ] && [[ $f == */issue/* ]] && continue
 		[ -e "$f" ] && [[ " ${keep[*]} " != *" $(dirname "$f") "* ]] && rm -f "$f"
 	done
-	out=$(printf '%s\n' "${wlist[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
+	# the throttle open and a priority unit waiting: the turn is asked for that unit alone (the first in priority.json's order)
+	if [ "$throttled" != 1 ] && [ "${#pwant[@]}" -gt 0 ]; then
+		pnext
+		for l in "${wlist[@]}"; do [ "${l%% *}" = "$nxt" ] && lines=("$l") && narrowed=$nxt; done
+	fi
+	out=$(printf '%s\n' "${lines[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
 		{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
 	listed=1
-	[ "$throttled" = 1 ] && return
+	if [ "$throttled" = 1 ]; then [ "$pstart" = 1 ] && prio_round "$saw"; return 0; fi
 	while [ $((tries += 1)) -le $((${#wlist[@]} + 1)) ]; do
 		out=$(python3 -I "$here/turn.py" ask "${targs[@]}" --tick "$tick_s" 2>&1) ||
 			{ note "$saw; turn.py ask failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
@@ -1680,6 +1898,19 @@ queue_round() {
 		fi
 		turn_note=''
 		python3 -I "$here/turn.py" giveback "$key" "${targs[@]}" >/dev/null 2>&1 || { note "$saw; turn.py giveback failed; nothing more started"; return; }
+		if [ -n "$narrowed" ] && [ "$key" = "$narrowed" ]; then
+			# the priority unit failed to start: the list is made again without it, and the others are asked for in the normal order
+			ptried[$key]=1; pnext; narrowed=''; rest=()
+			if [ -n "$nxt" ]; then
+				for l in "${wlist[@]}"; do [ "${l%% *}" = "$nxt" ] && rest=("$l") && narrowed=$nxt; done
+			fi
+			if [ -z "$narrowed" ]; then
+				for l in "${wlist[@]}"; do [ -n "${ptried[${l%% *}]:-}" ] || rest+=("$l"); done
+			fi
+			[ "${#rest[@]}" -gt 0 ] || return
+			out=$(printf '%s\n' "${rest[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
+				{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
+		fi
 	done
 }
 
@@ -1716,10 +1947,13 @@ print(" ".join((c + " " + t).split()))' "$f" 2>/dev/null) && [ -n "$out" ]; then
 open='' merged='' tick_forge='' live=() throttled=0 listed=0 fb_failed=0 fb_pid='' fb_pre='' fb_n=0 fb_ok=0 open_limit=500 rels=()
 # tick: one pass (tick_run). A pass that ends before queue_round listed its units (a failed fetch, token, gh
 # or ready.py, or SCHED_RAMP=0) must not leave an old list in the order, holding the other loops: it goes.
+# A pass that ran prio_sync and returned before its prio_pull (no graph on origin/main, ready.py failed) syncs here,
+# after its starts and queue_round, so a later mark still reaches priority.json.
 tick() {
-	listed=0
+	listed=0 psync_saw=''
 	[ "$ramp" = 1 ] || rm -f "$state"/node/*/waiting "$state"/issue/*/waiting "$state"/pr/*/waiting "$state"/adopt/*/waiting   # no queue: nothing waits
 	tick_run
+	if [ -n "$psync_saw" ] && [ "$psync_done" = 0 ]; then prio_pull "$psync_saw"; fi
 	[ "$listed" = 1 ] || rm -f "$state/waiting.json"
 }
 # spec_scope <saw>: a node waiting (WAITING-PR, no session) on an OPEN spec PR is checked against the spec files, once per
@@ -1848,6 +2082,7 @@ tick_run() {
 			say "$saw; throttle released: ${usage#open: }"; throttled=0
 		fi
 	fi
+	prio_sync "$saw"
 	local wlist=(); local -A wspec=() wdir=() fbnew=()   # the start queue's waiting units (want); PRs with new feedback
 	resume_idle "$saw"
 	# with the queue on, the throttle does not stop units waiting: it only stops the asking
@@ -1861,7 +2096,8 @@ tick_run() {
 	if [ "$adopt_on" = 1 ]; then
 		asay triage "$saw; triage waits: the adoption of this repository is not finished (docs/graph.yaml on origin/main is missing or has adoption)"
 	elif asay_clear triage; { [ -z "$triaging" ] && ! full; } || [ "$throttled" = 1 ]; then
-		if n=$(python3 -I -S "$here/issues.py" next --repo "$repo" --state "$state" --owner "$owner" 2>>"$state/report.log"); then
+		local nopri=(); [ "$ramp" = 1 ] || nopri=(--no-priority)   # no start queue: priority changes nothing (a leftover priority.json too)
+		if n=$(python3 -I -S "$here/issues.py" next --repo "$repo" --state "$state" --owner "$owner" "${nopri[@]}" 2>>"$state/report.log"); then
 			if [ -z "$n" ] || full || [ -n "$triaging" ]; then :
 			elif [ "$ramp" = 1 ]; then want "#$n" triage - "$state/issue/$n" "triage|$n"   # a candidate for the slot, not holding it
 			else start_triage "$n" "$saw" && live+=("$pid $n") && triaging=$n; fi
@@ -1954,14 +2190,17 @@ tick_run() {
 		--all "${args[@]}") ||
 		{ note "$saw; ready.py failed; nothing started"; return; }
 	requests   # a request's event is logged before any node starts (a record that came in during ready.py too)
+	[ "${#porder[@]}" -eq 0 ] || prio_ready   # the priority nodes first, in priority.json's order
 	local -A isrel=() handled=() isready=() started=()
-	local out took_failed=0 trc=0
+	local out took_failed=0 trc=0 rl
 	for id in "${rels[@]}"; do isrel[$id]=1; done
 	for id in "${!relheld[@]}"; do [ -n "${isrel[$id]:-}" ] || unset "relheld[$id]"; done   # a release that ended another way: its next hold is a new line
 	while read -r id name kind; do [ -z "$id" ] || isready[$id]=1; done <<<"$ready"   # all of them, also past a break below
 	while read -r id name kind; do
 		[ -n "$id" ] || continue
 		[ -e "$state/node/$id/session.pid" ] && continue   # its session is running
+		# a priority node under a soft hold: the units of earlier-marked issues start before it
+		if [ "$pstart" = 1 ] && [ -n "${pprio[$id]:-}" ]; then nhome_of "$id"; prio_idx "$REPLY" && prio_round "$saw" "$REPLY"; fi
 		# feedback work (a FEEDBACK.md, or feedback that the loop just wanted) is the feedback step's, never a plain start
 		[ -n "${wspec[$id]:-}" ] && continue
 		# (a WAITING-PR holds feedback, so the start that releases it once its spec PR is merged is not skipped)
@@ -1980,33 +2219,45 @@ tick_run() {
 				fi
 				continue
 			fi
+			# a priority node waits for SCHED_MAX (a soft hold, or the throttle open): said once; the others after it do not start
+			if [ -n "${pprio[$id]:-}" ] && { [ "$throttled" != 1 ] || [ "$pstart" = 1 ]; } && [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then
+				prio_wait "$id" "$id" "SCHED_MAX ($cap) sessions are running"; continue
+			fi
 			[ "$throttled" = 1 ] && continue
 			break
 		fi
-		if [ "$ramp" = 1 ] && [ "$throttled" = 1 ] && [ -n "${isrel[$id]:-}" ]; then
-			# a released node skips the start queue: its start is recorded (turn.py took), then it starts
-			handled[$id]=1
+		if [ "$ramp" = 1 ] && [ "$throttled" = 1 ] && { [ -n "${isrel[$id]:-}" ] || { [ "$pstart" = 1 ] && [ -n "${pprio[$id]:-}" ]; }; }; then
+			# a released node, or a priority node under a soft hold, skips the start queue: its start is recorded (turn.py took), then it starts
+			# (the release's lines and marker as before; the priority node's own lines name priority)
+			rl=''; [ -z "${isrel[$id]:-}" ] || { rl=1; handled[$id]=1; }
 			if [ "$took_failed" = 1 ]; then
 				want_node "$id" "$name" "$kind"
-				say "$saw; $id: RELEASE found, but an earlier turn.py took failed; nothing more started, it keeps waiting"
+				if [ -n "$rl" ]; then say "$saw; $id: RELEASE found, but an earlier turn.py took failed; nothing more started, it keeps waiting"
+				else say "$saw; $id: priority start: an earlier turn.py took failed; nothing more started, it keeps waiting"; fi
 			elif out=$(python3 -I "$here/turn.py" took "$id" --root "$root" --repo "$rtname" 2>&1); trc=$?; [ "$trc" = 3 ]; then
-				# the machine budget is full: no failed took; the release is kept (put back, taken again next tick)
-				want_node "$id" "$name" "$kind"; touch "$state/node/$id/RELEASE"
-				[ -n "${relheld[$id]:-}" ] || say "$saw; $id: RELEASE found, but $(echo "$out" | tr '\n' ' ' | sed 's/ *$//') (machine budget); it waits"
-				relheld[$id]=1   # one line per hold, however many ticks it lasts
+				# the machine budget is full: no failed took; a release is kept (put back, taken again next tick)
+				want_node "$id" "$name" "$kind"
+				if [ -n "$rl" ]; then
+					touch "$state/node/$id/RELEASE"
+					[ -n "${relheld[$id]:-}" ] || say "$saw; $id: RELEASE found, but $(echo "$out" | tr '\n' ' ' | sed 's/ *$//') (machine budget); it waits"
+					relheld[$id]=1   # one line per hold, however many ticks it lasts
+				else prio_wait "$id" "$id" "$(echo "$out" | tr '\n' ' ' | sed 's/ *$//') (machine budget)"; fi
 			elif [ "$trc" != 0 ]; then
 				took_failed=1; want_node "$id" "$name" "$kind"
-				say "$saw; $id: RELEASE found, but turn.py took failed ($(echo "$out" | tr '\n' ' ')); not started, it keeps waiting"
+				if [ -n "$rl" ]; then say "$saw; $id: RELEASE found, but turn.py took failed ($(echo "$out" | tr '\n' ' ')); not started, it keeps waiting"
+				else say "$saw; $id: priority start: turn.py took failed ($(echo "$out" | tr '\n' ' ')); nothing started, it keeps waiting"; fi
 			elif start_node "$id" "$name" "$saw" "$kind"; then
-				say "$saw; $id: released past the throttle"; rm -f "$state/node/$id/waiting"; mhold=0; unset "relheld[$id]"
+				if [ -n "$rl" ]; then say "$saw; $id: released past the throttle"; else say "$saw; $id: priority start despite $preason"; fi
+				rm -f "$state/node/$id/waiting"; mhold=0; unset "relheld[$id]" "pwait[$id]"
 			else
 				python3 -I "$here/turn.py" giveback "$id" --root "$root" --repo "$rtname" >/dev/null 2>&1 || { took_failed=1; note "$saw; turn.py giveback failed; nothing more started"; }
 				want_node "$id" "$name" "$kind"
-				say "$saw; $id: RELEASE found, but it did not start (see above)"
+				if [ -n "$rl" ]; then say "$saw; $id: RELEASE found, but it did not start (see above)"; else say "$saw; $id: priority start: it did not start (see above)"; fi
 			fi
 		elif [ "$ramp" = 1 ]; then want_node "$id" "$name" "$kind"; else start_node "$id" "$name" "$saw" "$kind" && started[$id]=1; fi
 	done <<<"$ready"
 	[ "$ramp" = 1 ] && queue_round "$saw"
+	prio_tidy
 	for id in "${rels[@]}"; do
 		[ -z "${handled[$id]:-}" ] || continue
 		if [ -n "${started[$id]:-}" ] && [ "$ramp" = 1 ]; then say "$saw; $id: RELEASE found, the throttle is open; it started on its turn"
@@ -2025,6 +2276,7 @@ tick_run() {
 		fi
 	done
 	rels=()
+	prio_pull "$saw"
 
 	local held=''; [ "$throttled" = 1 ] && held="; throttle holding new sessions"
 	if [ "${#live[@]}" = 0 ]; then note "$saw; nothing ready$held"
@@ -2066,7 +2318,7 @@ pause() {
 # loop have other names, are removed at start-up and never read. fb_stop: kill the run (the wrapper and its timeout/python
 # only, never a session), reap it and clear its files.
 declare -A fbcarry=()   # PRs with new feedback from the last whole run, not yet handed over (PR -> branch)
-rm -rf "$state"/feedback-run.* "$state/feedback-carry"
+rm -rf "$state"/feedback-run.* "$state/feedback-carry" "$state"/priority-sync.*
 fb_launch() {
 	[ -z "$fb_pid" ] && [ "$fb_ok" = 1 ] && [ -n "$1" ] || return 0
 	fb_n=$((fb_n + 1)); fb_pre=$state/feedback-run.$$.$fb_n
@@ -2082,7 +2334,7 @@ fb_stop() {
 	kill $fb_pid $kids 2>/dev/null; wait "$fb_pid" 2>/dev/null; fb_pid=''
 	rm -f "$fb_pre".*
 }
-trap fb_stop EXIT
+trap 'fb_stop; prio_stop' EXIT
 
 while :; do
 	requests
@@ -2102,7 +2354,7 @@ while :; do
 	deploy   # after the tick body, so one tick never mixes the old loop with new helpers
 	if [ -n "$start_head" ] && [ "$(git -C "$nb" rev-parse -q --verify HEAD 2>/dev/null)" != "$start_head" ] &&
 		{ "$here/deploy.sh" --runtime-changed "$nb" "$start_head" 9>&-; [ $? != 1 ]; }; then
-		fb_stop; exec bash "$here/loop.sh" "$spec" 9>&-   # 9>&-: the new process takes the lock itself
+		fb_stop; prio_stop; exec bash "$here/loop.sh" "$spec" 9>&-   # 9>&-: the new process takes the lock itself
 	fi
 	pause
 done
