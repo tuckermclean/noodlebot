@@ -24,6 +24,8 @@ def _op_parser(op):
             p.add_argument(flag, dest=name, action="store_true")
         elif kind == "list":
             p.add_argument(flag, dest=name, action="append")
+        elif kind == "json":
+            p.add_argument(flag + "-file", dest=name + "_file")  # a JSON document is given as a file
         else:
             p.add_argument(flag, dest=name, type=int if kind.startswith("int") else str)
         if kind.startswith("text"):
@@ -38,6 +40,16 @@ def _kwargs(op, argv):
     kw = {}
     for name, kind in _ARGS[op].items():
         v = ns.get(name)
+        if kind == "json":
+            if ns.get(name + "_file") is not None:
+                try:
+                    with builtins.open(ns[name + "_file"], encoding="utf-8") as f:
+                        kw[name] = json.load(f)
+                except OSError as e:
+                    raise _Usage("cannot read %s: %s" % (ns[name + "_file"], e.strerror))
+                except ValueError:
+                    raise _Usage("--%s-file: not JSON" % name.replace("_", "-"))
+            continue
         if kind.startswith("text") and ns.get(name + "_file") is not None:
             if v is not None:
                 raise _Usage("--%s and --%s-file together" % (name, name))

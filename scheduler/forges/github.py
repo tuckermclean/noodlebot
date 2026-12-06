@@ -114,7 +114,13 @@ def _pr(o):
             "head_sha": (o.get("head") or {}).get("sha"), "base": (o.get("base") or {}).get("ref"), "author": _user(o.get("user"), o.get("author_association")),
             "mergeable": {True: "MERGEABLE", False: "CONFLICTING"}.get(o.get("mergeable"), "UNKNOWN"),
             "created_at": o.get("created_at"), "merged_at": o.get("merged_at"), "closed_at": o.get("closed_at"),
-            "url": o.get("html_url") or ""}
+            "url": o.get("html_url") or "", "draft": bool(o.get("draft")), "fork": _fork(o)}
+
+
+def _fork(o):
+    """The PR's head is in another repository than its base (a deleted fork's head repository is null: still a fork)."""
+    base = ((o.get("base") or {}).get("repo") or {}).get("full_name")
+    return bool(base) and ((o.get("head") or {}).get("repo") or {}).get("full_name") != base
 
 
 def _issue(o):
@@ -134,7 +140,8 @@ def _comment(o):
 _PARTS = {
     "pr": ("pr_list", "pr_view", "pr_create", "pr_edit", "pr_close", "pr_comment", "_pr_rest", "_json", "_pr_row"),
     "prlines": (),
-    "review": ("pr_comments", "pr_reviews", "pr_line_comments", "pr_reply", "pr_resolve_thread", "_paginate"),
+    "review": ("pr_comments", "pr_reviews", "pr_line_comments", "pr_reply", "pr_resolve_thread", "pr_review", "pr_dismiss_review", "pr_head_ref",
+               "_paginate"),
     "issue": ("issue_list", "issue_view", "issue_comments", "issue_create", "issue_edit", "issue_comment", "issue_close",
               "issue_reopen", "issue_pin", "issue_unpin", "issue_events", "issue_react", "_pin", "_seen", "label_list",
               "label_ensure", "label_add", "label_remove", "_labels", "commit_checks"),

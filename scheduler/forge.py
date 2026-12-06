@@ -6,6 +6,8 @@ Python:  import forge; f = forge.open("owner/name")  (or "github:owner/name", "f
 CLI:     python3 -I forge.py [--repo SPEC] <family> <op> [--opt value ...]   prints the result as one JSON document.
          forge.py remote-commit-link URL SHA   a commit's web link from an origin remote's URL (exit 1: none).
          forge.py ops   the operations as JSON;   forge.py [--repo SPEC] caps   the forge's capabilities as JSON.
+pr review, pr dismiss-review and pr head-ref (G12): a review in one call with its inline comments (CLI: --comments-file, a JSON list),
+         its dismissal, and the ref `git fetch` reads a PR's head from.
 Exit codes: 0 done; 1 a call failed (one line on stderr, nothing on stdout, never an empty result); 2 usage error,
 unknown forge or a value the operation rejects (forge.BadValue, checked before any call); 3 the forge lacks a capability the operation needs (stderr: `forge <name> lacks <capability>`).
 
@@ -24,8 +26,8 @@ import types
 sys.dont_write_bytecode = True  # a deployed checkout gets no __pycache__ from the backends loaded here
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# (family op, capability it needs or None, arguments: name -> "str"|"int"|"list"|"bool"|"text"|"path", a trailing "!" = required;
-#  "path" is a local file or folder, a "str" to the CLI)
+# (family op, capability it needs or None, arguments: name -> "str"|"int"|"list"|"bool"|"text"|"path"|"json", a trailing "!" = required;
+#  "path" is a local file or folder, a "str" to the CLI; "json" is a JSON document, given to the CLI as a file (--<name>-file))
 _OPS = [
     ("repo visibility", "visibility", {}),
     ("repo default-branch", None, {}),
@@ -44,6 +46,9 @@ _OPS = [
     ("pr line-comments", None, {"number": "int!"}),
     ("pr reply", None, {"number": "int!", "to": "int!", "body": "text!"}),
     ("pr resolve-thread", "resolve_threads", {"thread": "str!"}),
+    ("pr review", None, {"number": "int!", "commit": "str!", "event": "str!", "body": "text!", "comments": "json"}),
+    ("pr dismiss-review", None, {"number": "int!", "review": "int!", "message": "text!"}),
+    ("pr head-ref", None, {"number": "int!"}),
     ("issue list", None, {"label": "str", "state": "str", "oldest_first": "bool"}),
     ("issue view", None, {"number": "int!"}),
     ("issue comments", None, {"number": "int!", "since": "str"}),
@@ -150,6 +155,19 @@ def _sha(v):
     return isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{4,64}", v) is not None
 
 
+def _pos(v):
+    """A number of 1 or more (an int or a digit string): a PR number or a review id in a request path."""
+    return (isinstance(v, int) and not isinstance(v, bool) and v >= 1) or (isinstance(v, str) and re.fullmatch(r"[0-9]+", v) is not None and int(v) >= 1)
+
+
+def _comments(v):
+    """pr review --comments: a list of {path, line, side, body} (path and body strings, line 1 or more, side LEFT or RIGHT)."""
+    return isinstance(v, list) and all(
+        isinstance(c, dict) and isinstance(c.get("path"), str) and c["path"] != "" and isinstance(c.get("body"), str)
+        and isinstance(c.get("line"), int) and not isinstance(c.get("line"), bool) and c["line"] >= 1
+        and c.get("side", "RIGHT") in ("LEFT", "RIGHT") for c in v)
+
+
 def _branch(v):
     """git check-ref-format --branch for the characters [A-Za-z0-9._/-], with no leading '-' (no git is run)."""
     if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9._/-]+", v) or v.startswith("-") or v in ("@", "HEAD"):
@@ -181,6 +199,13 @@ _CHECKS = {
     ("branch push", "branch"): _branch,
     ("ci artifact", "dir"): lambda v: isinstance(v, str) and v != "",
     ("branch delete", "branch"): _ref_name,
+    ("pr review", "number"): _pos,
+    ("pr review", "commit"): _sha,
+    ("pr review", "event"): _str_ok(r"APPROVE|REQUEST_CHANGES|COMMENT"),
+    ("pr review", "comments"): _comments,
+    ("pr dismiss-review", "number"): _pos,
+    ("pr dismiss-review", "review"): _pos,
+    ("pr head-ref", "number"): _pos,
 }
 _CHECKS[("ci dispatch", "workflow")] = _CHECKS[("ci runs", "workflow")]  # the same form: a file name or a numeric id
 _CHECKS[("ci dispatch", "input")] = lambda v: (isinstance(v, list) and all(isinstance(s, str) and "=" in s and not s.startswith("=") for s in v)

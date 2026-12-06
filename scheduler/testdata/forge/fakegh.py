@@ -823,4 +823,53 @@ def route(w, method, path, qs, body):  # noqa: F811
     return _route_before_g10m(w, method, path, qs, body)
 
 
+# --- G12: draft and fork, a review's commit, a review posted in one call, dismissals (added; the forms above are unchanged) ---
+# A PR may hold "draft" and "fork" (world.py): REST `draft` and head.repo.full_name != base.repo.full_name, `gh pr list --json`
+# isDraft and isCrossRepository. GET pulls/N/reviews gives each review's commit_id. POST pulls/N/reviews {commit_id, event, body,
+# comments: [{path, line, side, body}]} posts the review and its comments, or answers 422 and writes nothing when a comment is
+# outside the PR's diff (diff.json). PUT pulls/N/reviews/ID/dismissals {message} sets the review DISMISSED (404 when unknown).
+_g_pr_before_g12, _g_prlist_before_g12, _g_review_before_g12, _route_before_g12 = g_pr, g_prlist, g_review, route
+
+
+def g_pr(w, p):  # noqa: F811
+    d = _g_pr_before_g12(w, p)
+    own = "%s/%s" % (w.forge["owner"], w.forge["name"])
+    d["draft"] = bool(p.get("draft"))
+    d["head"] = dict(d["head"], repo={"full_name": "fork-owner/%s" % w.forge["name"] if p.get("fork") else own})
+    d["base"] = dict(d["base"], repo={"full_name": own})
+    return d
+
+
+def g_prlist(w, p):  # noqa: F811
+    return dict(_g_prlist_before_g12(w, p), isDraft=bool(p.get("draft")), isCrossRepository=bool(p.get("fork")))
+
+
+def g_review(w, c, n):  # noqa: F811
+    return dict(_g_review_before_g12(w, c, n), commit_id=c.get("commit"))
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    own = "repos/%s/%s" % (w.forge["owner"], w.forge["name"])
+    rest = path[len(own):].strip("/") if path == own or path.startswith(own + "/") else None
+    try:
+        m = re.fullmatch(r"pulls/(\d+)/reviews", rest or "")
+        if m and method == "POST":
+            w.find_pr(m[1])
+            if not isinstance(body, dict) or body.get("event") not in W.REVIEW_STATES or not isinstance(body.get("commit_id"), str):
+                raise Fail(422, "Validation Failed", {"message": "Validation Failed"})
+            try:
+                rev = W.pr_review(w, m[1], body["commit_id"], body["event"], body.get("body", ""), body.get("comments"))
+            except W.OutsideDiff as e:
+                raise Fail(422, "Unprocessable Entity: %s" % e, {"message": "Unprocessable Entity", "errors": [str(e)]})
+            return dict(g_review(w, rev, m[1]), commit_id=rev["commit"])
+        m = re.fullmatch(r"pulls/(\d+)/reviews/(\d+)/dismissals", rest or "")
+        if m and method == "PUT":
+            if not (body or {}).get("message"):
+                raise Fail(422, "Validation Failed", {"message": "Validation Failed"})
+            return g_review(w, W.pr_dismiss_review(w, m[1], m[2], body["message"]), m[1])
+    except W.WorldError as e:
+        raise Fail(404, "Not Found", {"message": str(e)})
+    return _route_before_g12(w, method, path, qs, body)
+
+
 main()

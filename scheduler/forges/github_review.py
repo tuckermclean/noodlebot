@@ -10,7 +10,7 @@ methods of its Backend. Everything github.py defines is in scope here; `gh` itse
 def _review(o):
     return {"id": o["id"], "state": o.get("state"), "body": o.get("body") or "",
             "author": _user(o.get("user"), o.get("author_association")), "submitted_at": o.get("submitted_at"),
-            "url": o.get("html_url") or ""}
+            "url": o.get("html_url") or "", "commit": o.get("commit_id")}
 
 
 def _line_comment(o):
@@ -57,4 +57,31 @@ def pr_resolve_thread(self, thread):
     return {}
 
 
-_register(_paginate, pr_comments, pr_reviews, pr_line_comments, pr_reply, pr_resolve_thread)
+def pr_review(self, number, commit, event, body, comments=None):
+    """One review at `commit` with its inline comments, posted in one call: a comment GitHub refuses (outside the PR's
+    diff) refuses the whole review, so none is left. The failure names the comments."""
+    req = {"commit_id": commit, "event": event, "body": body}
+    if comments:
+        req["comments"] = [{"path": c["path"], "line": c["line"], "side": c.get("side", "RIGHT"), "body": c["body"]} for c in comments]
+    try:
+        got = self._obj("POST", self._r("/pulls/%d/reviews" % int(number)), req)
+    except forge.ForgeError as e:
+        if e.status != 422 or not comments:
+            raise
+        where = ", ".join("%s:%s" % (c["path"], c["line"]) for c in comments)
+        raise forge.ForgeError("pr review of #%d refused, no review posted (an inline comment may be outside the diff: %s): %s"
+                               % (int(number), where, e), 422)
+    return {"id": got["id"], "state": got.get("state"), "head": got.get("commit_id"), "url": got.get("html_url") or ""}
+
+
+def pr_dismiss_review(self, number, review, message):
+    return _review(self._obj("PUT", self._r("/pulls/%d/reviews/%d/dismissals" % (int(number), int(review))), {"message": message}))
+
+
+def pr_head_ref(self, number):
+    """The ref `git fetch <clone url> REF` reads the PR's head from (a fork's too); the PR must exist."""
+    self._obj("GET", self._r("/pulls/%d" % int(number)))
+    return "refs/pull/%d/head" % int(number)
+
+
+_register(_paginate, pr_comments, pr_reviews, pr_line_comments, pr_reply, pr_resolve_thread, pr_review, pr_dismiss_review, pr_head_ref)
