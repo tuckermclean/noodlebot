@@ -37,9 +37,23 @@ echo two >"$W/checkout/f" && "$real_git" -C "$W/checkout" commit -q -a -m two
 echo three >"$W/checkout/f" && "$real_git" -C "$W/checkout" commit -q -a -m three
 "$real_git" -C "$W/checkout" checkout -q main
 
+# slice 2 (the reviewer profile: G12-AC-2, -3, -5): testdata/forge/g12p.py in two groups, each in a work folder of its own, in the
+# background while g12.py runs
+for g in a b; do
+	mkdir -p "$G/p$g"
+	cp -R "$W/bin" "$W/checkout" "$G/p$g/"
+	python3 -I "$td/g12p.py" "$G/p$g" "$real_git" $g >"$G/pout$g" 2>"$G/perr$g" &
+done
+
 python3 -I "$td/g12.py" "$W" "$real_git" >"$G/out" 2>"$G/err"
 cat "$G/out"
 fails=$((fails + $(grep -c '^FAIL: ' "$G/out")))
 grep -q '^DONE$' "$G/out" || { echo "FAIL: G12: the cases did not run to their end: $(tail -n 3 "$G/err" | tr '\n' ' ')"; fails=$((fails + 1)); }
+wait
+for g in a b; do
+	cat "$G/pout$g"
+	fails=$((fails + $(grep -c '^FAIL: ' "$G/pout$g")))
+	grep -q '^DONE$' "$G/pout$g" || { echo "FAIL: G12: the reviewer profile's cases (group $g) did not run to their end: $(tail -n 3 "$G/perr$g" | tr '\n' ' ')"; fails=$((fails + 1)); }
+done
 [ "$fails" -eq 0 ] || { echo "forge-g12: $fails check(s) failed"; exit 1; }
 echo "forge-g12: all checks passed"

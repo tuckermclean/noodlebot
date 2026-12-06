@@ -872,4 +872,27 @@ def route(w, method, path, qs, body):  # noqa: F811
     return _route_before_g12(w, method, path, qs, body)
 
 
+# --- G12 (reviewer profile): a review thread's comments, read by node id (added; the forms above are unchanged) ---
+# POST graphql with a query that is no mutation and variables {"id": "PRRT_..."} (a review thread's node id, as resolveReviewThread
+# takes it) answers {"data": {"node": {"id", "isResolved", "comments": {"nodes": [{"databaseId", "body", "author": {"login"}}, ...]}}}}:
+# the thread's comments in order (threads.json), whatever fields the query selects; the first node is the thread's starter. 404 for
+# an unknown thread id. The call is recorded in calls.jsonl as every call is (method POST, path graphql, body with the query).
+_route_before_g12_thread = route
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    q = (body or {}).get("query", "") if isinstance(body, dict) else ""
+    tid = ((body or {}).get("variables") or {}).get("id") if isinstance(body, dict) else None
+    if path == "graphql" and "mutation" not in q and isinstance(tid, str) and tid.startswith("PRRT_"):
+        for n, lst in w.threads.items():
+            for t in lst:
+                if t["id"] == tid:
+                    byid = {c["id"]: c for c in w.line_comments.get(n, [])}
+                    nodes = [{"databaseId": i, "body": byid[i]["body"], "author": {"login": byid[i]["author"]["login"]}}
+                             for i in t["comments"] if i in byid]
+                    return {"data": {"node": {"id": tid, "isResolved": bool(t.get("resolved")), "comments": {"nodes": nodes}}}}
+        raise Fail(404, "Not Found", {"message": "thread %s not found" % tid})
+    return _route_before_g12_thread(w, method, path, qs, body)
+
+
 main()
