@@ -142,6 +142,8 @@ def _cli_main(argv, out=None, err=None):
     except CapabilityOff as e:
         err.write("%s\n" % e)
         return 3
+    except Refused as e:  # before ForgeError, which it is
+        return _fail(4, e, err)
     except ForgeError as e:
         return _fail(1, e or "the call failed", err)
     except Exception as e:  # noqa: BLE001 (a backend bug is a failed call, never an empty result)

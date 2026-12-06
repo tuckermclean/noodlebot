@@ -72,7 +72,7 @@ def ci_dispatch(self, workflow, ref, input=None):
     deadline = time.monotonic() + wait
     while True:
         with _TOKEN_LOCK:
-            _TOKENS.pop(self.repo, None)   # a token from the script is fetched afresh for each listing (not a caller's GH_TOKEN)
+            _TOKENS.pop(_tkey(self.repo, self._profile), None)   # a token from the script is fetched afresh for each listing (not a caller's GH_TOKEN)
         try:
             new = sorted(_dispatch_ids(self, workflow, ref) - before)
         except forge.ForgeError as e:

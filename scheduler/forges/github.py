@@ -1,6 +1,7 @@
 """The GitHub backend of scheduler/forge.py (G04): the interface's operations over the `gh` CLI (and `git` for a push).
 
-Credentials: a GH_TOKEN the caller put in the environment is used as given; else the token script named by
+Credentials (the reviewer profile, G12, ignores all of this: its token comes only from NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT,
+cached apart from the default token, and `no reviewer App token` is the failure): a GH_TOKEN the caller put in the environment is used as given; else the token script named by
 $NOODLEBOT_FORGE_TOKEN_SCRIPT runs once per process and repository (`<script> <owner/name>`) and its token is kept in
 memory (its failure too: later calls fail alike without rerunning it); else no token and `gh` uses its own login. The
 token reaches `gh` and `git` only through the child's environment: never an argument, never output, a log, a file or
@@ -67,33 +68,45 @@ def repo_of_remote(url):
     return path if path and re.fullmatch(r"[^/]+/[^/]+", path) else None
 
 
-def _token(repo):
+def _tkey(repo, profile=""):
+    """The cache key of a token: the repository, and under a profile the profile too (never one token for two profiles)."""
+    return "%s:%s" % (profile, repo) if profile else repo
+
+
+def _token(repo, profile=""):
     """(token, from the script): the caller's GH_TOKEN as given (None: leave the environment alone), else the script's.
     The script runs at most once per process and repository: its token is kept, and so is its failure (every later
-    call raises the same ForgeError without running it again)."""
-    if os.environ.get("GH_TOKEN"):
+    call raises the same ForgeError without running it again). The reviewer profile ignores GH_TOKEN and
+    NOODLEBOT_FORGE_TOKEN_SCRIPT: its token comes only from NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT, and without one
+    the call fails with `no reviewer App token`."""
+    reviewer = profile == "reviewer"
+    if not reviewer and os.environ.get("GH_TOKEN"):
         return None
-    script = os.environ.get("NOODLEBOT_FORGE_TOKEN_SCRIPT")
+    script = os.environ.get("NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT" if reviewer else "NOODLEBOT_FORGE_TOKEN_SCRIPT")
+    what = "no reviewer App token: the token script" if reviewer else "token script"
+    key = _tkey(repo, profile)
     with _TOKEN_LOCK:
-        if repo in _TOKENS:
-            return _TOKENS[repo]
-        if repo in _TOKEN_FAILED:
-            raise forge.ForgeError(_TOKEN_FAILED[repo])
+        if key in _TOKENS:
+            return _TOKENS[key]
+        if key in _TOKEN_FAILED:
+            raise forge.ForgeError(_TOKEN_FAILED[key])
         if not script:
+            if reviewer:
+                raise forge.ForgeError("no reviewer App token: NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT is not set")
             return None
         import subprocess   # a process that only builds URLs never loads it
         try:
             r = subprocess.run([script, repo], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-            why = None if r.returncode == 0 else "token script failed for %s (exit %d)" % (repo, r.returncode)
+            why = None if r.returncode == 0 else "%s failed for %s (exit %d)" % (what, repo, r.returncode)
         except (OSError, subprocess.SubprocessError) as e:
-            r, why = None, "token script failed for %s: %s" % (repo, type(e).__name__)
+            r, why = None, "%s failed for %s: %s" % (what, repo, type(e).__name__)
         tok = r.stdout.strip() if why is None else ""
         if why is None and not tok:
-            why = "token script printed no token for %s" % repo
+            why = "%s printed no token for %s" % (what, repo)
         if why is not None:
-            _TOKEN_FAILED[repo] = why
+            _TOKEN_FAILED[key] = why
             raise forge.ForgeError(why)
-        _TOKENS[repo] = tok
+        _TOKENS[key] = tok
         return tok
 
 
@@ -141,7 +154,7 @@ _PARTS = {
     "pr": ("pr_list", "pr_view", "pr_create", "pr_edit", "pr_close", "pr_comment", "_pr_rest", "_json", "_pr_row"),
     "prlines": (),
     "review": ("pr_comments", "pr_reviews", "pr_line_comments", "pr_reply", "pr_resolve_thread", "pr_review", "pr_dismiss_review", "pr_head_ref",
-               "_paginate"),
+               "_paginate", "_thread_author"),
     "issue": ("issue_list", "issue_view", "issue_comments", "issue_create", "issue_edit", "issue_comment", "issue_close",
               "issue_reopen", "issue_pin", "issue_unpin", "issue_events", "issue_react", "_pin", "_seen", "label_list",
               "label_ensure", "label_add", "label_remove", "_labels", "commit_checks"),
@@ -177,6 +190,7 @@ def _register(*fns):
 class Backend:
     name = "github"
     capabilities = CAPABILITIES
+    _profile = ""  # forge.open sets "reviewer" under that profile
 
     def __init__(self, path):
         self.path = path  # owner/name
@@ -193,7 +207,7 @@ class Backend:
     def _env(self):
         """(the child's environment, whichever token the child gets, for scrubbing its error text). Without a token of
         the script's the environment is None: the child inherits this process's own (no copy per call)."""
-        tok = _token(self.repo)
+        tok = _token(self.repo, self._profile)
         if not tok:
             return None, os.environ.get("GH_TOKEN")
         env = dict(os.environ)

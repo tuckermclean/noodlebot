@@ -84,4 +84,15 @@ def pr_head_ref(self, number):
     return "refs/pull/%d/head" % int(number)
 
 
-_register(_paginate, pr_comments, pr_reviews, pr_line_comments, pr_reply, pr_resolve_thread, pr_review, pr_dismiss_review, pr_head_ref)
+def _thread_author(self, thread):
+    """The login of the first comment of a review thread given by its node id (None when it has none); not an operation."""
+    got = self._api("POST", "graphql", {"query": "query($id:ID!){node(id:$id){... on PullRequestReviewThread{id comments(first:1){nodes{databaseId author{login}}}}}}",
+                                        "variables": {"id": thread}})
+    try:
+        nodes = got["data"]["node"]["comments"]["nodes"]
+        return (nodes[0].get("author") or {}).get("login") if nodes else None
+    except (TypeError, KeyError, IndexError, AttributeError):
+        raise forge.ForgeError("gh api graphql: no thread %s in the answer" % thread)
+
+
+_register(_thread_author, _paginate, pr_comments, pr_reviews, pr_line_comments, pr_reply, pr_resolve_thread, pr_review, pr_dismiss_review, pr_head_ref)

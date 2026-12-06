@@ -524,3 +524,20 @@ def _g12_pr_head_ref(self, number):
 
 Backend._pr, Backend.pr_reviews = _g12_pr, _g12_pr_reviews
 Backend.pr_review, Backend.pr_dismiss_review, Backend.pr_head_ref = _g12_pr_review, _g12_pr_dismiss_review, _g12_pr_head_ref
+
+
+# --- G12 (reviewer profile): the author of a review thread's first comment, for the profile's author check (added) ---
+# Not an operation (a leading underscore): forge.py asks it before a resolve-thread of the reviewer profile. threads.json
+# gives the thread's comment ids, line_comments.json their authors; ForgeError when the thread is not there.
+def _g12_thread_author(self, thread):
+    w = self._w()
+    for n, lst in w.threads.items():
+        for t in lst:
+            if t["id"] == thread:
+                byid = {c["id"]: c for c in w.line_comments.get(n, [])}
+                first = next((byid[i] for i in t["comments"] if i in byid), None)
+                return ((first or {}).get("author") or {}).get("login")
+    raise forge.ForgeError("fake forge: thread %s not found" % thread)
+
+
+Backend._thread_author = _g12_thread_author

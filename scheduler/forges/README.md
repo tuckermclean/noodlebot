@@ -11,7 +11,7 @@ Python: `f = forge.open(spec)`, then `f.<family>_<op>(**kwargs)`. CLI: `python3 
 <family> <op> [--opt value ...]` prints one JSON document (the CLI's code is `forges/cli.py`, compiled into forge.py when
 it runs: a process that uses only the Python interface does not compile it). Exit 1: the call failed (one line on stderr, nothing on
 stdout, never an empty result); 2: usage error, unknown forge or a rejected value (`forge.BadValue`, see Accepted forms); 3: the forge lacks a capability
-(`forge <name> lacks <capability>`). Capabilities: `visibility` (repo visibility), `pin` (issue pin, issue unpin),
+(`forge <name> lacks <capability>`); 4: the reviewer profile refuses the operation (`forge.Refused`, see The reviewer profile). Capabilities: `visibility` (repo visibility), `pin` (issue pin, issue unpin),
 `resolve_threads` (pr resolve-thread), `site` (site publish); every other operation is always available, and the core
 refuses an operation whose capability is off before the backend is called.
 
@@ -107,6 +107,28 @@ Where the core fetches a token or runs a helper with one today; each becomes the
   (issues.py), `scheduler/loop.sh:972` (report.py), `scheduler/loop.sh:1626` (`fb_launch`: feedback.py), and
   `scheduler/loop.sh:992` (site.py publish with the gist token, the one `GH_TOKEN` a caller puts in the environment
   on purpose).
+
+## The reviewer profile
+
+`NOODLEBOT_FORGE_PROFILE` is read at each `forge.open()` and CLI start. Unset or empty is the default profile; `reviewer` is the
+reviewer App's; any other value exits 2 with `unknown forge profile <value>` before any call or token script, on every backend.
+Under `reviewer` the core (`forge.py`, before the backend is called, so every backend gets it) writes only `pr review`,
+`pr reply`, `pr resolve-thread` and `pr dismiss-review`; every other operation that is not a known read is refused with exit 4
+(`forge.Refused`; stderr `reviewer profile refuses <op>`), checked before the capability and value checks, with no call sent. The
+reads are the repo, pr list/view/comments/reviews/line-comments/head-ref, issue list/view/comments/events, label list, commit checks
+and ci runs/logs/artifact operations (`ci artifact` only downloads). A new operation is a write, so refused, until it is listed as a read.
+
+Author checks: a `pr reply`, `pr resolve-thread` or `pr dismiss-review` goes through only for an item the reviewer's login wrote: a
+reply's thread is judged by its starter (the root of the `in_reply_to` chain), a resolved thread by its first comment (GitHub: a
+GraphQL read of the thread node), a dismissed review by its author. The read comes first and the write only when the author is
+the login; anything else, or an item that cannot be found, exits 4 `reviewer profile refuses <op>`. The login is the first line of the
+file `NOODLEBOT_FORGE_REVIEWER_LOGIN` names (default `~/.config/noodlebot/reviewer-login`, holding the App's `<slug>[bot]`), read at
+each call; a missing or empty file exits 4 `reviewer profile has no login` for those three operations before anything is read or sent.
+
+Token (GitHub): only the script `NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT` (`<script> <owner/name>`, once per process and repository, cached
+apart from the default token). `NOODLEBOT_FORGE_TOKEN_SCRIPT` and a caller's `GH_TOKEN` are never used under the profile; with no
+script, a failing one or one printing nothing the call exits 1 with `no reviewer App token`, before any `gh` call. The token reaches
+`gh` through the child's environment only. The fake forge needs no token; its `forge.json` `bot` is the login of what it writes.
 
 ## GitHub argv forms
 
