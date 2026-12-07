@@ -86,11 +86,15 @@ def pr_head_ref(self, number):
 
 def _thread_author(self, thread):
     """The login of the first comment of a review thread given by its node id (None when it has none); not an operation."""
-    got = self._api("POST", "graphql", {"query": "query($id:ID!){node(id:$id){... on PullRequestReviewThread{id comments(first:1){nodes{databaseId author{login}}}}}}",
+    got = self._api("POST", "graphql", {"query": "query($id:ID!){node(id:$id){... on PullRequestReviewThread{id comments(first:1){nodes{databaseId author{__typename login}}}}}}",
                                         "variables": {"id": thread}})
     try:
         nodes = got["data"]["node"]["comments"]["nodes"]
-        return (nodes[0].get("author") or {}).get("login") if nodes else None
+        if not nodes:
+            return None
+        author = nodes[0].get("author") or {}
+        login = author.get("login")
+        return login + "[bot]" if login and author.get("__typename") == "Bot" else login
     except (TypeError, KeyError, IndexError, AttributeError):
         raise forge.ForgeError("gh api graphql: no thread %s in the answer" % thread)
 

@@ -311,7 +311,7 @@ def _reviewer_login():
     path = os.environ.get("NOODLEBOT_FORGE_REVIEWER_LOGIN") or os.path.join(os.path.expanduser("~"), ".config", "noodlebot", "reviewer-login")
     try:
         with builtins.open(path, encoding="utf-8") as f:
-            login = f.read().strip()
+            login = f.readline().strip()
     except (OSError, ValueError):
         login = ""
     if not login:
