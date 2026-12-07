@@ -321,8 +321,8 @@ def _reviewer_login():
 
 def _own_item(self, op, kw, login):
     """Refused unless the item of a reply, a resolve or a dismissal is the reviewer's: the thread's starter (the root of the
-    in_reply_to chain, or the first comment of the thread) or the review's author is `login`. What cannot be found is not the
-    reviewer's. The reads are the backend's own (a backend supplies `_thread_author` for a thread given by its id)."""
+    in_reply_to chain, or the first comment of the thread) or the review's author is `login`. A reply's comment or a review that cannot
+    be found is not the reviewer's (refused, exit 4); a thread that cannot be read raises ForgeError (exit 1), nothing written. The reads are the backend's own (a backend supplies `_thread_author` for a thread given by its id)."""
     b = self._backend
     if op == "pr reply":
         byid = {c["id"]: c for c in b.pr_line_comments(kw["number"])}

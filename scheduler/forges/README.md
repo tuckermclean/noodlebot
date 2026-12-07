@@ -121,7 +121,8 @@ and ci runs/logs/artifact operations (`ci artifact` only downloads). A new opera
 Author checks: a `pr reply`, `pr resolve-thread` or `pr dismiss-review` goes through only for an item the reviewer's login wrote: a
 reply's thread is judged by its starter (the root of the `in_reply_to` chain), a resolved thread by its first comment (GitHub: a
 GraphQL read of the thread node), a dismissed review by its author. The read comes first and the write only when the author is
-the login; anything else, or an item that cannot be found, exits 4 `reviewer profile refuses <op>`. The login is the first line of the
+the login; anything else, or a reply's comment or a review that cannot be found, exits 4 `reviewer profile refuses <op>`; a thread that
+cannot be read exits 1 (a forge error) for `pr resolve-thread`, with nothing written. The login is the first line of the
 file `NOODLEBOT_FORGE_REVIEWER_LOGIN` names (default `~/.config/noodlebot/reviewer-login`, holding the App's `<slug>[bot]`), read at
 each call; a missing or empty file exits 4 `reviewer profile has no login` for those three operations before anything is read or sent.
 

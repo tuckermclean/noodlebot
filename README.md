@@ -209,6 +209,26 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
 | `PICKUP`, `PICKUP_RUNS`, `PICKUP_CEILING` | `1`, `12`, `90%` | The small-model step that places owner comments the log can't: on or off, runs per 5-hour window, no run above this usage. |
 
+## The reviewer App
+
+The reviewer is a second GitHub App, separate from n00dl3b0t, so that the approvals it gives to node PRs come from an identity that never writes code. Create it once under your account.
+
+1. Settings: a name of your choice; no webhook (leave Active unchecked); the homepage URL is not used.
+2. Repository permissions: Pull requests read and write.
+3. Repository permissions: Contents, Checks, Commit statuses, Actions, Issues and Metadata read.
+4. Nothing else: no other permission is granted, and nothing but Pull requests is granted write.
+5. Install the App on the repositories in `~/.config/noodlebot/repos`, and on no others.
+6. Write the token script `~/.config/noodlebot/reviewer-token` with mode 700. It prints the installation token for `<owner/name>`, as the existing `token` script does.
+7. Write the login file `~/.config/noodlebot/reviewer-login`: one line holding the App's login, `<slug>[bot]` (the App's slug with `[bot]` after it).
+
+Until the token script works the reviewer logs `no reviewer App token; nothing reviewed`. Until the login file exists it logs `no reviewer App login; nothing reviewed`. In both cases nothing else is held up.
+
+Whose PRs the reviewer reads: n00dl3b0t's own login file `~/.config/noodlebot/login`, next to `token`, holds n00dl3b0t's App login (`n00dl3b0t[bot]` here). The reviewer reviews only the owner's PRs and the PRs of that exact login. Until that file exists the reviewer reviews only the owner's PRs.
+
+No other bot's PR is ever reviewed: the owner reviews dependabot's PRs and other Apps' PRs.
+
+The reviewer's forge profile reads these settings from the environment: `NOODLEBOT_FORGE_PROFILE=reviewer` selects it, `NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT` names the token script and `NOODLEBOT_FORGE_REVIEWER_LOGIN` names the login file; the defaults are the two files above. The reviewer loop itself arrives with S16 and S17.
+
 ## How it deploys itself
 
 Each loop tick runs `scheduler/deploy.sh`, which brings new commits on noodlebot's `main` into the live checkout:
