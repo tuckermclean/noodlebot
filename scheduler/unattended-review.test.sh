@@ -58,4 +58,85 @@ if [ -f "$T" ] && grep -q '{job}' "$T" && grep -q '{worktree}' "$T"; then ok "S1
 if [ -f "$T" ] && ! grep -Eq 'NOODLEBOT_DATA|state/|session\.jsonl|\.config/noodlebot' "$T"; then ok "S16-AC-7 names nothing else of the runtime root"; else bad "S16-AC-7 names nothing else of the runtime root (no NOODLEBOT_DATA, state/, session.jsonl, ~/.config/noodlebot)"; fi
 if [ -f "$T" ] && ! grep -Eo '\{[A-Za-z_]+\}' "$T" | grep -Evx '\{job\}|\{worktree\}' | grep -q .; then ok "S16-AC-7 has no placeholder besides {job} and {worktree}"; else bad "S16-AC-7 has no placeholder besides {job} and {worktree}"; fi
 
+# Round 2: statements tied to their clause. sentx is sent, but an ere starting with "!" must not match the sentence;
+# nosent passes when no sentence matches every ere.
+sentx() {
+	id=$1 desc=$2
+	shift 2
+	cp "$tmp/sent" "$tmp/cur"
+	for re in "$@"; do
+		case $re in
+		'!'*) grep -Eiv -e "${re#!}" "$tmp/cur" >"$tmp/next" || : >"$tmp/next" ;;
+		*) grep -Ei -e "$re" "$tmp/cur" >"$tmp/next" || : >"$tmp/next" ;;
+		esac
+		mv "$tmp/next" "$tmp/cur"
+	done
+	if [ -s "$tmp/cur" ]; then ok "$id $desc"; else bad "$id $desc"; fi
+}
+nosent() {
+	id=$1 desc=$2
+	shift 2
+	cp "$tmp/sent" "$tmp/cur"
+	for re in "$@"; do
+		case $re in
+		'!'*) grep -Eiv -e "${re#!}" "$tmp/cur" >"$tmp/next" || : >"$tmp/next" ;;
+		*) grep -Ei -e "$re" "$tmp/cur" >"$tmp/next" || : >"$tmp/next" ;;
+		esac
+		mv "$tmp/next" "$tmp/cur"
+	done
+	if [ -s "$tmp/cur" ]; then bad "$id $desc"; else ok "$id $desc"; fi
+}
+NEG='need not|not need|not only|when one is needed|may answer'
+
+nosent S16-AC-7 "no sentence says a thing need not be so, is not only so, or that a re-run is needed" "$NEG"
+sentx S16-AC-7 "the session never asks for a re-run of a job (tied to the clause)" 'never ask[^.,;]*re-?run' '!when one is needed'
+sentx S16-AC-7 "the CI of the head must be green" 'CI of the head' 'must be green' '!need not|not need'
+sentx S16-AC-7 "the RED commit comes before the GREEN commits" 'RED commit comes before' 'GREEN' '!need not|not need'
+sentx S16-AC-7 "the body carries the criterion-to-evidence table" 'carries the criterion-to-evidence table' '!need not|not need'
+sentx S16-AC-7 "a spec PR changes only the spec files" 'spec PR changes only the spec files' '!not only'
+sentx S16-AC-7 "the review is submitted only through {job}/draft" 'submit' 'only (through|via|with|by)' '\{job\}/draft' '!not only'
+sentx S16-AC-7 "the session never runs a whole suite with its cache off" '(never|not) run a whole suite with its cache off' '!with it on|cache on'
+sentx S16-AC-7 "a mutation sweep applies each mutant in a scratch copy, never in the worktree" 'applies each mutant in a scratch copy' '(never|not) in the worktree' '!need not|not only'
+sentx S16-AC-7 "RED and GREEN are run only where cheap" 'only where (it is )?cheap' 'RED' 'GREEN' '!not only|need not'
+
+# verdict rule, one sentence
+sentx S16-AC-7 "request_changes when a blocker or major finding stands or an earlier thread is outstanding, approve otherwise" 'request_changes when' 'blocker or major' 'outstanding' 'approve otherwise' '!never|need not|not only'
+
+# the session's own frozen-line count
+sentx S16-AC-7 "frozen_lines_changed is the session's own count in {worktree}" 'frozen_lines_changed' 'own count' '\{worktree\}'
+sentx S16-AC-7 "frozen count kind (a): lines at the merge base that the PR changes or removes" 'merge base' 'changes or removes' '\(a\)'
+sentx S16-AC-7 "frozen count kind (b): lines a RED or pin commit added that a later commit changes or removes" 'RED or pin commit' 'later commit' 'changes or removes' '\(b\)'
+sentx S16-AC-7 "frozen count is over the frozen paths of the base's AGENTS.md" 'frozen paths' 'AGENTS\.md' 'base'
+sentx S16-AC-7 "frozen count is never below the count in checks.md" 'never below' 'count in checks\.md'
+sentx S16-AC-7 "frozen count is unreadable when the base names no frozen paths" 'unreadable' 'base names no frozen paths'
+nosent S16-AC-7 "frozen_lines_changed is not read or copied from checks.md" 'frozen' '(read|copy|copied|take|taken)[^.]*(from|in)[^.]*checks\.md'
+
+# submitting
+sentx S16-AC-7 "the JSON is written to {job}/draft.json with a shell command (the edit tools are denied)" '\{job\}/draft\.json' 'shell command' 'edit tools' 'denied'
+sentx S16-AC-7 "the review is submitted with {job}/draft {job}/draft.json" 'submit' '\{job\}/draft \{job\}/draft\.json'
+sentx S16-AC-7 "the session resubmits until draft accepts the review" 'submit' 'again' 'until' 'accepts?'
+nosent S16-AC-7 "no sentence names {worktree} together with reviewer.py" '\{worktree\}[^.]*reviewer\.py|reviewer\.py[^.]*\{worktree\}'
+nosent S16-AC-7 "no bare reviewer.py instruction outside {job}/draft" 'reviewer\.py' '!\{job\}/draft'
+
+# ci, findings and anchors
+sentx S16-AC-7 "the reason field of a ci entry carries why the job is unrelated (timing)" '\breason\b' '(carries|holds|gives|states|says)' 'why' 'unrelated' 'timing'
+sentx S16-AC-7 "a blocker or major finding names a failing job through its job id" '(blocker|major) finding' 'names the job' 'its job id'
+sentx S16-AC-7 "an anchor is a head-side (RIGHT) line of the diff, added or context" 'anchor' 'head-side' 'right' 'added or context'
+
+# D18's bound in full
+sentx S16-AC-7 "bounded workers: the bound AGENTS.md names, else at most two" 'bounded workers' 'AGENTS\.md' 'at most two'
+sentx S16-AC-7 "one test runner at a time" 'one (test )?runner at a time' '!need not|not only'
+sentx S16-AC-7 "the worktree is clean afterwards (git status)" 'worktree' 'clean' 'git status'
+
+# every remaining statement of the template, tied to its clause
+sentx S16-AC-7 "a failed check of checks.md needs a finding of severity blocker" 'checks\.md' 'failed one needs a finding of severity blocker' '!need not|not only'
+sentx S16-AC-7 "the diff is judged for correctness, scope, tests that really test, and the principles of SPEC.md" 'Judge the diff' 'correctness' 'scope' 'really test' 'principles of SPEC\.md'
+sentx S16-AC-7 "an unrelated failing job that is judged timing-related is named in ci" 'failing CI job that is unrelated to the diff' 'timing-related' 'named in ci' '!not (named|unrelated|timing)'
+sentx S16-AC-7 "the finding for the unrelated job says why it is unrelated and why timing-related" 'finding for it says why you judge the job unrelated' 'why it is timing-related'
+sentx S16-AC-7 "each prior thread is given by id and marked addressed or outstanding in threads" 'prior\.json' 'give its id' 'addressed or outstanding' 'in threads'
+sentx S16-AC-7 "a line starting with Frozen lines approved is never written, in any field" 'never write a line that starts with the words Frozen lines approved' 'any field'
+sentx S16-AC-7 "the review is one JSON object with all its keys" 'one JSON object' 'verdict' 'summary' 'findings' 'threads' 'frozen_lines_changed' 'owner_decision' '\bci\b'
+sentx S16-AC-7 "the session stops once draft has accepted the review" 'Stop once draft has accepted' 'say nothing more'
+sentx S16-AC-7 "request_changes when a blocker or major finding stands or a thread is outstanding" 'stands or an (earlier )?thread is outstanding' 'request_changes'
+
 exit $fail
