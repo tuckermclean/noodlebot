@@ -50,7 +50,8 @@ conversation.
     and not the OAuth token; `AUTH=none` sets neither and still removes every other provider's variables.
   - The `start` event carries the profile name, and a resumed session appends a `start` event with its own profile.
   - The `small_start` path (S09's pickup) sends the selected profile's endpoint, credential and `MODEL_HAIKU` alias;
-    with no profile it sends `--model haiku` and the OAuth token as today.
+    under a profile it writes `<state-dir>/profile` before the run, so its live and rebuilt `start` events both carry
+    that profile; with no profile it records `anthropic` and sends `--model haiku` and the OAuth token as today.
 - `scheduler/loop-s18.test.sh` (new), end to end with a fake `claude` that records its environment: a loop with
   `SCHED_PROFILE=deepseek` starts a node through the configured profile and writes `node/<ID>/profile`; a loop with no
   setting starts it through the built-in profile; an unknown name makes the loop exit 2 with a message; a loop whose
@@ -58,7 +59,9 @@ conversation.
   `SCHED_PROFILE` to each loop.
 - `scheduler/usage-s18.test.sh` (new): sessions from two repositories recorded under different profiles; with
   `SCHED_PROFILE=deepseek`, only the deepseek sessions' readings are merged and a Claude rejection does not hold;
-  with no setting every reading merges as today; a session with no recorded profile counts as `anthropic`.
+  with no setting (or `anthropic`) the view is the `anthropic` entry only — legacy unprofiled readings included — and
+  a configured deepseek entry's readings are not merged into it; a session with no recorded profile counts as
+  `anthropic`.
 - `scheduler/readme-s18.test.sh` (new): the README's profile section and the Tuning row name the profile file, its
   keys, `SCHED_PROFILE`, the built-in profile, the tested DeepSeek Flash example (`MODEL=deepseek-flash[1m]` and the
   same alias for the three tiers, the owner's tested `BASE_URL`, the token file) and the `SCHED_PROFILE=deepseek`
@@ -67,7 +70,9 @@ conversation.
   rejected or pace-held Claude window does not hold a `SCHED_PROFILE=deepseek` run, and each profile's windows and
   samples survive in its own entry; two starts on different profiles in one log attribute each following reading to
   its start's profile; a reused state folder's older attempt keeps its profile and its persisted readings, and the
-  current `profile` file does not re-attribute them.
+  current `profile` file does not re-attribute them. It also covers the ledger: two `usage.py` runs updating different
+  profiles at once under the lock leave both profiles' observations in `usage.json` (no lost update), and a
+  `small_start` pickup under deepseek records its profile, with its reading counted under deepseek, not anthropic.
 - `scheduler/loop-s18.test.sh` (new) also covers the resume guard: a limit-idle session recorded on deepseek while the
   loop's selected profile is anthropic is not resumed (`--resume` is not called); it is stopped as a limit exit and
   restarted fresh on anthropic with S04's resume prompt, one line saying why; the same profile resumes as S06 does.
@@ -108,10 +113,16 @@ conversation.
    attempt whose `start` event is the latest at or before it in its log (the event's `session` and `profile`), else to
    the session's `profile` file, else `anthropic`; a reused state folder's older attempts keep their own profile, identity and persisted
    readings, and the current `profile` file never re-attributes them. With `SCHED_PROFILE=deepseek`, only deepseek's
-   entry is read and written. *S18-AC-5, S18-AC-9, S18-AC-10.*
+   entry is read and written; with no setting or `anthropic`, only the `anthropic` entry is read and written (legacy
+   unprofiled sessions are anthropic), and a configured alternative's entry is kept but never merged into the anthropic
+   view. The read-modify-write is serialized across repository loops by an exclusive lock on `<state-root>/usage.lock`
+   and replaces `usage.json` atomically from a unique temporary file in the state root, so two loops updating at once
+   lose neither profile's observations. *S18-AC-5, S18-AC-9, S18-AC-10, S18-AC-15.*
 6. **The small model.** `small_start` (S09's pickup) sends the selected profile's endpoint, credential and
-   `MODEL_HAIKU` alias (as `--model haiku`, which the alias resolves), and with no profile it sends today's `--model
-   haiku` and OAuth token. *S18-AC-6.*
+   `MODEL_HAIKU` alias (as `--model haiku`, which the alias resolves); under a profile it writes `<state-dir>/profile`
+   before the run, so its live and rebuilt `start` events both carry that profile and `usage.py` attributes its
+   readings to it; with no profile it records `anthropic` and sends today's `--model haiku` and OAuth token.
+   *S18-AC-6, S18-AC-16.*
 7. **Documentation.** The README gets an "Inference profiles" section: the profile file and its keys, the built-in
    profile, the tested DeepSeek Flash example (`AUTH=api-key`, the owner's tested `BASE_URL`, `TOKEN_FILE`,
    `MODEL=deepseek-flash[1m]` and the same alias for `MODEL_HAIKU`, `MODEL_SONNET`, `MODEL_OPUS` and
@@ -148,16 +159,18 @@ conversation.
 - **S18-AC-2** — A configured profile's start sets only its endpoint, credential and model aliases in the child's environment and removes every other provider's variables; the credential appears in no argv, event, stderr log or state file; `AUTH=oauth` reads the OAuth token, `AUTH=api-key` reads its `TOKEN_FILE` and `AUTH=none` neither; a missing or unreadable credential or an unknown profile exits 2 with a message naming the profile and starts nothing. *Verify:* `sh scheduler/harness-s18.test.sh` and `sh scheduler/loop-s18.test.sh`.
 - **S18-AC-3** — `SCHED_PROFILE=deepseek` (a profile file as in change 1) runs the session through that profile, and `loops.sh start` passes the setting to each loop; the setting, its default and the profile file's keys are in the README's Tuning table and profile section. *Verify:* `sh scheduler/loop-s18.test.sh` and `sh scheduler/readme-s18.test.sh`.
 - **S18-AC-4** — Every session's `<state-dir>/profile` holds its profile's name, the `start` event carries `profile`, and a resumed session appends a `start` event with its own profile; a session with no setting records `anthropic`. *Verify:* `sh scheduler/harness-s18.test.sh`.
-- **S18-AC-5** — With `SCHED_PROFILE=deepseek`, `usage.py` merges only readings of sessions recorded under deepseek, so a rejected or stale Claude window does not hold it; with no setting every reading merges as today; an unprofiled session counts as `anthropic`. *Verify:* `sh scheduler/usage-s18.test.sh`.
+- **S18-AC-5** — With `SCHED_PROFILE=deepseek`, `usage.py` merges only readings of sessions recorded under deepseek, so a rejected or stale Claude window does not hold it; with no setting (or `anthropic`) the view is the `anthropic` entry only — legacy unprofiled sessions included — and a configured alternative's readings are not merged into it; an unprofiled session counts as `anthropic`. *Verify:* `sh scheduler/usage-s18.test.sh`.
 - **S18-AC-6** — The pickup's `small_start` under a profile sends that profile's endpoint, credential and haiku alias, and with no profile sends today's `--model haiku` and OAuth token. *Verify:* `sh scheduler/harness-s18.test.sh`.
 - **S18-AC-7** — The README's "Inference profiles" section names the profile file and its keys, the built-in profile, the DeepSeek example and the credential's home, and its Tuning table has the `SCHED_PROFILE` row. *Verify:* `sh scheduler/readme-s18.test.sh`.
 - **S18-AC-8** — With no profile configured, `make test` passes with its expectations unchanged. *Verify:* the PR's CI run of `make test`.
-- **S18-AC-9** — `usage.json` keeps each profile's windows, samples and holds in their own entry; with `SCHED_PROFILE=deepseek` a persisted rejected or pace-held Claude window does not hold the deepseek run, the deepseek run does not overwrite Claude's entry, the top-level view is the selected profile's, and with no setting the top-level behavior and T01's cases are unchanged. *Verify:* `sh scheduler/usage-s18.test.sh`.
+- **S18-AC-9** — `usage.json` keeps each profile's windows, samples and holds in their own entry; with `SCHED_PROFILE=deepseek` a persisted rejected or pace-held Claude window does not hold the deepseek run, the deepseek run does not overwrite Claude's entry, the top-level view is the selected profile's, the anthropic view contains only anthropic readings (legacy unprofiled included) and never a configured alternative's, and with no setting the top-level behavior and T01's cases are unchanged. *Verify:* `sh scheduler/usage-s18.test.sh`.
 - **S18-AC-10** — Every reading is attributed to the attempt whose `start` event is the latest at or before it (its `profile`), a reused state folder's older attempt keeps its profile and persisted readings, the current `profile` file does not re-attribute them, and a resumed log's later start segments its readings. *Verify:* `sh scheduler/usage-s18.test.sh` and `sh scheduler/harness-s18.test.sh`.
 - **S18-AC-11** — A limit-idle session recorded on one profile is not resumed after the loop's selected profile changes (`--resume` is not called): it is stopped as a limit exit and restarted fresh on the selected profile with S04's resume prompt, one line saying why; the same profile resumes as S06 does. *Verify:* `sh scheduler/loop-s18.test.sh`.
 - **S18-AC-12** — The profile's three tier keys and `MODEL_SUBAGENT` reach the child as `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL`; a missing tier falls back to `MODEL` and a missing `MODEL_SUBAGENT` to `MODEL_SONNET`; an inherited `CLAUDE_CODE_SUBAGENT_MODEL`/`ANTHROPIC_MODEL` is removed and the profile's value set, so the inherited Claude override reaches nothing; attempt 4's strongest-model override resolves to `MODEL_OPUS`, `small_start` to `MODEL_HAIKU`, and no Claude model id or unconfigured alias appears in the child's environment; an unknown model value fails the loop start. *Verify:* `sh scheduler/harness-s18.test.sh`.
 - **S18-AC-13** — The README's example uses `deepseek-flash[1m]` for `MODEL`, all three tiers and `MODEL_SUBAGENT`, the tested `BASE_URL`, the token file and the `SCHED_PROFILE=deepseek` launch line, and a test checks the section and the Tuning row. *Verify:* `sh scheduler/readme-s18.test.sh`.
 - **S18-AC-14** — With S08 and S18 alone (no T06 or S19), a loop with `SCHED_PROFILE=deepseek` starts, runs a node session on the profile, records it, is not held by the persisted Claude history or a rejected Claude window, and refuses a cross-profile resume. *Verify:* `sh scheduler/loop-s18.test.sh`.
+- **S18-AC-15** — `usage.py` serializes its read-modify-write across repository loops with an exclusive lock and replaces `usage.json` atomically from a unique temporary file; two concurrent writers updating different profiles lose neither profile's observations. *Verify:* `sh scheduler/usage-s18.test.sh`.
+- **S18-AC-16** — A `small_start` pickup run under a profile writes `<state-dir>/profile` before the run, and its live and rebuilt `start` events both carry that profile; `usage.py` attributes its readings to it, not `anthropic`; with no profile it records `anthropic`. *Verify:* `sh scheduler/harness-s18.test.sh` and `sh scheduler/usage-s18.test.sh`.
 
 ## Risks
 - A third-party Anthropic-compatible endpoint may not honour every model alias, tool use or cost field as Claude does;
@@ -178,3 +191,6 @@ conversation.
 - The resume guard stops a conversation that could have continued in memory; its worktree, commits and brief carry the
   work, as S04's restart does, but the stopped session's context is lost.
 - `usage.json` grows one entry per profile; an unreadable entry is ignored for that profile while the others stand.
+- The lock serializes `usage.py`'s read-modify-write, not the session readings; a temporary file left by a crashed
+  writer is ignored and the next run writes a new one. With no setting the `anthropic` view now excludes a configured
+  alternative's readings, which is what the owner asked for but changes a view that previously merged them.
