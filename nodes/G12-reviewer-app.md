@@ -9,10 +9,13 @@
 choice of profile), the operations `pr review`, `pr dismiss-review` and `pr head-ref` (their entries in the operation
 table and the accepted forms of their arguments in G11's check) and the `draft` and `fork` keys of `pr view` and
 `pr list`; in the GitHub backend (`scheduler/forges/github_review.py`, `scheduler/forges/github_pr.py`,
-or a new part file that `scheduler/forges/github.py` compiles), those operations' calls; their rows in
+or a new part file that `scheduler/forges/github.py` compiles), those operations' calls; in `scheduler/forges/github.py`, the
+`draft` and `fork` keys of a PR and the reviewer profile's token (its own script and cache key), and in
+`scheduler/forges/github_misc.py` that cache key where `ci dispatch` drops a cached token; in `scheduler/forges/cli.py`,
+exit 4 for a refusal and the JSON file argument of `pr review --comments-file`; their rows in
 `scheduler/forges/README.md`; in the fake forge `scheduler/testdata/forge/` (the world, `fake.py`, the fake `gh`
 `fakegh.py` and their fixtures), reviews with a head and inline comments, dismissals, the draft flag, a PR's head ref
-and a second identity; `scheduler/forge-g12.test.sh` (new) and its line in the `Makefile`'s `TESTS`; in `README.md`,
+and a second identity; `scheduler/forge-g12.test.sh` (new), its cases files `scheduler/testdata/forge/g12*.py` (new) and its line in the `Makefile`'s `TESTS`; in `README.md`,
 a new section "The reviewer App" (its settings, its install steps, `~/.config/noodlebot/reviewer-token` and
 `~/.config/noodlebot/reviewer-login`, and n00dl3b0t's own login file `~/.config/noodlebot/login`);
 `scheduler/readme-g12.test.sh` (new) and its line in the `Makefile`'s `TESTS`.

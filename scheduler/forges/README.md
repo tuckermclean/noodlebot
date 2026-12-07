@@ -11,7 +11,7 @@ Python: `f = forge.open(spec)`, then `f.<family>_<op>(**kwargs)`. CLI: `python3 
 <family> <op> [--opt value ...]` prints one JSON document (the CLI's code is `forges/cli.py`, compiled into forge.py when
 it runs: a process that uses only the Python interface does not compile it). Exit 1: the call failed (one line on stderr, nothing on
 stdout, never an empty result); 2: usage error, unknown forge or a rejected value (`forge.BadValue`, see Accepted forms); 3: the forge lacks a capability
-(`forge <name> lacks <capability>`). Capabilities: `visibility` (repo visibility), `pin` (issue pin, issue unpin),
+(`forge <name> lacks <capability>`); 4: the reviewer profile refuses the operation (`forge.Refused`, see The reviewer profile). Capabilities: `visibility` (repo visibility), `pin` (issue pin, issue unpin),
 `resolve_threads` (pr resolve-thread), `site` (site publish); every other operation is always available, and the core
 refuses an operation whose capability is off before the backend is called.
 
@@ -108,6 +108,29 @@ Where the core fetches a token or runs a helper with one today; each becomes the
   `scheduler/loop.sh:992` (site.py publish with the gist token, the one `GH_TOKEN` a caller puts in the environment
   on purpose).
 
+## The reviewer profile
+
+`NOODLEBOT_FORGE_PROFILE` is read at each `forge.open()` and CLI start. Unset or empty is the default profile; `reviewer` is the
+reviewer App's; any other value exits 2 with `unknown forge profile <value>` before any call or token script, on every backend.
+Under `reviewer` the core (`forge.py`, before the backend is called, so every backend gets it) writes only `pr review`,
+`pr reply`, `pr resolve-thread` and `pr dismiss-review`; every other operation that is not a known read is refused with exit 4
+(`forge.Refused`; stderr `reviewer profile refuses <op>`), checked before the capability and value checks, with no call sent. The
+reads are the repo, pr list/view/comments/reviews/line-comments/head-ref, issue list/view/comments/events, label list, commit checks
+and ci runs/logs/artifact operations (`ci artifact` only downloads). A new operation is a write, so refused, until it is listed as a read.
+
+Author checks: a `pr reply`, `pr resolve-thread` or `pr dismiss-review` goes through only for an item the reviewer's login wrote: a
+reply's thread is judged by its starter (the root of the `in_reply_to` chain), a resolved thread by its first comment (GitHub: a
+GraphQL read of the thread node), a dismissed review by its author. The read comes first and the write only when the author is
+the login; anything else, or a reply's comment or a review that cannot be found, exits 4 `reviewer profile refuses <op>`; a thread that
+cannot be read exits 1 (a forge error) for `pr resolve-thread`, with nothing written. The login is the first line of the
+file `NOODLEBOT_FORGE_REVIEWER_LOGIN` names (default `~/.config/noodlebot/reviewer-login`, holding the App's `<slug>[bot]`), read at
+each call; a missing or empty file exits 4 `reviewer profile has no login` for those three operations before anything is read or sent.
+
+Token (GitHub): only the script `NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT` (`<script> <owner/name>`, once per process and repository, cached
+apart from the default token). `NOODLEBOT_FORGE_TOKEN_SCRIPT` and a caller's `GH_TOKEN` are never used under the profile; with no
+script, a failing one or one printing nothing the call exits 1 with `no reviewer App token`, before any `gh` call. The token reaches
+`gh` through the child's environment only. The fake forge needs no token; its `forge.json` `bot` is the login of what it writes.
+
 ## GitHub argv forms
 
 The GitHub backend keeps each call site's `gh` argv as it was, choosing among forms by the arguments of `pr list`; the
@@ -154,11 +177,15 @@ naming the option, nothing on stdout; `remote-commit-link URL SHA` too).
 - `repo url` `--ref`: a number (an int or a digit string) for `issue`, `pr` and `run`; 4 to 64 hex digits for `commit`; `web_url(spec, kind, ref)` takes the same.
 - `branch push` `--branch`: only `[A-Za-z0-9._/-]`, accepted by git's check-ref-format --branch rules (checked in Python, no git runs) and no leading `-`; so no `+`, `:`, `@`, `#` or `%`.
 - `branch delete` `--branch`: `/`-separated segments of `[A-Za-z0-9._-]`, none empty, none starting with `.`, containing `..` or ending in `.lock`, and the name not ending in `.`; a well-formed name outside the throwaway prefix (`ci-probe/`) is refused (exit 1) before any call.
+- `pr review` `--number`, `pr dismiss-review` `--number` and `--review`, `pr head-ref` `--number`: 1 or more (an int or a digit string).
+- `pr review` `--commit`: 4 to 64 hex digits, as `commit checks --sha`. `--event`: `APPROVE`, `REQUEST_CHANGES` or `COMMENT`, nothing else. `--comments` (Python: `comments`, the CLI's `--comments-file` names a JSON file; kind `json`): a list of `{path, line, side, body}`, `path` and `body` strings, `line` 1 or more, `side` `LEFT` or `RIGHT` (default `RIGHT`).
 
 An argument that names a local file or folder (`site publish --input`, `branch push --path`) has the kind `path` in the
 operation table (`forge.py`'s `_OPS`); the CLI parses it as a string and it is not checked as a value.
 
 ## Operations
+
+`pr review --number N --commit SHA --event E --body-file F [--comments-file C]` posts one review at SHA with its inline comments, in one call, and gives `{"id", "state", "head", "url"}` (`state` is `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED` for the events `APPROVE`, `REQUEST_CHANGES`, `COMMENT`; `head` is SHA). An inline comment outside the PR's diff fails the whole call (exit 1, the message names the comments) and leaves no review and no comment. `pr dismiss-review --number N --review ID --message-file F` sets that review to `DISMISSED` and gives the review as `pr reviews` does. `pr head-ref --number N` gives the ref (a JSON string) `git fetch <repo clone-url> REF` reads the PR's head from, a fork's too. `pr view` and `pr list` give `draft` and `fork` (booleans; `fork`: the head is in another repository than the base; `pr list --fields` takes `draft` and `fork`), and `pr reviews` gives each review's `commit` (the sha it was posted at, null when the forge does not say).
 
 `ci dispatch --workflow WF --ref REF [--input name=value ...]` makes one dispatch and gives `{"id": N}`, the id of the run it
 started; the GitHub backend sends `ref`, `inputs` and `"return_run_details": true` (GitHub then names the run in its answer) as a JSON body on stdin (never as fields or arguments) and, when the
@@ -192,6 +219,9 @@ merge request (`iid`), Gitea and Forgejo share issue comments with pulls and mar
 | `pr line-comments` | [`GET /repos/R/pulls/N/comments` (paginated)](https://docs.github.com/en/rest/pulls/comments#list-review-comments-on-a-pull-request) | [`GET /projects/:id/merge_requests/:iid/discussions` (diff notes)](https://docs.gitlab.com/ee/api/discussions.html#list-project-merge-request-discussion-items) | [`GET /repos/{o}/{r}/pulls/{index}/reviews/{id}/comments`](https://docs.gitea.com/api/1.22/#tag/repository/operation/repoGetPullReviewComments) | [`GET /repos/{o}/{r}/pulls/{index}/reviews/{id}/comments`](https://codeberg.org/api/swagger#/repository/repoGetPullReviewComments) |
 | `pr reply` | [`POST /repos/R/pulls/N/comments/ID/replies`](https://docs.github.com/en/rest/pulls/comments#create-a-reply-for-a-review-comment) | [`POST /projects/:id/merge_requests/:iid/discussions/:id/notes`](https://docs.gitlab.com/ee/api/discussions.html#add-note-to-existing-merge-request-thread) | [`POST /repos/{o}/{r}/pulls/{index}/reviews` with a comment on the same line](https://docs.gitea.com/api/1.22/#tag/repository/operation/repoCreatePullReview) | [`POST /repos/{o}/{r}/pulls/{index}/reviews` with a comment on the same line](https://codeberg.org/api/swagger#/repository/repoCreatePullReview) |
 | `pr resolve-thread` | [GraphQL `resolveReviewThread`](https://docs.github.com/en/graphql/reference/mutations#resolvereviewthread) | [`PUT /projects/:id/merge_requests/:iid/discussions/:id` `resolved=true`](https://docs.gitlab.com/ee/api/discussions.html#resolve-a-merge-request-thread) | none: capability off (the API has no endpoint to resolve a review thread; [API](https://docs.gitea.com/api/next/)) | none: capability off (the API has no endpoint to resolve a review thread; [API](https://codeberg.org/api/swagger)) |
+| `pr review` | [`POST /repos/R/pulls/N/reviews` with `commit_id`, `event`, `body` and `comments`, one call (a comment outside the diff is a 422 and no review is left)](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) | [`POST /projects/:id/merge_requests/:iid/discussions` per comment, then `POST .../approve`](https://docs.gitlab.com/ee/api/discussions.html#create-a-new-thread-in-the-merge-request-diff) | [`POST /repos/{o}/{r}/pulls/{index}/reviews` with `commit_id`, `event`, `body` and `comments`](https://docs.gitea.com/api/1.22/#tag/repository/operation/repoCreatePullReview) | [`POST /repos/{o}/{r}/pulls/{index}/reviews` with `commit_id`, `event`, `body` and `comments`](https://codeberg.org/api/swagger#/repository/repoCreatePullReview) |
+| `pr dismiss-review` | [`PUT /repos/R/pulls/N/reviews/ID/dismissals` with `message`](https://docs.github.com/en/rest/pulls/reviews#dismiss-a-review-for-a-pull-request) | [`POST /projects/:id/merge_requests/:iid/unapprove`](https://docs.gitlab.com/ee/api/merge_request_approvals.html#unapprove-merge-request) | [`POST /repos/{o}/{r}/pulls/{index}/reviews/{id}/dismissals` with `message`](https://docs.gitea.com/api/1.22/#tag/repository/operation/repoDismissPullReview) | [`POST /repos/{o}/{r}/pulls/{index}/reviews/{id}/dismissals` with `message`](https://codeberg.org/api/swagger#/repository/repoDismissPullReview) |
+| `pr head-ref` | [`refs/pull/N/head` (built; `GET /repos/R/pulls/N` first, so a PR that does not exist fails)](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/checking-out-pull-requests-locally) | [`refs/merge-requests/IID/head`](https://docs.gitlab.com/ee/user/project/merge_requests/merge_request_troubleshooting.html#check-out-merge-requests-locally-through-the-head-ref) | [`refs/pull/{index}/head`](https://docs.gitea.com/usage/pull-request) | [`refs/pull/{index}/head`](https://forgejo.org/docs/latest/user/pull-requests-and-git-flow/) |
 | `issue list` | [`GET /repos/R/issues?labels=&state=` (`labels` only when a label is given; `state` may be `all`; `per_page`, `sort`, `direction`)](https://docs.github.com/en/rest/issues/issues#list-repository-issues) | [`GET /projects/:id/issues?labels=&state=opened or closed`](https://docs.gitlab.com/ee/api/issues.html#list-project-issues) | [`GET /repos/{o}/{r}/issues?labels=&state=&type=issues`](https://docs.gitea.com/api/1.22/#tag/issue/operation/issueListIssues) | [`GET /repos/{o}/{r}/issues?labels=&state=&type=issues`](https://codeberg.org/api/swagger#/issue/issueListIssues) |
 | `issue view` | [`GET /repos/R/issues/N`](https://docs.github.com/en/rest/issues/issues#get-an-issue) | [`GET /projects/:id/issues/:iid`](https://docs.gitlab.com/ee/api/issues.html#single-project-issue) | [`GET /repos/{o}/{r}/issues/{index}`](https://docs.gitea.com/api/1.22/#tag/issue/operation/issueGetIssue) | [`GET /repos/{o}/{r}/issues/{index}`](https://codeberg.org/api/swagger#/issue/issueGetIssue) |
 | `issue comments` | [`GET /repos/R/issues/N/comments?per_page=&page=&since=`](https://docs.github.com/en/rest/issues/comments#list-issue-comments) | [`GET /projects/:id/issues/:iid/notes`](https://docs.gitlab.com/ee/api/notes.html#list-project-issue-notes) | [`GET /repos/{o}/{r}/issues/{index}/comments?since=`](https://docs.gitea.com/api/1.22/#tag/issue/operation/issueGetComments) | [`GET /repos/{o}/{r}/issues/{index}/comments?since=`](https://codeberg.org/api/swagger#/issue/issueGetComments) |

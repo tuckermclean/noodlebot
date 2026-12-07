@@ -6,8 +6,19 @@ Python:  import forge; f = forge.open("owner/name")  (or "github:owner/name", "f
 CLI:     python3 -I forge.py [--repo SPEC] <family> <op> [--opt value ...]   prints the result as one JSON document.
          forge.py remote-commit-link URL SHA   a commit's web link from an origin remote's URL (exit 1: none).
          forge.py ops   the operations as JSON;   forge.py [--repo SPEC] caps   the forge's capabilities as JSON.
+pr review, pr dismiss-review and pr head-ref (G12): a review in one call with its inline comments (CLI: --comments-file, a JSON list),
+         its dismissal, and the ref `git fetch` reads a PR's head from.
 Exit codes: 0 done; 1 a call failed (one line on stderr, nothing on stdout, never an empty result); 2 usage error,
-unknown forge or a value the operation rejects (forge.BadValue, checked before any call); 3 the forge lacks a capability the operation needs (stderr: `forge <name> lacks <capability>`).
+unknown forge, unknown profile or a value the operation rejects (forge.BadValue, checked before any call); 3 the forge lacks a
+capability the operation needs (stderr: `forge <name> lacks <capability>`); 4 the profile refuses the operation (forge.Refused).
+Profiles (G12), read from the environment at each open() / CLI start: NOODLEBOT_FORGE_PROFILE unset or empty is the default
+profile, `reviewer` is the reviewer App's, any other value is `unknown forge profile <value>` (exit 2, before any call or token script).
+The reviewer profile writes only `pr review`, `pr reply`, `pr resolve-thread` and `pr dismiss-review`; any other operation that is not
+a known read (_READS) is refused with `reviewer profile refuses <op>` before the capability and value checks and before the backend
+is called. A reply, a resolve or a dismissal must be of an item whose thread (or review) the reviewer's login started or wrote,
+else it is refused alike; the login is the first line of the file named by NOODLEBOT_FORGE_REVIEWER_LOGIN (default
+~/.config/noodlebot/reviewer-login), and without it those three are refused (`reviewer profile has no login`). The GitHub backend's
+token under the profile comes only from NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT (`no reviewer App token`, exit 1, otherwise).
 
 Backends are classes `Backend(path)` with methods named <family>_<op> (`-` -> `_`): `github` is scheduler/forges/github.py,
 `fake` is scheduler/testdata/forge/fake.py. The capability rule lives here: an operation whose capability the backend lacks
@@ -24,8 +35,8 @@ import types
 sys.dont_write_bytecode = True  # a deployed checkout gets no __pycache__ from the backends loaded here
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# (family op, capability it needs or None, arguments: name -> "str"|"int"|"list"|"bool"|"text"|"path", a trailing "!" = required;
-#  "path" is a local file or folder, a "str" to the CLI)
+# (family op, capability it needs or None, arguments: name -> "str"|"int"|"list"|"bool"|"text"|"path"|"json", a trailing "!" = required;
+#  "path" is a local file or folder, a "str" to the CLI; "json" is a JSON document, given to the CLI as a file (--<name>-file))
 _OPS = [
     ("repo visibility", "visibility", {}),
     ("repo default-branch", None, {}),
@@ -44,6 +55,9 @@ _OPS = [
     ("pr line-comments", None, {"number": "int!"}),
     ("pr reply", None, {"number": "int!", "to": "int!", "body": "text!"}),
     ("pr resolve-thread", "resolve_threads", {"thread": "str!"}),
+    ("pr review", None, {"number": "int!", "commit": "str!", "event": "str!", "body": "text!", "comments": "json"}),
+    ("pr dismiss-review", None, {"number": "int!", "review": "int!", "message": "text!"}),
+    ("pr head-ref", None, {"number": "int!"}),
     ("issue list", None, {"label": "str", "state": "str", "oldest_first": "bool"}),
     ("issue view", None, {"number": "int!"}),
     ("issue comments", None, {"number": "int!", "since": "str"}),
@@ -71,6 +85,14 @@ _OPS = [
     ("branch delete", "branch_delete", {"branch": "str!"}),
 ]
 OPERATIONS = [o[0] for o in _OPS]
+# The reviewer profile (G12): the operations it may call besides its own writes. An operation in neither list is refused, so a
+# write added to _OPS later is refused by default.
+_READS = frozenset(("repo visibility", "repo default-branch", "repo clone-url", "repo url", "repo identities", "repo permissions",
+                    "pr list", "pr view", "pr comments", "pr reviews", "pr line-comments", "pr head-ref",
+                    "issue list", "issue view", "issue comments", "issue events", "label list",
+                    "commit checks", "ci runs", "ci logs", "ci artifact"))  # ci artifact only downloads (Actions read)
+_REVIEWER_WRITES = frozenset(("pr review", "pr reply", "pr resolve-thread", "pr dismiss-review"))
+_REVIEWER_OWN = frozenset(("pr reply", "pr resolve-thread", "pr dismiss-review"))  # of an item the reviewer's login wrote
 _CAP = {o[0]: o[1] for o in _OPS}
 _ARGS = {o[0]: o[2] for o in _OPS}
 _METHODS = {o.replace(" ", "_").replace("-", "_"): o for o in OPERATIONS}
@@ -90,6 +112,10 @@ class ForgeError(Exception):
 class BadValue(ForgeError):
     """A value an operation takes into a request path, a query, a web URL or a git argument is not in its accepted form
     (the message names the option); raised before the backend is called, the CLI's exit 2."""
+
+
+class Refused(ForgeError):
+    """The profile refuses the operation (the CLI's exit 4); raised before the backend is called."""
 
 
 class CapabilityOff(ForgeError):
@@ -150,6 +176,19 @@ def _sha(v):
     return isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{4,64}", v) is not None
 
 
+def _pos(v):
+    """A number of 1 or more (an int or a digit string): a PR number or a review id in a request path."""
+    return (isinstance(v, int) and not isinstance(v, bool) and v >= 1) or (isinstance(v, str) and re.fullmatch(r"[0-9]+", v) is not None and int(v) >= 1)
+
+
+def _comments(v):
+    """pr review --comments: a list of {path, line, side, body} (path and body strings, line 1 or more, side LEFT or RIGHT)."""
+    return isinstance(v, list) and all(
+        isinstance(c, dict) and isinstance(c.get("path"), str) and c["path"] != "" and isinstance(c.get("body"), str)
+        and isinstance(c.get("line"), int) and not isinstance(c.get("line"), bool) and c["line"] >= 1
+        and c.get("side", "RIGHT") in ("LEFT", "RIGHT") for c in v)
+
+
 def _branch(v):
     """git check-ref-format --branch for the characters [A-Za-z0-9._/-], with no leading '-' (no git is run)."""
     if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9._/-]+", v) or v.startswith("-") or v in ("@", "HEAD"):
@@ -181,6 +220,13 @@ _CHECKS = {
     ("branch push", "branch"): _branch,
     ("ci artifact", "dir"): lambda v: isinstance(v, str) and v != "",
     ("branch delete", "branch"): _ref_name,
+    ("pr review", "number"): _pos,
+    ("pr review", "commit"): _sha,
+    ("pr review", "event"): _str_ok(r"APPROVE|REQUEST_CHANGES|COMMENT"),
+    ("pr review", "comments"): _comments,
+    ("pr dismiss-review", "number"): _pos,
+    ("pr dismiss-review", "review"): _pos,
+    ("pr head-ref", "number"): _pos,
 }
 _CHECKS[("ci dispatch", "workflow")] = _CHECKS[("ci runs", "workflow")]  # the same form: a file name or a numeric id
 _CHECKS[("ci dispatch", "input")] = lambda v: (isinstance(v, list) and all(isinstance(s, str) and "=" in s and not s.startswith("=") for s in v)
@@ -210,8 +256,8 @@ def _check(op, args, kwargs):
 class Forge:
     """A backend with the capability rule in front of it."""
 
-    def __init__(self, name, path, backend):
-        self.name, self.path, self._backend = name, path, backend
+    def __init__(self, name, path, backend, profile=""):
+        self.name, self.path, self._backend, self.profile = name, path, backend, profile
         self.capabilities = frozenset(backend.capabilities)
 
     def has(self, capability):
@@ -224,6 +270,12 @@ class Forge:
         fn, cap = getattr(self._backend, attr), _CAP[op]
 
         def call(*args, **kwargs):
+            login = None
+            if self.profile == "reviewer":
+                if op not in _READS and op not in _REVIEWER_WRITES:
+                    raise Refused("reviewer profile refuses %s" % op)
+                if op in _REVIEWER_OWN:
+                    login = _reviewer_login()
             if cap and cap not in self.capabilities:
                 raise CapabilityOff(self.name, cap)
             _check(op, args, kwargs)
@@ -234,6 +286,8 @@ class Forge:
                 if not name.startswith(THROWAWAY_PREFIXES):
                     raise ForgeError("branch %s is outside the throwaway prefix (%s), not deleted" % (name, ", ".join(THROWAWAY_PREFIXES)))
             try:
+                if login is not None:
+                    self._own_item(op, dict(zip(_ARGS[op], args), **kwargs), login)
                 return fn(*args, **kwargs)
             except ForgeError:
                 raise
@@ -243,9 +297,59 @@ class Forge:
         return call
 
 
+def _profile():
+    """The profile NOODLEBOT_FORGE_PROFILE names now: "" (unset or empty) or "reviewer"; any other value is UnknownForge."""
+    value = os.environ.get("NOODLEBOT_FORGE_PROFILE") or ""
+    if value not in ("", "reviewer"):
+        raise UnknownForge("unknown forge profile %s" % value)
+    return value
+
+
+def _reviewer_login():
+    """The reviewer App's login, from the file NOODLEBOT_FORGE_REVIEWER_LOGIN names (default ~/.config/noodlebot/reviewer-login),
+    read at each call; Refused when the file is missing or holds no login."""
+    path = os.environ.get("NOODLEBOT_FORGE_REVIEWER_LOGIN") or os.path.join(os.path.expanduser("~"), ".config", "noodlebot", "reviewer-login")
+    try:
+        with builtins.open(path, encoding="utf-8") as f:
+            login = f.readline().strip()
+    except (OSError, ValueError):
+        login = ""
+    if not login:
+        raise Refused("reviewer profile has no login")
+    return login
+
+
+def _own_item(self, op, kw, login):
+    """Refused unless the item of a reply, a resolve or a dismissal is the reviewer's: the thread's starter (the root of the
+    in_reply_to chain, or the first comment of the thread) or the review's author is `login`. A reply's comment or a review that cannot
+    be found is not the reviewer's (refused, exit 4); a thread that cannot be read raises ForgeError (exit 1), nothing written. The reads are the backend's own (a backend supplies `_thread_author` for a thread given by its id)."""
+    b = self._backend
+    if op == "pr reply":
+        byid = {c["id"]: c for c in b.pr_line_comments(kw["number"])}
+        c, seen = byid.get(int(kw["to"])), set()
+        while c is not None and c.get("in_reply_to") is not None and c["id"] not in seen:
+            seen.add(c["id"])
+            c = byid.get(c["in_reply_to"]) if c["in_reply_to"] in byid else None
+        who = ((c or {}).get("author") or {}).get("login")
+    elif op == "pr resolve-thread":
+        who = b._thread_author(kw["thread"])
+    else:
+        r = next((r for r in b.pr_reviews(kw["number"]) if r["id"] == int(kw["review"])), None)
+        who = ((r or {}).get("author") or {}).get("login")
+    if not who or who != login:
+        raise Refused("reviewer profile refuses %s: not an item of %s" % (op, login))
+
+
+Forge._own_item = _own_item
+
+
 def open(spec=None):  # noqa: A001 (the interface's name)
+    profile = _profile()
     name, path = parse(spec if spec is not None else os.environ.get("NOODLEBOT_FORGE_REPO"))
-    return Forge(name, path, _load(name).Backend(path))
+    backend = _load(name).Backend(path)
+    if profile:
+        backend._profile = profile  # the GitHub backend keeps the profile's token apart from the default one
+    return Forge(name, path, backend, profile)
 
 
 def web_url(spec, kind, ref=None):
