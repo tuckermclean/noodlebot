@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S16, S07, S12, S13 | U08 | M |
+| now | S16, S07, S12, S13 | G15, U08 | M |
 
 **Owns:** in `scheduler/loop.sh`: the review step (reading `~/.config/noodlebot/reviewer-token` and
 `~/.config/noodlebot/reviewer-login`, reading n00dl3b0t's own App login from `~/.config/noodlebot/login` and passing

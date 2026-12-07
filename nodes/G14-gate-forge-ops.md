@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | G04, G11 | G15 | M |
+| now | G04, G11, G12 | G15 | M |
 
 **Owns:** in `scheduler/forge.py`, the operations `pr auto-merge`, `pr auto-merge-off`, `pr files`, `commit status`,
 `commit statuses` and `branch protection`, the capabilities `auto_merge` and `commit_status` (their entries in the
@@ -46,6 +46,8 @@ Nothing here merges a PR or changes a setting: the forge merges, under the rules
     and prints it; `commit statuses --sha <sha>` gives the latest status of each context with `context`, `state`,
     `description`, `created_at` and `creator` (login and the forge's bot flag). A status refused with 403, and a fake
     forge configured without `commit_status`, exit 3 with `forge <name> lacks commit_status`.
+  - Under G12's reviewer profile, `pr auto-merge`, `pr auto-merge-off` and `commit status` each exit 4 naming the
+    operation, with no call sent and the fake world unchanged.
   - `branch protection --branch <b>` gives `required_checks` (each `context` with the `app` that must set it, or null
     when any source may), `required_approvals`, `dismiss_stale`, `allow_auto_merge` and `allow_squash_merge`, read from
     the branch's active rules (`rules/branches/<b>`) and the repository's settings; a rule the token may not read gives
@@ -54,7 +56,7 @@ Nothing here merges a PR or changes a setting: the forge merges, under the rules
     the four, a `--description` over 140 characters or holding a control character, and a `--branch` that G11's branch
     check refuses each exit 2 from the CLI with one stderr line naming the option and nothing on stdout, and raise from
     the Python interface, with no call to either backend; G11's sweep passes over the new operations.
-  - G04's, G08's, G10's and G11's cases pass unchanged.
+  - G04's, G08's, G10's, G11's and G12's cases pass unchanged.
 - The recorded run of G14-AC-6.
 
 ## Changes
@@ -89,7 +91,7 @@ Nothing here merges a PR or changes a setting: the forge merges, under the rules
 - **G14-AC-1** — `pr auto-merge --number N --head <sha>` turns squash auto-merge on for a PR whose head is `<sha>`, through one GraphQL `enablePullRequestAutoMerge` call with `mergeMethod: SQUASH`, `expectedHeadOid` `<sha>` and every value as a variable, and prints the PR's `auto_merge`; a PR at another head exits 1 naming both shas with auto-merge still off; a PR the forge reports as already mergeable exits 1 with the forge's message and no result; `pr auto-merge-off` turns it off and prints `auto_merge` null, also for a PR with it already off; the same from the GitHub backend over the fake `gh` and from the fake forge, through the interface and the CLI, with the README's rows filled. *Verify:* `sh scheduler/forge-g14.test.sh`.
 - **G14-AC-2** — `pr view` and `pr list` give `auto_merge` (null when off, else its method and who turned it on) and `labels` (sorted names) for every PR, and `pr files` gives every changed path over all pages, both paths of a rename, and `complete` false when the forge lists fewer files than the PR changes; the keys the loop and its helpers read today are unchanged. *Verify:* `sh scheduler/forge-g14.test.sh`.
 - **G14-AC-3** — `commit status` sets one status on the given sha and prints it, and `commit statuses` gives each context's latest status at a sha with its state, description, time and creator (login and bot flag); `branch protection` gives the branch's required checks with the App each must come from, its required approving reviews, whether a push dismisses them and whether the repository allows auto-merge and squash merges, and `"unknown"` for a part the token may not read. *Verify:* `sh scheduler/forge-g14.test.sh`.
-- **G14-AC-4** — A repository that does not allow auto-merge, a status the forge refuses with 403, and a fake forge configured without `auto_merge` or `commit_status` each exit 3 naming the capability, change nothing and print no result; and G04's, G08's, G10's and G11's cases pass unchanged. *Verify:* `sh scheduler/forge-g14.test.sh` and `sh scheduler/forge.test.sh`.
+- **G14-AC-4** — A repository that does not allow auto-merge, a status the forge refuses with 403, and a fake forge configured without `auto_merge` or `commit_status` each exit 3 naming the capability, change nothing and print no result; under G12's reviewer profile (`NOODLEBOT_FORGE_PROFILE=reviewer`) `pr auto-merge`, `pr auto-merge-off` and `commit status` each exit 4 naming the operation with no call sent; and G04's, G08's, G10's, G11's and G12's cases pass unchanged. *Verify:* `sh scheduler/forge-g14.test.sh`, `sh scheduler/forge.test.sh` and `sh scheduler/forge-g12.test.sh`.
 - **G14-AC-5** — A `--sha` that is not 7 to 40 hex characters, a `--context` outside `[A-Za-z0-9._/-]{1,100}`, a `--state` other than `success`, `failure`, `pending` or `error`, a `--description` over 140 characters or holding a control character, and a `--branch` G11's branch check refuses each exit 2 from the CLI with one stderr line naming the option and nothing on stdout, and raise from the Python interface, with no call to either backend; and G11's sweep of every operation's arguments passes with the new operations in it. *Verify:* `sh scheduler/forge-g14.test.sh` and `sh scheduler/forge-g11.test.sh`.
 - **G14-AC-6** — Through the session's forge CLI (the App token) on this repository, `branch protection --branch main`, `commit statuses --sha <the node PR's head>` and `pr view --number <the node PR>` exit 0 with the fields G14-AC-2 and G14-AC-3 name, or a field is `"unknown"` because the token may not read it, and that output is recorded with the permission the owner would grant; no auto-merge is turned on and no status is set. *Verify:* the recorded commands, exit codes and outputs in the PR.
 
@@ -102,7 +104,6 @@ Nothing here merges a PR or changes a setting: the forge merges, under the rules
 - The App's token needs "Commit statuses: Read and write" to set a status, and reading the rules needs "Metadata" and
   "Administration: Read" for classic branch protection, which this node does not read (rules only). G14-AC-6 records
   what the token reads today.
-- The new writes (`pr auto-merge`, `pr auto-merge-off`, `commit status`) must be refused under any narrower forge
-  profile a later or parallel node adds (the reviewer App's, #259); if such a profile is on `main` when this node is
-  built, its refusal covers them.
+- The new writes (`pr auto-merge`, `pr auto-merge-off`, `commit status`) must never be open to the reviewer App: G12's
+  reviewer profile refuses every write outside its allowlist, and G14-AC-4 checks that it refuses these three.
 - `scheduler/agnostic.test.sh` keeps every `gh` call and GitHub URL in the backend (R02-AC-2).

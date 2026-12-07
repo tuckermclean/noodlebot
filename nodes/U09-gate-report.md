@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | G15, U04 | none | S |
+| now | G15, U04, U08 | none | S |
 
 **Owns:** in `scheduler/report.py`, the gate state of each open node PR on the status issue (read from G15's records
 under `gate/`), the gate-off line, and the "Waiting on you" items for node PRs the gate left to the owner; the new test
@@ -28,9 +28,9 @@ still theirs.
     and a PR still within the gate's own steps (CI running, no review yet, window running) is not.
   - The gate off (no reviewer App, the base not requiring `noodlebot/auto-gate`, auto-merge not allowed) gives one line
     `Auto-gate off: <reason>` and no gate column; no `gate/` folder at all gives neither.
-  - A spec PR gets no gate line; U04's, U05's and U07's merge-record lines and "Waiting on you" items are unchanged
-    (`scheduler/report-u04.test.sh`, `scheduler/report-u05.test.sh` and `scheduler/report-u07.test.sh` pass
-    unchanged).
+  - A spec PR gets no gate line; U04's, U05's and U07's merge-record lines, U08's review states and every one of their
+    "Waiting on you" items are unchanged (`scheduler/report-u04.test.sh`, `scheduler/report-u05.test.sh`,
+    `scheduler/report-u07.test.sh` and `scheduler/report-u08.test.sh` pass unchanged).
   - A record that does not parse gives the PR `gate state unreadable`, and the rest of the issue is written (SPEC §1.2).
 
 ## Changes
@@ -42,7 +42,7 @@ still theirs.
 
 ## Gate
 - **U09-AC-1** — For each open node PR with a G15 record, the status issue shows its head, which of the five points hold and the first failing point's reason, or when its window ends, or that auto-merge is on at that head; a spec PR gets no gate line; and a record that does not parse reads `gate state unreadable` with the rest of the issue written. *Verify:* `sh scheduler/report-u09.test.sh`.
-- **U09-AC-2** — A node PR the gate left to the owner is a "Waiting on you" item naming the PR and the reason, a PR still in the gate's own steps (CI running, no review yet, window running) is not, and U04's, U05's and U07's items are unchanged. *Verify:* `sh scheduler/report-u09.test.sh`; `sh scheduler/report-u04.test.sh`, `sh scheduler/report-u05.test.sh` and `sh scheduler/report-u07.test.sh` unchanged.
+- **U09-AC-2** — A node PR the gate left to the owner is a "Waiting on you" item naming the PR and the reason, a PR still in the gate's own steps (CI running, no review yet, window running) is not, and U04's, U05's, U07's and U08's items are unchanged. *Verify:* `sh scheduler/report-u09.test.sh`; `sh scheduler/report-u04.test.sh`, `sh scheduler/report-u05.test.sh`, `sh scheduler/report-u07.test.sh` and `sh scheduler/report-u08.test.sh` unchanged.
 - **U09-AC-3** — When G15's records say the gate is off, the status issue has one `Auto-gate off: <reason>` line and no gate column; with no `gate/` folder it has neither. *Verify:* `sh scheduler/report-u09.test.sh`.
 
 ## Risks

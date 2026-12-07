@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | G04, G11 | G13, S16 | M |
+| now | G04, G11 | G13, G14, G15, S16 | M |
 
 **Owns:** in `scheduler/forge.py`, the reviewer profile (`NOODLEBOT_FORGE_PROFILE=reviewer`, its token script variable
 `NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT`, its login, its write allowlist and the refusal of any other write, and the

@@ -130,7 +130,8 @@ owner. Spec and adoption PRs are never gated: they stay the owner's to merge.
    "Auto-merge of node PRs" section gives the owner's setup steps: grant the n00dl3b0t App "Commit statuses: Read and
    write"; turn on "Allow auto-merge" and squash merging in the repository's settings; a ruleset on `main` that
    requires a PR with one approving review, dismisses stale approvals when new commits are pushed, requires the status
-   checks `test` and `noodlebot/auto-gate` with `noodlebot/auto-gate`'s source set to the n00dl3b0t App, and keeps the
+   checks of the `test` workflow's jobs (`test (1)`, `test (2)` and `test (3)`, one per D26 shard) and
+   `noodlebot/auto-gate` with `noodlebot/auto-gate`'s source set to the n00dl3b0t App, and keeps the
    repository admin role as a bypass actor so the owner merges spec, adoption and their own PRs. It names the five
    points, the window and `SCHED_AUTOGATE_WINDOW`, `hold`, and the protected-path list and the always-protected paths.
    The "Until the auto-gate is built" line becomes: node PRs merge by themselves once the auto-gate holds, and any PR
