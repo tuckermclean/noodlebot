@@ -1,0 +1,13 @@
+diff --git a/old.txt b/old.txt
+index 1111111..2222222 100644
+--- a/old.txt
++++ b/old.txt
+@@ -20,4 +20,2 @@ heading
+ keep20
+-gone21
+-gone22
+ keep23
+@@ -40,2 +38,3 @@ later
+ keep40
++added
+ keep41

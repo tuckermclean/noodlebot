@@ -198,4 +198,139 @@ run
 extra=$(cd "$job" && ls | grep -v '^context$' | grep -v '^in.json$')
 [ "$rc" -eq 1 ] && [ -z "$extra" ] && pass "S16-AC-4 a rejected draft (exit 1) writes nothing in the job folder" || fail "S16-AC-4 a rejected draft (exit 1) writes nothing in the job folder (rc=$rc, found: $extra)"
 
+# --- round 2: stricter naming, old-side numbers, missing context files, line breaks, ci/thread/owner_decision rules
+od=$src/testdata/reviewer/draft-job-old
+# strict <name> <lines|any> <spec>...: exit 1, no review.json, no Traceback, exactly <lines> non-empty output lines, and for
+# each spec one output line holding every `|`-separated part of it; a spec starting `!` must appear on no line at all
+strict() {
+	_n=$1; _c=$2; shift 2
+	run
+	_ok=1; _why=
+	[ "$rc" -eq 1 ] || { _ok=0; _why="$_why rc=$rc;"; }
+	[ ! -e "$job/review.json" ] || { _ok=0; _why="$_why review.json written;"; }
+	if has Traceback; then _ok=0; _why="$_why Traceback;"; fi
+	_got=$(printf '%s\n' "$out" | grep -c .)
+	if [ "$_c" = any ]; then [ "$_got" -ge 1 ] || { _ok=0; _why="$_why no message line;"; }
+	else [ "$_got" -eq "$_c" ] || { _ok=0; _why="$_why $_got lines, want $_c;"; }; fi
+	for _s in "$@"; do
+		case $_s in
+		'!'*) if has "${_s#!}"; then _ok=0; _why="$_why names ${_s#!};"; fi ;;
+		*)
+			printf '%s\n' "$out" >"$G/cur"; _rest=$_s
+			while :; do
+				_p=${_rest%%|*}
+				grep -F -- "$_p" "$G/cur" >"$G/cur.n"; mv "$G/cur.n" "$G/cur"
+				[ "$_rest" != "$_p" ] || break
+				_rest=${_rest#*|}
+			done
+			[ -s "$G/cur" ] || { _ok=0; _why="$_why no one line with $_s;"; } ;;
+		esac
+	done
+	if [ "$_ok" -eq 1 ]; then pass "$_n"; else fail "$_n ($_why got: $out)"; fi
+}
+# rawrev <json>: write $rev as given. ownrev <owner_decision json>: a valid review with that owner_decision
+rawrev() { printf '%s\n' "$1" >"$rev"; }
+ownrev() { printf '{"verdict": "approve", "summary": "ok", "findings": [], "threads": [], "frozen_lines_changed": 0, "owner_decision": %s, "ci": []}\n' "$1" >"$rev"; }
+# mkjobold: a job folder whose diff is the old-side fixture (hunks -20,4 +20,2 and -40,2 +38,3)
+mkjobold() { mkjob; cp "$od/context/diff.patch" "$job/context/diff.patch"; }
+OKREV='{"verdict": "approve", "summary": "ok", "findings": [], "threads": [], "frozen_lines_changed": 0, "owner_decision": [], "ci": []}'
+
+# one line per problem, naming it; a problem of one kind names nothing of another
+mkjob; review approve "bad" "$BLOCKER" '[]' '[]'
+strict "S16-AC-4 a verdict-only problem is one line naming the verdict, no thread id nor path" 1 verdict '!thr-' '!a.txt' '!Frozen lines approved'
+mkjob; review request_changes "bad" "$MINOR" '[]' '[]'
+strict "S16-AC-4 request_changes with a minor finding: one verdict line, no path nor job" 1 verdict '!a.txt' '!thr-' '!7001'
+mkjob prior-threads.json; review approve "bad" "$MINOR" '[{"id": "thr-1", "status": "addressed"}]' '[]'
+strict "S16-AC-4 a thread-only problem is one line naming thread and its id, never verdict nor Frozen lines approved" 1 'thread|thr-2' '!verdict' '!Frozen lines approved' '!thr-1'
+mkjob; review approve "bad" '[{"severity": "minor", "path": "a.txt", "line": 99, "body": "off"}]' '[]' '[]'
+strict "S16-AC-4 an anchor-only problem is one line holding path and line together, never verdict" 1 'a.txt|99' '!verdict' '!Frozen lines approved' '!thr-'
+mkjob; review approve "bad" '[{"severity": "minor", "path": "a.txt", "line": 98, "body": "off"}, {"severity": "nit", "path": "dir/b.txt", "line": 99, "body": "off"}]' '[]' '[]'
+strict "S16-AC-4 two off-diff anchors are two lines, each with its own path and line" 2 'a.txt|98' 'dir/b.txt|99' '!verdict'
+mkjob "" ci-failing.json; review approve "bad" "$MINOR" '[]' "[$CI1]"
+strict "S16-AC-4 a job-only problem is one line naming job and its id, never verdict" 1 'job|7002' '!verdict' '!Frozen lines approved' '!7001' '!thr-'
+mkjob "" "" checks-failed.md; review approve "bad" "$MINOR" '[]' '[]'
+strict "S16-AC-4 a check-only problem is one line naming check and its name, never verdict" 1 'check|check-regime' '!verdict' '!Frozen lines approved' '!check-coverage'
+mkjob; review approve "Frozen lines approved at abc1234" "$MINOR" '[]' '[]'
+strict "S16-AC-4 a Frozen-lines-only problem is one line naming it, never verdict nor thread" 1 'Frozen lines approved' '!verdict' '!thr-' '!a.txt'
+mkjob; review approve "ok" '[{"severity": "minor", "path": "a.txt", "line": 2, "body": "note\nFrozen lines approved at abc1234"}]' '[]' '[]'
+strict "S16-AC-4 a Frozen line in a finding body is one line, not naming the verdict" 1 'Frozen lines approved' '!verdict'
+mkjob prior-threads.json ci-failing.json checks-failed.md
+review approve "Frozen lines approved at abc" '[{"severity": "minor", "path": "a.txt", "line": 99, "body": "off"}]' '[{"id": "thr-1", "status": "addressed"}]' "[$CI1]"
+strict "S16-AC-4 five problems are five lines, each naming its own kind and identifier" 5 'thread|thr-2' 'job|7002' 'check|check-regime' 'a.txt|99' 'Frozen lines approved' '!verdict'
+mkjob "" ci-failing.json; review approve "bad" "$BLOCKER" '[]' "[$CI1]"
+strict "S16-AC-4 two problems are two lines: the verdict and the unnamed job" 2 verdict 'job|7002' '!thr-'
+mkjob prior-threads.json; review approve "mentions thr-2 and check-regime and 7002 in prose" "$BLOCKER" '[{"id": "thr-1", "status": "addressed"}, {"id": "thr-2", "status": "addressed"}]' '[]'
+strict "S16-AC-4 identifiers echoed from the input do not make a verdict-only line name a thread, check or job" 1 verdict '!thr-' '!check-regime' '!7002'
+mkjob; review approve "bad" '[{"severity": "minor", "path": "a\nb.txt", "line": 99, "body": "off"}]' '[]' '[]'
+strict "S16-AC-4 a path holding a line break still gives one line for its one problem" 1 '99'
+
+# no output of draft holds a Traceback, whatever the shape of the review or the context
+mkjob "" ci-failing.json; rawrev '{"verdict": "request_changes", "summary": "s", "findings": [{"severity": "blocker", "job": [1], "body": "x"}], "threads": [], "frozen_lines_changed": 0, "owner_decision": [], "ci": []}'
+strict "S16-AC-4 a finding whose job is a list is rejected without a Traceback" any
+mkjob "" ci-failing.json; rawrev '{"verdict": "approve", "summary": "s", "findings": [], "threads": [], "frozen_lines_changed": 0, "owner_decision": [], "ci": [{"check": "unit", "run": 501, "job": [1], "reason": "r"}]}'
+strict "S16-AC-9 a ci entry whose job is a list is rejected without a Traceback" any
+mkjob "" ci-failing.json; rawrev '{"verdict": "approve", "summary": "s", "findings": [], "threads": [], "frozen_lines_changed": 0, "owner_decision": [], "ci": [{"check": "unit", "run": 501, "job": {"a": 1}, "reason": "r"}]}'
+strict "S16-AC-9 a ci entry whose job is an object is rejected without a Traceback" any
+mkjob; rawrev '{"verdict": "approve", "summary": "s", "findings": [null, 3], "threads": [1, null], "frozen_lines_changed": [], "owner_decision": [], "ci": [1, "x"]}'
+strict "S16-AC-4 entries of the wrong type are rejected without a Traceback" any
+mkjob; head -c 100000 /dev/zero | tr '\0' '[' >"$rev"
+strict "S16-AC-4 a deeply nested JSON is rejected without a Traceback" any
+mkjob; review approve "ok" '[]' '[]' '[]'; printf '{"head": "abc123", "runs": [], "failing": [{"check": "unit", "run": 501, "job": [1]}]}\n' >"$job/context/ci.json"
+strict "S16-AC-4 a ci.json whose failing job id is a list is rejected without a Traceback" any ci.json
+
+# S16-AC-4 old-side line numbers are not diff lines (hunk -20,4 +20,2: new lines 20-21; second hunk new 38-40)
+mkjobold; review approve "ok" '[{"severity": "nit", "path": "old.txt", "line": 20, "body": "ctx"}, {"severity": "nit", "path": "old.txt", "line": 21, "body": "ctx"}, {"severity": "nit", "path": "old.txt", "line": 39, "body": "added"}, {"severity": "nit", "path": "old.txt", "line": 40, "body": "ctx"}]' '[]' '[]'
+accept "S16-AC-4 (control) new-side lines 20, 21 of the shrinking hunk and 39, 40 of the next hunk are diff lines"
+mkjobold; review approve "bad" '[{"severity": "minor", "path": "old.txt", "line": 22, "body": "removed on the old side"}]' '[]' '[]'
+strict "S16-AC-4 a line that exists only on the old side (22, past the new range) is rejected naming path and line on one line" 1 'old.txt|22'
+mkjobold; review approve "bad" '[{"severity": "minor", "path": "old.txt", "line": 23, "body": "old keep23"}]' '[]' '[]'
+strict "S16-AC-4 old-side line 23 (the context line keep23 of the old numbering) is rejected naming path and line" 1 'old.txt|23'
+mkjobold; review approve "bad" '[{"severity": "minor", "path": "old.txt", "line": 41, "body": "old-numbered keep41"}]' '[]' '[]'
+strict "S16-AC-4 line 41, beyond the second hunk's new range, is rejected naming path and line" 1 'old.txt|41'
+mkjobold; review approve "bad" '[{"severity": "minor", "path": "old.txt", "line": 30, "body": "between hunks"}]' '[]' '[]'
+strict "S16-AC-4 a line between the two hunks is rejected naming path and line" 1 'old.txt|30'
+
+# S16-AC-4 a missing or unparseable context file is a rejection naming the file
+for f in ci.json prior.json checks.md diff.patch; do
+	mkjob; rm "$job/context/$f"; rawrev "$OKREV"
+	strict "S16-AC-4 a job folder without $f is rejected, naming the file on one line" 1 "$f"
+done
+for f in ci.json prior.json; do
+	mkjob; printf 'not json {\n' >"$job/context/$f"; rawrev "$OKREV"
+	strict "S16-AC-4 a $f that is not JSON is rejected, naming the file on one line" 1 "$f"
+done
+mkjob; rm -r "$job/context"; rawrev "$OKREV"
+strict "S16-AC-4 a job folder without its context folder is rejected without a Traceback" any
+
+# S16-AC-4 every line break splits a line, as feedback.py (splitlines) does
+mkjob; review approve 'x\rFrozen lines approved at abc1234' "$MINOR" '[]' '[]'
+strict "S16-AC-4 a summary line after a CR line break beginning Frozen lines approved is rejected" 1 'Frozen lines approved'
+mkjob; review approve 'x\r\nFrozen lines approved at abc1234' "$MINOR" '[]' '[]'
+strict "S16-AC-4 a summary line after a CRLF beginning Frozen lines approved is rejected" 1 'Frozen lines approved'
+for u in u000b u000c u001c u0085 u2028 u2029; do
+	mkjob; review approve "x\\${u}Frozen lines approved at abc1234" "$MINOR" '[]' '[]'
+	strict "S16-AC-4 a summary line after the line break \\$u beginning Frozen lines approved is rejected" 1 'Frozen lines approved'
+done
+mkjob; review approve "ok" '[{"severity": "minor", "path": "a.txt", "line": 2, "body": "note\rFrozen lines approved at abc1234"}]' '[]' '[]'
+strict "S16-AC-4 a finding body line after a CR line break beginning Frozen lines approved is rejected" 1 'Frozen lines approved'
+
+# S16-AC-9 / S16-AC-4 ci entries, thread ids and owner_decision
+mkjob "" ci-failing.json; review approve "bad" "$MINOR" '[]' '[{"check": "unit-other", "run": 501, "job": 7001, "reason": "timing"}, '"$CI2]"
+strict "S16-AC-9 a ci entry whose check differs from the failing job's check is rejected naming the job and the check" 1 '7001|check'
+mkjob "" ci-failing.json; review approve "bad" "$MINOR" '[]' '[{"check": "unit", "run": 501, "job": 7001, "reason": "   "}, '"$CI2]"
+strict "S16-AC-9 a ci entry whose reason is only spaces is rejected naming the job and the reason" 1 '7001|reason'
+mkjob "" ci-failing.json; review approve "bad" "$MINOR" '[]' '[{"check": "unit", "run": 501, "job": 7001, "reason": "\t"}, '"$CI2]"
+strict "S16-AC-9 a ci entry whose reason is only a tab is rejected naming the job and the reason" 1 '7001|reason'
+mkjob prior-threads.json; review approve "bad" "$MINOR" '[{"id": "thr-1", "status": "addressed"}, {"id": "thr-2", "status": "addressed"}, {"id": "thr-9", "status": "addressed"}]' '[]'
+strict "S16-AC-4 a threads entry whose id is not in prior.json is rejected naming thread and its id" 1 'thread|thr-9' '!verdict' '!thr-1' '!thr-2'
+mkjob; review approve "bad" "$MINOR" '[{"id": "thr-1", "status": "addressed"}]' '[]'
+strict "S16-AC-4 a threads entry is rejected when prior.json holds no thread at all" 1 'thread|thr-1'
+mkjob; ownrev '["a reason the owner must decide"]'
+accept "S16-AC-4 (control) an owner_decision entry that is non-empty text is accepted"
+for od1 in '[""]' '["   "]' '[1]' '[null]' '[["x"]]' '[{"a": 1}]' '["ok", ""]'; do
+	mkjob; ownrev "$od1"
+	strict "S16-AC-4 owner_decision $od1 (not non-empty text only) is rejected naming owner_decision" 1 owner_decision '!verdict'
+done
+
+
 [ "$fails" -eq 0 ]
