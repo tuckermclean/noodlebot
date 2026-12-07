@@ -1,0 +1,1 @@
+{"head": "abc123", "runs": [{"id": 501, "name": "ci", "status": "completed", "conclusion": "success", "url": "https://forge.invalid/r501", "jobs": [{"id": 7000, "name": "build", "conclusion": "success"}]}], "failing": []}

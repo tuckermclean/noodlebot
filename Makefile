@@ -231,6 +231,7 @@ TESTS = \
 	scheduler/forge-g09.test.sh \
 	scheduler/forge-g12.test.sh \
 	scheduler/reviewer.test.sh \
+	scheduler/reviewer-draft.test.sh \
 	scheduler/readme-g12.test.sh \
 	scheduler/quick-gate.test.sh \
 	scheduler/quiet-reads.test.sh \
