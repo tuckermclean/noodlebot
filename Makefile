@@ -26,6 +26,7 @@ TESTS = \
 	scheduler/report-u05.test.sh \
 	scheduler/report-u07.test.sh \
 	scheduler/issues.test.sh \
+	scheduler/scope.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/priority.test.sh \
 	scheduler/usage.test.sh \
