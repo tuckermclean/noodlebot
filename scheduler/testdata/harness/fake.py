@@ -15,6 +15,7 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
      matches(cmdline, unit) -> bool              cmdline is /proc/<pid>/cmdline with NULs turned into spaces; true
                                                  when the process is unit's session (see note 5)
      preflight() -> None | str                   None when the credential is usable, else the message (reads $HOME)
+     profile() -> str                            the resolved inference profile name (S18: $SCHED_PROFILE or anthropic)
      start(worktree, state_dir, prompt, system_prompt, plugin) -> int     runs the session in the foreground; the raw
                                                  stream goes to this process's stdout (the loop redirects it to
                                                  <state_dir>/session.jsonl), events are appended to
@@ -32,6 +33,7 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
      harness.py skill-command <skill> <args> [shipped]       prints the command
      harness.py matches <unit> <cmdline>                      exit 0 / 1
      harness.py preflight                                     exit 0, or exit 1 with the message on stderr
+     harness.py profile                                       prints the resolved inference profile name
      harness.py events <state-dir>                            prints events.jsonl (rebuilt first when needed)
      harness.py capabilities                                  prints the capabilities that are on, one per line
    scheduler/run-session.sh <worktree> <state-dir> <prompt> [<session id>] keeps its arguments; with a session id it
@@ -40,7 +42,8 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
 
 3. events.jsonl: one JSON object per line, always with "t" (the raw line's "timestamp" string verbatim, else null;
    never the wall clock, so that a rebuild equals the live file) and "type":
-     start        session            the session id of a system/init line (a resumed session has one more per resume)
+     start        session, profile   the session id of a system/init line (a resumed session has one more per resume);
+                                     profile is the state dir's profile file, else $SCHED_PROFILE, else anthropic
      usage        status, reset, window, utilization, windows
                                      one per rate_limit_event; status/reset/window/utilization are the line's
                                      rate_limit_info.status / .resetsAt / .rateLimitType / .utilization (null when
@@ -83,8 +86,9 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
      FAKE_HARNESS_SMALL_RC       exit code of small_start (default 0)
      FAKE_HARNESS_SMALL          "0": small_capable() is false (default: true)
      small_start logs "small <state_dir> <the prompt's first line>" to FAKE_HARNESS_LOG.
-   The fake replays each scripted event as one raw line on stdout too (its "raw log"), appends the events verbatim to
-   events.jsonl, and returns the exit code. It reads no credential. Its events() has nothing to rebuild from and returns
+   The fake replays each scripted event as one raw line on stdout too (its "raw log"), appends the events to
+   events.jsonl (a scripted `start` event gains `profile`: the state dir's profile file, else $SCHED_PROFILE, else
+   anthropic), and returns the exit code. It reads no credential. Its events() has nothing to rebuild from and returns
    events.jsonl as it is.
 
 5. matches: this fake matches run-session.sh's own command line only ("run-session.sh ... <unit>" at its end);
@@ -116,6 +120,20 @@ def preflight():
     return "fake harness: no credential" if os.environ.get("FAKE_HARNESS_PREFLIGHT") == "fail" else None
 
 
+def profile():
+    return os.environ.get("SCHED_PROFILE") or "anthropic"
+
+
+def _profile(state_dir):
+    """The state dir's profile file (run-session.sh writes it before the harness starts), else this process's setting."""
+    try:
+        with open(os.path.join(state_dir, "profile")) as f:
+            name = f.read().strip()
+    except OSError:
+        name = ""
+    return name or profile()
+
+
 def _log(*words):
     p = os.environ.get("FAKE_HARNESS_LOG")
     if p:
@@ -125,11 +143,21 @@ def _log(*words):
 
 def _replay(state_dir, script, rc):
     if script:
+        name = _profile(state_dir)
         with open(script) as src, open(os.path.join(state_dir, "events.jsonl"), "a") as out:
             for line in src:
                 if line.strip():
-                    sys.stdout.write(line.rstrip("\n") + "\n")
-                    out.write(line.rstrip("\n") + "\n")
+                    line = line.rstrip("\n")
+                    sys.stdout.write(line + "\n")
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        e = None
+                    if isinstance(e, dict) and e.get("type") == "start":
+                        e["profile"] = name
+                        out.write(json.dumps(e) + "\n")
+                    else:
+                        out.write(line + "\n")
         sys.stdout.flush()
     return int(rc)
 

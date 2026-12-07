@@ -20,6 +20,16 @@ CAPS = ["usage", "resume", "bg-wait"]
 SMALL_MODEL = "haiku"
 LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit", re.I)
 CUTOFF_RE = re.compile(r"background tasks? still running.*after the last turn.*stopping them", re.I)
+# S18: every provider variable is removed from the child's environment before the selected profile's are set.
+PROVIDER_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                 "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                 "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL")
+# The model names an agent definition may give that the profile maps to its aliases.
+ALIASES = ("haiku", "sonnet", "opus", "inherit")
+
+
+class ProfileError(Exception):
+    """An inference profile that cannot be used: unknown, unreadable, or without its credential."""
 
 
 def capabilities():
@@ -46,11 +56,199 @@ def _oauth_path():
     return os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "oauth-token")
 
 
-def preflight():
-    p = _oauth_path()
-    if os.access(p, os.R_OK):
+def profile_name():
+    """The selected profile: $SCHED_PROFILE, unset (or empty) meaning the built-in anthropic profile."""
+    return os.environ.get("SCHED_PROFILE") or "anthropic"
+
+
+def _profile_path(name):
+    return os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "profiles", name)
+
+
+def _read_profile(name):
+    """The KEY=value settings of profile <name>; never the built-in anthropic profile's file (its settings are implied)."""
+    path = _profile_path(name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        raise ProfileError("profile %s: cannot read %s: %s" % (name, path, e.strerror or e))
+    prof = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        k, sep, v = line.partition("=")
+        if not sep:
+            raise ProfileError("profile %s: %s is not a KEY=value line: %r" % (name, path, line))
+        prof[k.strip()] = v.strip()
+    return prof
+
+
+def _auth(name, prof):
+    """The profile's AUTH, checked: oauth, api-key or none."""
+    auth = prof.get("AUTH", "")
+    if auth not in ("oauth", "api-key", "none"):
+        raise ProfileError("profile %s: AUTH must be oauth, api-key or none (got %r)" % (name, auth))
+    return auth
+
+
+def _credential_path(name, prof, auth):
+    """The profile's credential file, or None for AUTH=none."""
+    if auth == "oauth":
+        return _oauth_path()
+    if auth == "api-key":
+        path = prof.get("TOKEN_FILE", "")
+        if not path:
+            raise ProfileError("profile %s: TOKEN_FILE is missing (AUTH=api-key)" % name)
+        return path
+    return None
+
+
+def _read_credential(name, path):
+    """The credential, read once per session start (as $(cat file): trailing newlines cut); only ever the child's."""
+    if path is None:
         return None
-    return "%s is missing (claude setup-token)" % p
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().rstrip("\n")
+    except OSError as e:
+        raise ProfileError("profile %s: cannot read credential %s: %s" % (name, path, e.strerror or e))
+
+
+def _settings(name):
+    """The profile's settings; the built-in anthropic profile is today's OAuth token and no aliases."""
+    if name == "anthropic":
+        return {"AUTH": "oauth"}
+    prof = _read_profile(name)
+    _auth(name, prof)
+    return prof
+
+
+def profile():
+    """The resolved profile name, or None after the reason is written to stderr (the shell scripts' operation)."""
+    name = profile_name()
+    try:
+        _settings(name)
+    except ProfileError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.stderr.flush()
+        return None
+    return name
+
+
+def preflight():
+    name = profile_name()
+    if name == "anthropic":
+        p = _oauth_path()
+        if os.access(p, os.R_OK):
+            return None
+        return "%s is missing (claude setup-token)" % p
+    try:
+        prof = _settings(name)
+        auth = _auth(name, prof)
+        path = _credential_path(name, prof, auth)
+        if path is not None and not os.access(path, os.R_OK):
+            return "profile %s: cannot read credential %s" % (name, path)
+        if auth in ("api-key", "none") and not prof.get("BASE_URL"):
+            return "profile %s: BASE_URL is missing" % name
+    except ProfileError as e:
+        return str(e)
+    return None
+
+
+def _model_values(prof):
+    """(MODEL, HAIKU, SONNET, OPUS, SUBAGENT): a missing tier falls back to MODEL, MODEL_SUBAGENT to MODEL_SONNET."""
+    model = prof.get("MODEL", "")
+    haiku = prof.get("MODEL_HAIKU") or model
+    sonnet = prof.get("MODEL_SONNET") or model
+    opus = prof.get("MODEL_OPUS") or model
+    subagent = prof.get("MODEL_SUBAGENT") or sonnet
+    return model, haiku, sonnet, opus, subagent
+
+
+def _environment(name, prof):
+    """This process's environment with every provider variable removed, plus the selected profile's endpoint, credential
+    and model aliases; the credential is read here, once, and lives only in the returned environment."""
+    auth = _auth(name, prof)
+    if auth in ("api-key", "none") and not prof.get("BASE_URL"):
+        raise ProfileError("profile %s: BASE_URL is missing" % name)
+    credential = _read_credential(name, _credential_path(name, prof, auth))
+    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_VARS}
+    if auth == "oauth":
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = credential
+    elif auth == "api-key":
+        env["ANTHROPIC_AUTH_TOKEN"] = credential
+    if prof.get("BASE_URL"):
+        env["ANTHROPIC_BASE_URL"] = prof["BASE_URL"]
+    model, haiku, sonnet, opus, subagent = _model_values(prof)
+    if model:
+        env["ANTHROPIC_MODEL"] = model
+    if haiku:
+        env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = haiku
+        env["ANTHROPIC_SMALL_FAST_MODEL"] = haiku
+    if sonnet:
+        env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = sonnet
+    if opus:
+        env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = opus
+    if subagent:
+        env["CLAUDE_CODE_SUBAGENT_MODEL"] = subagent
+    return env
+
+
+def _agent_models(worktree):
+    """(the definition's file name, its frontmatter model) of each .claude/agents/*.md under the worktree."""
+    folder = os.path.join(worktree, ".claude", "agents")
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    models = []
+    for fn in names:
+        if not fn.endswith(".md"):
+            continue
+        try:
+            with open(os.path.join(folder, fn), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        front = re.search(r"(?ms)^---[ \t]*\n(.*?)^---[ \t]*$", text)
+        m = re.search(r"(?m)^model:[ \t]*(\S+)[ \t]*$", front.group(1) if front else "")
+        if m:
+            models.append((fn, m.group(1)))
+    return models
+
+
+def _check_models(worktree, name, prof):
+    """The profile maps an agent definition's tier alias; a raw model id it does not name is refused (change 10). The
+    built-in anthropic profile is today's: the definitions are the CLI's business, as before."""
+    if name == "anthropic":
+        return
+    named = {v for v in _model_values(prof) if v}
+    for fn, model in _agent_models(worktree):
+        if model in ALIASES or model in named:
+            continue
+        raise ProfileError("profile %s: unknown model value %s (in .claude/agents/%s)" % (name, model, fn))
+
+
+def _session_env(worktree):
+    """The environment of one session start (ProfileError when the profile cannot be used), checked for the worktree's
+    agent definitions."""
+    name = profile_name()
+    prof = _settings(name)
+    _check_models(worktree, name, prof)
+    return _environment(name, prof)
+
+
+def _event_profile(state_dir):
+    """The profile a start event in <state-dir> belongs to: the profile file run-session.sh writes before the harness
+    starts, else this process's resolved profile."""
+    try:
+        with open(os.path.join(state_dir, "profile"), encoding="utf-8") as f:
+            name = f.read().strip()
+    except OSError:
+        name = ""
+    return name or profile_name()
 
 
 # --- the translation of one raw line into events ------------------------------------------------------------------
@@ -96,16 +294,17 @@ def _num(v):
         return False
 
 
-def translate(line):
-    """The events of one raw line (str), as dicts. Pure: the same line gives the same events live and rebuilt. A line
-    that cannot be decoded or translated for any reason (nested too deeply to parse, say) is a "garbled" event."""
+def translate(line, profile=None):
+    """The events of one raw line (str), as dicts. Pure: the same line gives the same events live and rebuilt. profile
+    (S18): the profile a start event carries; None leaves it out (the callers that have none, as before). A line that
+    cannot be decoded or translated for any reason (nested too deeply to parse, say) is a "garbled" event."""
     try:
-        return _translate(line)
+        return _translate(line, profile)
     except Exception:   # RecursionError, OverflowError, MemoryError ...: never lose the lines after this one
         return [{"t": None, "type": "garbled"}] if line.strip() else []
 
 
-def _translate(line):
+def _translate(line, profile=None):
     if not line.strip():
         return []
     try:
@@ -118,7 +317,10 @@ def _translate(line):
     kind, out = d.get("type"), []
     sub = bool(d.get("parent_tool_use_id"))
     if kind == "system" and d.get("subtype") == "init" and d.get("session_id"):
-        out.append({"t": t, "type": "start", "session": d["session_id"]})
+        e = {"t": t, "type": "start", "session": d["session_id"]}
+        if profile:
+            e["profile"] = profile
+        out.append(e)
     elif kind == "system" and d.get("subtype") == "task_notification" and (d.get("task_id") or d.get("tool_use_id")):
         out.append({"t": t, "type": "task_done", "ids": [x for x in (d.get("task_id"), d.get("tool_use_id")) if x]})
     elif kind == "rate_limit_event":
@@ -181,11 +383,11 @@ def _dump(e):
     return json.dumps(e) + "\n"
 
 
-def _line_text(line):
+def _line_text(line, profile=None):
     """The events.jsonl text of one raw line (bytes): the same live and rebuilt; a line whose events cannot be made for
     any reason is one "garbled" event, and the lines after it carry on."""
     try:
-        return "".join(_dump(e) for e in translate(line.decode("utf-8", "replace")))
+        return "".join(_dump(e) for e in translate(line.decode("utf-8", "replace"), profile))
     except Exception:
         return _dump({"t": None, "type": "garbled"}) if line.strip() else ""
 
@@ -250,13 +452,14 @@ def _lock(state_dir, block):
 
 def _build(state_dir, limit=None):
     raw, ev, pos, err = _paths(state_dir)
+    profile = _event_profile(state_dir)
     parts, size = [], 0
     with open(raw, "rb") as f:
         for line in f:
             if limit is not None and size >= limit:
                 break
             size += len(line)
-            parts.append(_line_text(line))
+            parts.append(_line_text(line, profile))
     if _cut_off(err):
         parts.append(_dump({"t": None, "type": "cutoff"}))
     _replace(ev, "".join(parts))
@@ -298,13 +501,14 @@ def _translate_file(state_dir, types=None):
     """The events of the raw log, translated in memory (no file is written, no lock taken); None without a raw log."""
     raw, _, _, err = _paths(state_dir)
     marks = [_MARKERS[t] for t in types] if types and all(t in _MARKERS for t in types) else None
+    profile = _event_profile(state_dir)
     out = []
     try:
         with open(raw, "rb") as f:
             for line in f:
                 if marks is not None and not any(m in line for m in marks):
                     continue
-                out.extend(translate(line.decode("utf-8", "replace")))
+                out.extend(translate(line.decode("utf-8", "replace"), profile))
     except OSError:
         return None
     if (types is None or "cutoff" in types) and _cut_off(err):
@@ -359,15 +563,6 @@ def _finish(state_dir):
 
 # --- running claude --------------------------------------------------------------------------------------------------
 
-def _credential():
-    """The session credential, read once per start or resume (as $(cat file): trailing newlines cut)."""
-    try:
-        with open(_oauth_path()) as f:
-            return f.read().rstrip("\n")
-    except OSError:
-        return ""
-
-
 def _out_base():
     """The size of stdout when it is a regular file (the raw log, appended to), else None."""
     try:
@@ -420,7 +615,7 @@ def _open_events(state_dir, fresh, base):
     return fd, evf
 
 
-def _record_stream(src, evf, pos, base, out):
+def _record_stream(src, evf, pos, base, out, profile=None):
     """Pass the raw lines of src to out and append their events to evf, live. The raw line goes first (the log is the
     truth), then its events, then the position of the raw log that events.jsonl covers. A failure in the events leaves
     the position behind, so that a rebuild makes them whole, and does not stop the stream."""
@@ -437,7 +632,7 @@ def _record_stream(src, evf, pos, base, out):
         if not (ok and raw_ok):
             continue
         try:
-            evf.write(_line_text(line))
+            evf.write(_line_text(line, profile))
             evf.flush()
             if done is not None:
                 _write_pos(pos, done)
@@ -467,6 +662,7 @@ def record(state_dir, fresh, pidfile=None):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     base = _end_cut_line(state_dir, _out_base())
     fd, evf = _open_events(state_dir, fresh, base)
+    profile = _event_profile(state_dir)
     out = sys.stdout.buffer
     r, w = os.pipe()
     src = os.fdopen(r, "rb")
@@ -486,7 +682,8 @@ def record(state_dir, fresh, pidfile=None):
             pass
     th = threading.Thread(target=copy, daemon=True)
     th.start()
-    finish = threading.Thread(target=_record_stream, args=(src, evf, _paths(state_dir)[2], base, out), daemon=True)
+    finish = threading.Thread(target=_record_stream, args=(src, evf, _paths(state_dir)[2], base, out, profile),
+                              daemon=True)
     finish.start()
     while finish.is_alive():
         finish.join(0.5)
@@ -506,10 +703,15 @@ def record(state_dir, fresh, pidfile=None):
 
 
 def command(op, worktree, state_dir, *args):
-    """What to run for start (prompt, system prompt file, plugin) or resume (session id, prompt): (argv, env, cwd).
-    The credential is read here once and goes in the environment only."""
-    env = dict(os.environ)
-    env["CLAUDE_CODE_OAUTH_TOKEN"] = _credential()
+    """What to run for start (prompt, system prompt file, plugin) or resume (session id, prompt): (argv, env, cwd), or
+    (None, None, None) after the profile's reason is written to stderr (harness.py then exits 2). The credential is read
+    here once and goes in the environment only."""
+    try:
+        env = _session_env(worktree)
+    except ProfileError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.stderr.flush()
+        return None, None, None
     if not env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     if op == "start":
@@ -535,12 +737,19 @@ def _resume_context(state_dir):
 
 
 def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
-    env = {k: v for k, v in os.environ.items() if k not in unset}
-    env["CLAUDE_CODE_OAUTH_TOKEN"] = _credential()
+    try:
+        env = _session_env(worktree)
+    except ProfileError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.stderr.flush()
+        return 2
+    for k in unset:
+        env.pop(k, None)
     if not env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     base = _end_cut_line(state_dir, _out_base())
     fd, evf = _open_events(state_dir, fresh, base)
+    profile = _event_profile(state_dir)
     import signal, subprocess, threading
     proc = subprocess.Popen(argv, cwd=cwd or worktree, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
 
@@ -550,8 +759,8 @@ def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
         except OSError:
             pass
     old = signal.signal(signal.SIGTERM, fwd)
-    th = threading.Thread(target=_record_stream, args=(proc.stdout, evf, _paths(state_dir)[2], base, sys.stdout.buffer),
-                          daemon=True)
+    th = threading.Thread(target=_record_stream,
+                          args=(proc.stdout, evf, _paths(state_dir)[2], base, sys.stdout.buffer, profile), daemon=True)
     th.start()
     rc = proc.wait()
     th.join(5)   # a background task that kept the pipe open must not hold the session
