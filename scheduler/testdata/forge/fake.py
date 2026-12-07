@@ -481,3 +481,63 @@ def _g10_branch_delete(self, branch):
 
 
 Backend.branch_delete = _g10_branch_delete
+
+
+# --- G12: draft and fork on a PR, `commit` on a review, pr review, pr dismiss-review, pr head-ref (added) ---
+_g12_pr_before = Backend._pr
+_g12_pr_reviews_before = Backend.pr_reviews
+
+
+def _g12_pr(self, w, p):
+    out = _g12_pr_before(self, w, p)
+    out["draft"], out["fork"] = bool(p.get("draft")), bool(p.get("fork"))
+    return out
+
+
+def _g12_pr_reviews(self, number):
+    return [dict(r, commit=r.get("commit")) for r in _g12_pr_reviews_before(self, number)]
+
+
+def _g12_pr_review(self, number, commit, event, body, comments=None):
+    w = self._w()
+    rev = self._do(_world.pr_review, w, number, commit, event, body, comments)
+    return {"id": rev["id"], "state": rev["state"], "head": commit, "url": self._url(w, "pr", number) + "#review%d" % rev["id"]}
+
+
+def _g12_pr_dismiss_review(self, number, review, message):
+    w = self._w()
+    rev = self._do(_world.pr_dismiss_review, w, number, review, message)
+    return dict(rev, commit=rev.get("commit"), url=self._url(w, "pr", number) + "#review%d" % rev["id"])
+
+
+def _g12_pr_head_ref(self, number):
+    """A ref repo.git has: refs/pull/N/head, else the PR's branch."""
+    w = self._w()
+    p = self._do(w.find_pr, number)
+    for ref in ("refs/pull/%d/head" % p["number"], "refs/heads/" + str(p["head"])):
+        r = subprocess.run(["git", "--git-dir", os.path.join(self.path, "repo.git"), "rev-parse", "--verify", "--quiet", ref],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            return ref
+    raise forge.ForgeError("fake forge: repo.git has no head of pull request %s" % number)
+
+
+Backend._pr, Backend.pr_reviews = _g12_pr, _g12_pr_reviews
+Backend.pr_review, Backend.pr_dismiss_review, Backend.pr_head_ref = _g12_pr_review, _g12_pr_dismiss_review, _g12_pr_head_ref
+
+
+# --- G12 (reviewer profile): the author of a review thread's first comment, for the profile's author check (added) ---
+# Not an operation (a leading underscore): forge.py asks it before a resolve-thread of the reviewer profile. threads.json
+# gives the thread's comment ids, line_comments.json their authors; ForgeError when the thread is not there.
+def _g12_thread_author(self, thread):
+    w = self._w()
+    for n, lst in w.threads.items():
+        for t in lst:
+            if t["id"] == thread:
+                byid = {c["id"]: c for c in w.line_comments.get(n, [])}
+                first = next((byid[i] for i in t["comments"] if i in byid), None)
+                return ((first or {}).get("author") or {}).get("login")
+    raise forge.ForgeError("fake forge: thread %s not found" % thread)
+
+
+Backend._thread_author = _g12_thread_author

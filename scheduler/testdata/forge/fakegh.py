@@ -823,4 +823,96 @@ def route(w, method, path, qs, body):  # noqa: F811
     return _route_before_g10m(w, method, path, qs, body)
 
 
+# --- G12: draft and fork, a review's commit, a review posted in one call, dismissals (added; the forms above are unchanged) ---
+# A PR may hold "draft" and "fork" (world.py): REST `draft` and head.repo.full_name != base.repo.full_name, `gh pr list --json`
+# isDraft and isCrossRepository. GET pulls/N/reviews gives each review's commit_id. POST pulls/N/reviews {commit_id, event, body,
+# comments: [{path, line, side, body}]} posts the review and its comments, or answers 422 and writes nothing when a comment is
+# outside the PR's diff (diff.json). PUT pulls/N/reviews/ID/dismissals {message} sets the review DISMISSED (404 when unknown).
+_g_pr_before_g12, _g_prlist_before_g12, _g_review_before_g12, _route_before_g12 = g_pr, g_prlist, g_review, route
+
+
+def g_pr(w, p):  # noqa: F811
+    d = _g_pr_before_g12(w, p)
+    own = "%s/%s" % (w.forge["owner"], w.forge["name"])
+    d["draft"] = bool(p.get("draft"))
+    d["head"] = dict(d["head"], repo={"full_name": "fork-owner/%s" % w.forge["name"] if p.get("fork") else own})
+    d["base"] = dict(d["base"], repo={"full_name": own})
+    return d
+
+
+def g_prlist(w, p):  # noqa: F811
+    return dict(_g_prlist_before_g12(w, p), isDraft=bool(p.get("draft")), isCrossRepository=bool(p.get("fork")))
+
+
+def g_review(w, c, n):  # noqa: F811
+    return dict(_g_review_before_g12(w, c, n), commit_id=c.get("commit"))
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    own = "repos/%s/%s" % (w.forge["owner"], w.forge["name"])
+    rest = path[len(own):].strip("/") if path == own or path.startswith(own + "/") else None
+    try:
+        m = re.fullmatch(r"pulls/(\d+)/reviews", rest or "")
+        if m and method == "POST":
+            w.find_pr(m[1])
+            if not isinstance(body, dict) or body.get("event") not in W.REVIEW_STATES or not isinstance(body.get("commit_id"), str):
+                raise Fail(422, "Validation Failed", {"message": "Validation Failed"})
+            try:
+                rev = W.pr_review(w, m[1], body["commit_id"], body["event"], body.get("body", ""), body.get("comments"))
+            except W.OutsideDiff as e:
+                raise Fail(422, "Unprocessable Entity: %s" % e, {"message": "Unprocessable Entity", "errors": [str(e)]})
+            return dict(g_review(w, rev, m[1]), commit_id=rev["commit"])
+        m = re.fullmatch(r"pulls/(\d+)/reviews/(\d+)/dismissals", rest or "")
+        if m and method == "PUT":
+            if not (body or {}).get("message"):
+                raise Fail(422, "Validation Failed", {"message": "Validation Failed"})
+            return g_review(w, W.pr_dismiss_review(w, m[1], m[2], body["message"]), m[1])
+    except W.WorldError as e:
+        raise Fail(404, "Not Found", {"message": str(e)})
+    return _route_before_g12(w, method, path, qs, body)
+
+
+# --- G12 (reviewer profile): a review thread's comments, read by node id (added; the forms above are unchanged) ---
+# POST graphql with a query that is no mutation and variables {"id": "PRRT_..."} (a review thread's node id, as resolveReviewThread
+# takes it) answers {"data": {"node": {"id", "isResolved", "comments": {"nodes": [{"databaseId", "body", "author": {"login"}}, ...]}}}}:
+# the thread's comments in order (threads.json), whatever fields the query selects; the first node is the thread's starter. 404 for
+# an unknown thread id. The call is recorded in calls.jsonl as every call is (method POST, path graphql, body with the query).
+_route_before_g12_thread = route
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    q = (body or {}).get("query", "") if isinstance(body, dict) else ""
+    tid = ((body or {}).get("variables") or {}).get("id") if isinstance(body, dict) else None
+    if path == "graphql" and "mutation" not in q and isinstance(tid, str) and tid.startswith("PRRT_"):
+        for n, lst in w.threads.items():
+            for t in lst:
+                if t["id"] == tid:
+                    byid = {c["id"]: c for c in w.line_comments.get(n, [])}
+                    nodes = [{"databaseId": i, "body": byid[i]["body"], "author": {"login": byid[i]["author"]["login"]}}
+                             for i in t["comments"] if i in byid]
+                    return {"data": {"node": {"id": tid, "isResolved": bool(t.get("resolved")), "comments": {"nodes": nodes}}}}
+        raise Fail(404, "Not Found", {"message": "thread %s not found" % tid})
+    return _route_before_g12_thread(w, method, path, qs, body)
+
+
+# --- G12 (the thread read, GitHub's own shape; added, the form above is superseded for every case) ---
+# GitHub's GraphQL gives an Actor's `login` without the REST suffix: a bot's author is {"__typename": "Bot", "login": "rev-app"}
+# (REST and the App's login file say `rev-app[bot]`), a user's {"__typename": "User", "login": "ada"}. So each comment's author in the
+# thread read is that: a login ending in [bot] is a Bot with the suffix stripped, any other a User as it is.
+_route_before_g12_actor = route
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    got = _route_before_g12_actor(w, method, path, qs, body)
+    try:
+        nodes = got["data"]["node"]["comments"]["nodes"] if path == "graphql" else []
+    except (TypeError, KeyError):
+        nodes = []
+    for n in nodes:
+        login = (n.get("author") or {}).get("login") or ""
+        n["author"] = ({"__typename": "Bot", "login": login[:-5]} if login.endswith("[bot]")
+                       else {"__typename": "User", "login": login})
+    return got
+
+
 main()
