@@ -3,6 +3,7 @@
 
   reviewer.py candidates --repo R --state S [--settle SECONDS] [--bot-login LOGIN]
   reviewer.py prepare N --repo R --state S [--settle SECONDS] [--bot-login LOGIN]
+  reviewer.py draft JOB FILE
 
 R is a forge repo spec (forge.py); S is the loop's state folder of that repository (state/<name>). All forge access is
 through forge.py under the reviewer profile (NOODLEBOT_FORGE_PROFILE=reviewer is set here, for reads too).
@@ -16,9 +17,14 @@ review by the reviewer's login on that commit. The only file written is S/review
 
 prepare N refuses (exit 1, one line on stderr) a PR whose state is not `eligible`, before anything is fetched or run.
 For an eligible PR the job folder is not made yet: exit 3.
+
+draft JOB FILE validates the review JSON FILE against JOB/context/{diff.patch,prior.json,ci.json,checks.md}. Valid: it
+writes JOB/review.json (a byte copy of FILE) and exits 0. Otherwise it exits 1, writes nothing and prints one line per
+problem on stdout, each naming the finding, thread id, job, check or line to correct.
 """
 import argparse
 import glob
+import json
 import os
 import re
 import sys
@@ -153,6 +159,197 @@ def cmd_prepare(a):
     return 3
 
 
+# --- draft: the review JSON against the job folder
+
+SEVERITIES = ("blocker", "major", "minor", "nit")
+REQUIRED = ("verdict", "summary", "findings", "threads", "frozen_lines_changed", "owner_decision", "ci")
+
+
+def diff_lines(text):
+    """{path: set of new-side line numbers inside a hunk (added or context lines)} of a unified diff."""
+    out = {}
+    path = None
+    left_old = left_new = 0
+    new_no = 0
+    for ln in (text or "").split("\n"):
+        if left_old > 0 or left_new > 0:
+            c = ln[:1]
+            if c == "\\":
+                continue
+            if path is not None and c in (" ", "+", ""):
+                if c != "":
+                    out[path].add(new_no)
+                new_no += 1
+                left_new -= 1
+                if c != "+":
+                    left_old -= 1
+                continue
+            if c == "-":
+                left_old -= 1
+                continue
+            left_old = left_new = 0
+        if ln.startswith("diff --git "):
+            path = None
+        elif ln.startswith("+++ "):
+            name = ln[4:].split("\t")[0]
+            path = name[2:] if name.startswith("b/") else None
+            if path is not None:
+                out.setdefault(path, set())
+        else:
+            m = re.match(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", ln)
+            if m and path is not None:
+                left_old = int(m.group(1) if m.group(1) is not None else 1)
+                left_new = int(m.group(3) if m.group(3) is not None else 1)
+                new_no = int(m.group(2))
+    return out
+
+
+def failed_checks(text):
+    """Names of the sections of checks.md whose `exit:` line is not 0 (sections without one are informational)."""
+    out = []
+    name = None
+    for ln in (text or "").split("\n"):
+        if ln.startswith("### "):
+            name = ln[4:].strip()
+        elif name is not None and ln.startswith("exit:"):
+            if ln[5:].strip() != "0":
+                out.append(name)
+            name = None
+    return out
+
+
+def load_json(path, default=None):
+    text = read_text(path)
+    if text is None:
+        return default
+    try:
+        return json.loads(text)
+    except ValueError:
+        return default
+
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def validate(rev, diff, prior, ci, checks):
+    """The list of problems of review JSON `rev` (empty when valid)."""
+    if not isinstance(rev, dict):
+        return ["review: the JSON is not an object"]
+    probs = ["review: key %s is missing" % k for k in REQUIRED if k not in rev]
+    verdict = rev.get("verdict")
+    if "verdict" in rev and verdict not in ("approve", "request_changes"):
+        probs.append("verdict: %r is neither approve nor request_changes" % (verdict,))
+    for k, t in (("summary", str), ("findings", list), ("threads", list), ("owner_decision", list), ("ci", list)):
+        if k in rev and not isinstance(rev[k], t):
+            probs.append("%s: must be a %s" % (k, "string" if t is str else "list"))
+    fl = rev.get("frozen_lines_changed")
+    if "frozen_lines_changed" in rev and not ((is_int(fl) and fl >= 0) or fl == "unreadable"):
+        probs.append("frozen_lines_changed: must be a count or \"unreadable\"")
+    findings = [f for f in rev.get("findings", []) if isinstance(f, dict)] if isinstance(rev.get("findings"), list) else []
+    if isinstance(rev.get("findings"), list) and len(findings) != len(rev["findings"]):
+        probs.append("findings: every finding must be an object")
+    texts = [("summary", rev.get("summary"))]
+    heavy = False
+    for i, f in enumerate(findings, 1):
+        tag = "finding %d" % i
+        sev = f.get("severity")
+        if sev not in SEVERITIES:
+            probs.append("%s: severity %r is not one of %s" % (tag, sev, "|".join(SEVERITIES)))
+        if sev in ("blocker", "major"):
+            heavy = True
+        if not isinstance(f.get("body"), str) or not f.get("body"):
+            probs.append("%s: body is missing" % tag)
+        texts.append((tag + " body", f.get("body")))
+        if "path" in f:
+            path, line = f.get("path"), f.get("line")
+            if not isinstance(path, str) or not is_int(line):
+                probs.append("%s: path and line must be a string and an integer" % tag)
+            elif f.get("outside_diff") is not True and line not in diff.get(path, ()):
+                probs.append("%s: %s line %d is not on a diff line (mark it outside_diff)" % (tag, path, line))
+    for what, t in texts:
+        if isinstance(t, str) and any(x.lstrip().startswith("Frozen lines approved") for x in t.split("\n")):
+            probs.append("%s: a line begins \"Frozen lines approved\", which only the owner's approval writes" % what)
+    status = {}
+    for t in rev.get("threads", []) if isinstance(rev.get("threads"), list) else []:
+        if isinstance(t, dict) and isinstance(t.get("id"), str):
+            if t.get("status") in ("addressed", "outstanding"):
+                status[t["id"]] = t["status"]
+            else:
+                probs.append("thread %s: status must be addressed or outstanding" % t["id"])
+        else:
+            probs.append("threads: an entry has no id")
+    for t in prior:
+        tid = t.get("id") if isinstance(t, dict) else None
+        if isinstance(tid, str) and tid not in status and not any(
+                isinstance(x, dict) and x.get("id") == tid for x in rev.get("threads", []) if isinstance(rev.get("threads"), list)):
+            probs.append("thread %s: no status (addressed or outstanding)" % tid)
+    failing = {}
+    for x in (ci.get("failing") or []) if isinstance(ci, dict) else []:
+        if isinstance(x, dict):
+            failing[x.get("job")] = x
+    named = {f.get("job") for f in findings if f.get("severity") in ("blocker", "major") and "job" in f}
+    for j in sorted(named, key=str):
+        if j not in failing:
+            probs.append("job %s: a finding names a job that is not failing" % j)
+    for i, e in enumerate(rev.get("ci", []) if isinstance(rev.get("ci"), list) else [], 1):
+        if not isinstance(e, dict):
+            probs.append("ci entry %d: not an object" % i)
+            continue
+        who = "ci entry %d (check %s, run %s, job %s)" % (i, e.get("check"), e.get("run"), e.get("job"))
+        for k in ("check", "run", "job", "reason"):
+            if e.get(k) in (None, ""):
+                probs.append("%s: %s is missing" % (who, k))
+        j = e.get("job")
+        if j in (None, ""):
+            continue
+        named.add(j)
+        if j not in failing:
+            probs.append("%s: job %s is not a failing job of ci.json" % (who, j))
+        elif e.get("run") not in (None, "") and e.get("run") != failing[j].get("run"):
+            probs.append("%s: job %s ran in run %s, not %s" % (who, j, failing[j].get("run"), e.get("run")))
+    for j, x in sorted(failing.items(), key=lambda kv: str(kv[0])):
+        if j not in named:
+            probs.append("job %s: failing CI job (check %s, run %s) is named neither in ci nor by a blocker or major finding"
+                         % (j, x.get("check"), x.get("run")))
+    if not any(f.get("severity") == "blocker" for f in findings):
+        for c in failed_checks(checks):
+            probs.append("check %s: failed (exit not 0) and no blocker finding" % c)
+    outstanding = [k for k, v in status.items() if v == "outstanding"]
+    if verdict in ("approve", "request_changes"):
+        want = "request_changes" if heavy or outstanding else "approve"
+        if verdict != want:
+            probs.append("verdict: %s does not follow the findings (blocker/major findings or outstanding threads: %s)"
+                         % (verdict, "yes" if want == "request_changes" else "none"))
+    return probs
+
+
+def cmd_draft(a):
+    rev_bytes = None
+    try:
+        with open(a.file, "rb") as f:
+            rev_bytes = f.read()
+        rev = json.loads(rev_bytes.decode("utf-8"))
+    except (OSError, ValueError) as e:
+        print("review: %s does not parse as JSON: %s" % (a.file, e))
+        return 1
+    ctx = os.path.join(a.job, "context")
+    prior = load_json(os.path.join(ctx, "prior.json"), [])
+    ci = load_json(os.path.join(ctx, "ci.json"), {})
+    probs = validate(rev, diff_lines(read_text(os.path.join(ctx, "diff.patch"))),
+                     prior if isinstance(prior, list) else [], ci, read_text(os.path.join(ctx, "checks.md")))
+    if probs:
+        for p in probs:
+            print(p)
+        return 1
+    dest = os.path.join(a.job, "review.json")
+    tmp = dest + ".tmp%d" % os.getpid()
+    with open(tmp, "wb") as f:
+        f.write(rev_bytes)
+    os.replace(tmp, dest)
+    return 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="reviewer.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -165,6 +362,10 @@ def main(argv):
         p.add_argument("--settle", type=int, default=600)
         p.add_argument("--bot-login", default="")
         p.set_defaults(fn=fn)
+    p = sub.add_parser("draft")
+    p.add_argument("job")
+    p.add_argument("file")
+    p.set_defaults(fn=cmd_draft)
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
