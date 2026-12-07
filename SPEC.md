@@ -85,8 +85,9 @@ way.
   `.noodlebot/protected-paths` at the base branch's tip, plus `.noodlebot/**`, `.github/**`, `AGENTS.md` and
   `CLAUDE.md`), and a 30-minute window after the approval with no owner comment or changes-requested review and no
   `hold` label. The loop then turns auto-merge on and marks that head with the `noodlebot/auto-gate` commit status,
-  which the base branch's rules require from the bot's App; it does nothing while they do not. Spec and adoption PRs
-  are never gated.
+  which the base branch's rules require from the bot's App; it does nothing while they do not. Only the loop marks a
+  PR: a session's forge CLI refuses both marks, and the gate undoes any mark it has no record of making. Spec and
+  adoption PRs are never gated.
 
 ## 3. Node spec template
 

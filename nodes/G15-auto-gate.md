@@ -9,8 +9,8 @@
 `scheduler/autogate-act.test.sh` (new, each under the 30 s file budget) and their lines in the `Makefile`'s `TESTS`, their
 fixtures under `scheduler/testdata/autogate/`; in `scheduler/loop.sh`, the gate pass in the tick (after the review
 pass), its status-log lines and its lines in the header comment; `scheduler/loop-g15.test.sh` (new) and its line in the
-`Makefile`'s `TESTS`; in `scheduler/labels.py`, the `hold` label, and its case in a new `scheduler/labels-g15.test.sh`
-with its line in the `Makefile`'s `TESTS`; this repository's protected-path list `.noodlebot/protected-paths` (new);
+`Makefile`'s `TESTS`; in `scheduler/labels.py`, the `hold` label and the `ensure-hold` entry point that makes it, and
+their cases in a new `scheduler/labels-g15.test.sh` with its line in the `Makefile`'s `TESTS`; this repository's protected-path list `.noodlebot/protected-paths` (new);
 in `README.md`, a section "Auto-merge of node PRs" (the owner's setup steps, the five points, the window, `hold` and
 the protected-path list) and the "Until the auto-gate is built" line of "Reviewing and merging PRs";
 `scheduler/readme-g15.test.sh` (new) and its line in the `Makefile`'s `TESTS`; the recorded run of G15-AC-11 in the node
@@ -25,7 +25,9 @@ once five points hold there: (1) the reviewer App (G12, S17) approved that head;
 never re-run; (3) no frozen test or fixture line changed unless the owner's U05 approval names the head, the
 ownership check is clean and no spec file changed; (4) no protected path changed; (5) 30 minutes passed after the
 approval with no owner comment or changes-requested review and no `hold` label. Anything else leaves the PR for the
-owner. Spec and adoption PRs are never gated: they stay the owner's to merge.
+owner. Spec and adoption PRs are never gated: they stay the owner's to merge. Only the gate marks a PR: it undoes any
+auto-merge n00dl3b0t's login turned on, and any `noodlebot/auto-gate` success, that it has no record of making, on
+every open PR.
 
 ## Tests
 - `scheduler/autogate.test.sh` (new), `autogate.py check N` against the fake forge (G14's world) and a scratch clone,
@@ -78,20 +80,26 @@ owner. Spec and adoption PRs are never gated: they stay the owner's to merge.
     review or `hold`, or a new head, gets `pr auto-merge-off` and, at the head it marked, the status `failure` with the
     reason as its description; a merged PR gets no call.
   - A spec PR and an adoption PR that would hold all five points get no auto-merge call and no status, and no call
-    in the pass sets a status on any PR the gate does not gate.
-  - The records rebuilt by a pass with an empty `gate/` folder (a restarted loop) give the same state from the forge's
-    reviews, labels, events, statuses and auto-merge alone.
-  - A test with a node state folder holding a `session.jsonl`, handoff files and a `brief.md` with a unique marker
-    shows that the job folder `reviewer.py prepare` writes for that node's PR, and the review session's prompt, hold
-    none of the marker.
-- `scheduler/loop-g15.test.sh` (new), the loop end to end with the fake forge and the fake reviewer setup: a node PR
-  that passes gets auto-merge and the status only after the window, the fake forge then merges it, and the status log
+    in the pass sets a `success` status on any PR the gate does not gate.
+  - Marks the gate did not make: on open PRs (a node PR, a spec PR and an adoption PR, each with no gate record),
+    auto-merge turned on by n00dl3b0t's login gets `pr auto-merge-off`, and a `noodlebot/auto-gate` `success` at the
+    head gets `failure` with `not set by the auto-gate`; auto-merge the owner turned on is left as it is; the pass
+    makes no other call on those PRs, and a later pass marks the node PR anew only once its five points hold. The same
+    with the gate off for its rules or settings (the reviewer App set up), and the same for a pass with an empty `gate/`
+    folder (a restarted loop): a missing record holds no mark, and each PR is judged anew from the forge's reviews,
+    labels, events and statuses.
+- `scheduler/loop-g15.test.sh` (new), the loop end to end with the fake forge and the fake reviewer setup. It passes
+  the window by advancing `NOODLEBOT_NOW` (which `autogate.py` reads at each pass) between two runs of the loop on the
+  same state folder, never by sleeping or by a short `SCHED_AUTOGATE_WINDOW`. A node PR that passes gets auto-merge
+  and the status only after the window, the fake forge then merges it, and the status log
   has one line for the window's start, one for the auto-merge and none for repeated passes; an owner comment in the
   window leaves it unmerged, starts a feedback session as today, and logs one line; a spec PR is never merged. Without
   the reviewer's token script and login, the loop's status log and calls are as before (existing loop tests pass
   unchanged).
-- `scheduler/labels-g15.test.sh` (new): `labels.py ensure` creates `hold` with a colour and a description and leaves
-  an existing `hold` as it is; `scheduler/labels.test.sh` passes unchanged.
+- `scheduler/labels-g15.test.sh` (new): `labels.py ensure-hold` creates `hold` with a colour and a description and
+  makes no write when `hold` exists (in any case); `labels.py ensure` does not create `hold`;
+  `scheduler/labels.test.sh` passes unchanged. The loop runs `ensure-hold` once a loop start, before its first gate
+  pass, and only with the reviewer App set up (in `loop-g15.test.sh`).
 - `scheduler/readme-g15.test.sh` (new): the README's "Auto-merge of node PRs" section names each setup step (see
   change 6), the five points, the window and its variable, `hold` and `.noodlebot/protected-paths`, and "Reviewing and
   merging PRs" no longer says the owner merges node PRs until the auto-gate is built.
@@ -112,18 +120,29 @@ owner. Spec and adoption PRs are never gated: they stay the owner's to merge.
    when auto-merge is turned on, so the forge accepts the call, and the forge merges once the status is set. When a
    PR with auto-merge on or its status set stops holding before the merge, the pass turns auto-merge off and sets the
    status to `failure` with the reason. It never merges, approves, re-runs CI or changes a setting. Its record per PR
-   (`gate/<N>/record.json`: the head, the points, the window, each call and its result) is rebuilt from the forge
-   when missing. *G15-AC-7, G15-AC-8, G15-AC-9.*
-3. **The gate is off** unless the reviewer App is set up (its token script and login file, as S17 needs them), the
-   base branch's rules require `noodlebot/auto-gate` set by the bot's own App, and the repository allows squash
-   auto-merge. Off, the pass sets nothing and turns nothing on; the reason is recorded, and logged once a loop start
-   when the reviewer App is set up. *G15-AC-8.*
+   (`gate/<N>/record.json`: the head, the points, the window, each call and its result) is written before each call
+   and updated after it.
+   **Marks it did not make.** A session cannot mark a PR (G14's `forge-cli.sh` refuses it), but the ruleset cannot
+   tell who did, so each pass also reads every open PR, spec and adoption PRs included: auto-merge turned on by
+   n00dl3b0t's login with no record of the gate turning it on for that PR gets `pr auto-merge-off`, and a
+   `noodlebot/auto-gate` `success` at the head with no record of the gate setting it on that sha gets `failure` (`not
+   set by the auto-gate`). Auto-merge someone else turned on (the owner) is left alone. A missing record holds no
+   mark, so a restarted loop undoes its earlier marks and marks again the PRs whose five points still hold.
+   *G15-AC-7, G15-AC-8, G15-AC-9.*
+3. **The gate is off** unless the reviewer App is set up (its token script and login file, as S17 needs them),
+   n00dl3b0t's login file (`~/.config/noodlebot/login`, `<slug>[bot]`) names its App, the base branch's rules require
+   `noodlebot/auto-gate` set by that App (G14's `branch protection --app <slug>` gives the slug as the check's `app`;
+   the gate compares slugs, never numeric ids), and the repository allows squash auto-merge. Off, the pass turns
+   nothing on and sets no `success`, and undoes only the marks it did not make (change 2); the reason is recorded, and
+   logged once a loop start when the reviewer App is set up. *G15-AC-8.*
 4. **The loop.** Each tick runs `autogate.py pass` after the review pass, and logs one status-log line per change of a
    PR's state (window started with its end, auto-merge on, held with the reason, auto-merge turned off), not one per
    pass. A failed pass is logged and the tick carries on (SPEC §1.2). Feedback on an owner comment is G03's as today.
+   With the reviewer App set up, the loop runs `labels.py ensure-hold` once a loop start, before its first gate pass.
    *G15-AC-10.*
-5. **`hold`.** `labels.py ensure` adds `hold` ("The auto-gate leaves this PR to the owner") to the labels the loop
-   makes sure exist. *G15-AC-6.*
+5. **`hold`.** A new entry point `labels.py ensure-hold`, which only the loop's gate step calls, makes sure `hold`
+   ("The auto-gate leaves this PR to the owner") exists. `labels.py ensure` and the labels it makes are unchanged, as
+   L01's frozen cases count exactly which labels it creates and that it writes nothing when they exist. *G15-AC-6.*
 6. **The protected paths and the README.** `.noodlebot/protected-paths` lists `scheduler/loop.sh`, `scheduler/loops.sh`,
    `scheduler/deploy.sh`, `scheduler/run-session.sh`, `scheduler/usage.py`, `plugin/hooks/**`, `.github/**`,
    `scheduler/testdata/lib/**`, `AGENTS.md`, `scheduler/autogate.py` and `scheduler/reviewer.py`. The README's
@@ -148,14 +167,13 @@ owner. Spec and adoption PRs are never gated: they stay the owner's to merge.
 - **G15-AC-3** — Point 2 holds only when the head has at least one check and every check run there completed with `success`, `neutral` or `skipped` and every commit status but `noodlebot/auto-gate` is `success`; a failed, cancelled, timed-out, running or pending check fails it, also when the reviewer approved that red head, and the gate never calls `ci rerun`. *Verify:* `sh scheduler/autogate.test.sh`.
 - **G15-AC-4** — Point 3 holds only when S16's code count of changed or removed frozen lines at the head is 0 and the last `Fresh review`'s count is none or absent, or the owner's U05 approval comment names the head; and `check-owns-diff.py` (the deployed copy) exits 0 and no changed path is a spec file by the base's **Spec files:** line; an approval at an earlier head, another user's approval line and a spec-file change (a Verify path amendment included) each fail it. *Verify:* `sh scheduler/autogate.test.sh`.
 - **G15-AC-5** — Point 4 fails, naming the path and the glob, for any changed path (both paths of a rename) matched by a glob of `.noodlebot/protected-paths` read at the base branch's tip or by `.noodlebot/**`, `.github/**`, `AGENTS.md` or `CLAUDE.md` with or without the file; the list at the PR's head is never read; an unreadable list and an incomplete file list fail it. *Verify:* `sh scheduler/autogate.test.sh`.
-- **G15-AC-6** — Point 5 holds only from `SCHED_AUTOGATE_WINDOW` seconds (default 1800) after the approval at the head, or after the last removal of `hold` when no owner item came after the approval, with no owner conversation comment (other than a U05 approval comment), review or line comment after the approval, the owner's last review not `CHANGES_REQUESTED`, no `hold` label, no live session or `QUESTION.md` in the PR's or its node's unit and the PR not conflicting; a new head starts over; and `labels.py ensure` creates `hold` with a colour and a description. *Verify:* `sh scheduler/autogate.test.sh`; `sh scheduler/labels-g15.test.sh`; `sh scheduler/labels.test.sh` unchanged.
+- **G15-AC-6** — Point 5 holds only from `SCHED_AUTOGATE_WINDOW` seconds (default 1800) after the approval at the head, or after the last removal of `hold` when no owner item came after the approval, with no owner conversation comment (other than a U05 approval comment), review or line comment after the approval, the owner's last review not `CHANGES_REQUESTED`, no `hold` label, no live session or `QUESTION.md` in the PR's or its node's unit and the PR not conflicting; a new head starts over; and `labels.py ensure-hold` creates `hold` with a colour and a description and writes nothing when it exists, while `labels.py ensure` does not create it. *Verify:* `sh scheduler/autogate.test.sh`; `sh scheduler/labels-g15.test.sh`; `sh scheduler/labels.test.sh` unchanged.
 - **G15-AC-7** — `autogate.py pass` on a PR whose five points hold calls, in order, `pr auto-merge` with its head, `pr view` showing squash auto-merge on, and `commit status` `noodlebot/auto-gate` `success` on that sha, and makes no further call on a second pass; before the window's end it makes none; a refused `pr auto-merge` sets no status. *Verify:* `sh scheduler/autogate-act.test.sh`.
-- **G15-AC-8** — The pass turns nothing on and sets no status when the reviewer App's token script or login file is missing, when the base branch's rules do not require `noodlebot/auto-gate` from the bot's own App, when the repository does not allow squash auto-merge, or when `branch protection` gives `"unknown"` for one of these, and records why; and a spec or adoption PR that would hold all five points gets no auto-merge call and no status. *Verify:* `sh scheduler/autogate-act.test.sh`.
-- **G15-AC-9** — A PR with auto-merge on or its status `success` that gets an owner comment, an owner `CHANGES_REQUESTED` review, `hold` or a new head before the merge gets `pr auto-merge-off` and its marked head's status set to `failure` with the reason; a merged PR gets no call; and a pass with an empty `gate/` folder reaches the same state from the forge alone. *Verify:* `sh scheduler/autogate-act.test.sh`.
-- **G15-AC-10** — The loop runs the gate pass each tick: a passing node PR gets auto-merge and the status only after the window and the fake forge merges it, with one status-log line for the window's start and one for the auto-merge; an owner comment in the window leaves it unmerged and starts a feedback session; a spec PR is never merged; a failing pass is logged and the tick carries on; and without the reviewer's token script and login the loop's calls and status log are unchanged. *Verify:* `sh scheduler/loop-g15.test.sh`; the existing loop tests in the PR's CI run.
+- **G15-AC-8** — The pass turns nothing on and sets no `success` status when the reviewer App's token script or login file is missing, when n00dl3b0t's login file is missing or empty, when the base branch's rules do not require `noodlebot/auto-gate` from the App whose slug that login file names (the `app` of `branch protection --app <slug>`), when the repository does not allow squash auto-merge, or when `branch protection` gives `"unknown"` for one of these, and records why; and a spec or adoption PR that would hold all five points gets no `pr auto-merge` call and no `success` status. *Verify:* `sh scheduler/autogate-act.test.sh`.
+- **G15-AC-9** — A PR with auto-merge on or its status `success` that gets an owner comment, an owner `CHANGES_REQUESTED` review, `hold` or a new head before the merge gets `pr auto-merge-off` and its marked head's status set to `failure` with the reason; a merged PR gets no call; and on every open PR, spec and adoption PRs included, with the gate on or off for its rules or settings, auto-merge turned on by n00dl3b0t's login and a `noodlebot/auto-gate` `success` at the head that the gate has no record of making get `pr auto-merge-off` and `failure` (`not set by the auto-gate`), auto-merge the owner turned on is left alone, and a pass with an empty `gate/` folder undoes the marks it finds and marks a node PR again only once its five points hold. *Verify:* `sh scheduler/autogate-act.test.sh`.
+- **G15-AC-10** — The loop runs the gate pass each tick: a passing node PR gets auto-merge and the status only after the window, passed by advancing `NOODLEBOT_NOW` between two loop runs (no sleep, no short window), and the fake forge merges it, with one status-log line for the window's start and one for the auto-merge; an owner comment in the window leaves it unmerged and starts a feedback session; a spec PR is never merged; a failing pass is logged and the tick carries on; and without the reviewer's token script and login the loop's calls and status log are unchanged. *Verify:* `sh scheduler/loop-g15.test.sh`; the existing loop tests in the PR's CI run.
 - **G15-AC-11** — On this repository after the owner's setup, a node PR's `autogate.py check` outputs in its states and, once its window ended with the five points holding, its auto-merge turned on, its `noodlebot/auto-gate` status and its merge by GitHub are recorded with the commands and outputs; or, if no node PR reaches the end of its window while G15's PR is open, the `check` outputs of the open node PRs with each one's reason are recorded and the first auto-merge is left to the owner to note on issue #175 (the node does not wait for it). *Verify:* the recorded commands and outputs in the PR.
 - **G15-AC-12** — `.noodlebot/protected-paths` lists exactly the eleven globs of change 6, and the README's "Auto-merge of node PRs" section gives each setup step of change 6, the five points, the window and `SCHED_AUTOGATE_WINDOW`, `hold` and the protected-path list with the always-protected paths, and "Reviewing and merging PRs" no longer says the owner merges node PRs until the auto-gate is built. *Verify:* `sh scheduler/readme-g15.test.sh`.
-- **G15-AC-13** — The job folder `reviewer.py prepare` writes for a node's PR, and the review session's prompt, hold nothing of that node's session transcript, handoffs or brief (a unique marker in each is absent from every file). *Verify:* `sh scheduler/autogate-act.test.sh`.
 
 ## Risks
 - The gate is only as strict as the reviewer App's approval and the checks. A flaky test makes a PR wait for the owner
@@ -167,6 +185,11 @@ owner. Spec and adoption PRs are never gated: they stay the owner's to merge.
 - The gate changes nothing in the owner's settings. If the owner's ruleset differs from the README's (no required
   approval, no stale dismissal), points 1 and 2 are still checked by the gate at the head, but a push that dismisses
   nothing relies on the per-sha status alone.
-- Adding `hold` to `labels.py` may change what frozen L01 tests count; `labels.test.sh` must pass unchanged, so the
-  tester checks that first and the label may need its own ensure call if a frozen case counts three.
+- `hold` has its own entry point because L01's frozen `labels.test.sh` counts exactly the labels `ensure` creates and
+  asserts no write at all when they exist; `labels.test.sh` must pass unchanged.
+- A session runs with n00dl3b0t's App, which the ruleset trusts for `noodlebot/auto-gate`. G14's `forge-cli.sh`
+  refuses it the two marks, the only forge path it holds; the undo of marks with no gate record is the second line,
+  and leaves at most one tick in which such a mark stands.
+- The gate's records under the loop's state folder are its word that it made a mark; sessions work only in their
+  worktree and never write there.
 - `scheduler/loop.sh` is a protected path, so G15's own PR, and every later change to the gate, waits for the owner.
