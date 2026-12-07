@@ -2,18 +2,19 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S08 | S19, S21, S22, T06 | M |
+| now | S08 | S19, S20, S21, S22, T06 | L |
 
 **Owns:** in `scheduler/harnesses/claude_code.py`, the inference profile (the profile file, the selected credential, the
-endpoint and the model aliases in the child's environment, the removal of every other provider's variables, and the
-`profile` key of the `start` event); the `profile` operation in `scheduler/harness.py` and its line in the docstring,
-the fake harness's profile, and their cases in `scheduler/harness-s18.test.sh`; in `scheduler/run-session.sh`, writing
-`<state-dir>/profile` and passing the selected profile to the backend; in `scheduler/loop.sh`, the `SCHED_PROFILE`
-setting, the check at loop start of the selected profile's credential and their lines in the header comment; in
-`scheduler/usage.py`, reading only the selected profile's sessions; the profile section of `scheduler/harnesses/README.md`
-and of `README.md`, the Tuning row for `SCHED_PROFILE` and `scheduler/readme-s18.test.sh` (new); the new tests
-`scheduler/harness-s18.test.sh`, `scheduler/loop-s18.test.sh` and `scheduler/usage-s18.test.sh` and their lines in the
-`Makefile`'s `TESTS`.
+endpoint, the model aliases and the subagent tier overrides in the child's environment, the removal of every other
+provider's variables, and the `profile` key of the `start` event); the `profile` operation in `scheduler/harness.py`
+and its line in the docstring, the fake harness's profile, and their cases in `scheduler/harness-s18.test.sh`; in
+`scheduler/run-session.sh`, writing `<state-dir>/profile` and passing the selected profile to the backend; in
+`scheduler/loop.sh`, the `SCHED_PROFILE` setting, the check at loop start of the selected profile's credential, the
+cross-profile resume guard and their lines in the header comment; in `scheduler/usage.py`, the per-profile persisted
+state and the attribution of each reading to its attempt; the profile section of `scheduler/harnesses/README.md` and of
+`README.md`, the Tuning row for `SCHED_PROFILE`, the tested DeepSeek Flash example and `scheduler/readme-s18.test.sh`
+(new); the new tests `scheduler/harness-s18.test.sh`, `scheduler/loop-s18.test.sh` and `scheduler/usage-s18.test.sh`
+and their lines in the `Makefile`'s `TESTS`.
 **Resolves:** #319
 
 ## Purpose
@@ -24,6 +25,10 @@ aliases, so `SCHED_PROFILE=deepseek` runs the same scheduler and skills on DeepS
 credential reaches the harness process: no provider's token is ever sent to another, and none is printed, logged or
 kept in a state file. Every session records its profile, and a session on one profile is not held by another profile's
 usage history. With no `SCHED_PROFILE` the backend's command line and environment are byte for byte today's.
+S18 is operational with S08 alone: it does not wait for T06's capacity or S19's failover. Its persisted usage state is
+per profile too, each reading belongs to the attempt that wrote it (a reused state folder never re-attributes an old
+attempt's reading to a later profile), and a session recorded on one profile is never resumed as another profile's
+conversation.
 
 ## Tests
 - `scheduler/harness-s18.test.sh` (new), over the fake `claude` and the fake harness:
@@ -51,7 +56,20 @@ usage history. With no `SCHED_PROFILE` the backend's command line and environmen
   `SCHED_PROFILE=deepseek`, only the deepseek sessions' readings are merged and a Claude rejection does not hold;
   with no setting every reading merges as today; a session with no recorded profile counts as `anthropic`.
 - `scheduler/readme-s18.test.sh` (new): the README's profile section and the Tuning row name the profile file, its
-  keys, `SCHED_PROFILE`, the built-in profile and the DeepSeek example.
+  keys, `SCHED_PROFILE`, the built-in profile, the tested DeepSeek Flash example (`MODEL=deepseek-flash[1m]` and the
+  same alias for the three tiers, the owner's tested `BASE_URL`, the token file) and the `SCHED_PROFILE=deepseek`
+  launch line.
+- `scheduler/usage-s18.test.sh` (new) also covers the persisted state and the attempts: a `usage.json` holding a
+  rejected or pace-held Claude window does not hold a `SCHED_PROFILE=deepseek` run, and each profile's windows and
+  samples survive in its own entry; two starts on different profiles in one log attribute each following reading to
+  its start's profile; a reused state folder's older attempt keeps its profile and its persisted readings, and the
+  current `profile` file does not re-attribute them.
+- `scheduler/loop-s18.test.sh` (new) also covers the resume guard: a limit-idle session recorded on deepseek while the
+  loop's selected profile is anthropic is not resumed (`--resume` is not called); it is stopped as a limit exit and
+  restarted fresh on anthropic with S04's resume prompt, one line saying why; the same profile resumes as S06 does.
+- With only S08 and S18's code (no T06 or S19), a loop with `SCHED_PROFILE=deepseek` starts, runs a node session on the
+  profile, records it, is not held by a persisted Claude history or a rejected Claude window, and refuses a
+  cross-profile resume: the node is operational by itself.
 
 ## Changes
 1. **The profiles.** A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=value` lines:
@@ -70,27 +88,51 @@ usage history. With no `SCHED_PROFILE` the backend's command line and environmen
    `ANTHROPIC_DEFAULT_SONNET_MODEL` and `ANTHROPIC_DEFAULT_OPUS_MODEL` (`MODEL_HAIKU` also as
    `ANTHROPIC_SMALL_FAST_MODEL`); `AUTH=none` sets no credential and still needs a `BASE_URL`. The credential is read
    once per session start and lives only in that child's environment. *S18-AC-2.*
-3. **Recording the profile.** `run-session.sh` writes the selected name to `<state-dir>/profile` before the harness
-   starts; the backend adds `profile` to the session's `start` event, so a log holds the profile of each start; a
-   session with no setting records `anthropic`. `harness.py profile` prints the resolved name for the shell scripts.
-   *S18-AC-4.*
+3. **Recording the profile and the attempt.** `run-session.sh` writes the selected name to `<state-dir>/profile` before
+   the harness starts; the backend adds `profile` to the session's `start` event, whose `session` (the harness's
+   session id) and `profile` together identify the attempt, so a log holds the profile and identity of each start; the
+   unit's `profiles` record keeps a line per attempt (its time and profile). A session with no setting records
+   `anthropic`. `harness.py profile` prints the resolved name for the shell scripts. *S18-AC-4, S18-AC-10.*
 4. **The loop.** `SCHED_PROFILE` is read at loop start and passed to every `run-session.sh`; the loop's credential
    check asks the backend's `preflight` for the selected profile instead of reading the OAuth token itself. The header
    comment and the README's Tuning table name the setting and its default. *S18-AC-1, S18-AC-3, S18-AC-7.*
-5. **Usage by profile.** `usage.py` attributes each session's readings to the profile recorded for it (its `profile`
-   file, else the `start` event, else `anthropic`); with `SCHED_PROFILE` set, only that profile's sessions are read, so
-   a rejected Claude window does not hold a deepseek session, and with no setting every reading is read as today.
-   *S18-AC-5.*
+5. **Usage by profile, persisted and per attempt.** `usage.py` keeps `usage.json` as a record per profile: each
+   profile has its own windows, samples, holds and observations, so a persisted Claude window cannot hold a deepseek
+   run and one profile's entry is never overwritten by another's. The top-level fields remain the selected profile's
+   view, so the report and T01's cases are unchanged, and with no setting they are today's. A reading belongs to the
+   attempt whose `start` event is the latest at or before it in its log (the event's `session` and `profile`), else to
+   the session's `profile` file, else `anthropic`; a reused state folder's older attempts keep their own profile, identity and persisted
+   readings, and the current `profile` file never re-attributes them. With `SCHED_PROFILE=deepseek`, only deepseek's
+   entry is read and written. *S18-AC-5, S18-AC-9, S18-AC-10.*
 6. **The small model.** `small_start` (S09's pickup) sends the selected profile's endpoint, credential and
    `MODEL_HAIKU` alias (as `--model haiku`, which the alias resolves), and with no profile it sends today's `--model
    haiku` and OAuth token. *S18-AC-6.*
-7. **Documentation.** The README gets a "Inference profiles" section: the profile file and its keys, the built-in
-   profile, the DeepSeek example (`AUTH=api-key`, `BASE_URL=https://api.deepseek.com/anthropic`,
-   `MODEL=deepseek-chat`), the credential's home outside the repositories, and the Tuning row; the harness README's
-   operation table records `profile`. A test checks both. *S18-AC-7.*
+7. **Documentation.** The README gets an "Inference profiles" section: the profile file and its keys, the built-in
+   profile, the tested DeepSeek Flash example (`AUTH=api-key`, the owner's tested `BASE_URL`, `TOKEN_FILE`,
+   `MODEL=deepseek-flash[1m]` and the same alias for `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS`), the
+   credential's home outside the repositories, and the Tuning row; the harness README's operation table records
+   `profile`. A test checks both. *S18-AC-7, S18-AC-13.*
 8. **No setting, no change.** With no `SCHED_PROFILE` and no profile file, the harness argv, the provider environment,
    `preflight`, the pickup start and the usage readings are exactly today's; the existing tests pass unchanged.
    *S18-AC-1, S18-AC-8.*
+9. **A cross-profile conversation is never resumed.** Before S06's `--resume`, the loop compares the profile of the
+   session's last `start` event (else its `profile` file) with the selected profile; when they differ it does not
+   resume: it stops the session, ends it as a limit exit (its start given back) and the unit restarts fresh on the
+   selected profile by S04's path, with one status-log line. The same profile resumes as today. This holds with S18
+   alone, before S19. *S18-AC-11.*
+10. **Subagent model overrides.** The profile's `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS` are the only model
+    overrides the backend passes, as `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and
+    `ANTHROPIC_DEFAULT_OPUS_MODEL` (`MODEL_HAIKU` also as `ANTHROPIC_SMALL_FAST_MODEL`); a tier the profile does not
+    name falls back to `MODEL`; no Claude model id or unconfigured alias is passed to the CLI. An agent definition's
+    or a dispatch's model name is mapped to the profile's tier alias, and a raw model id the profile does not name is
+    refused with one status-log line. The node skill's attempt 4 (the strongest model) resolves through `MODEL_OPUS`,
+    the agent definitions' tiers through their aliases, and `small_start` through `MODEL_HAIKU`; an unknown model
+    value fails the loop start. *S18-AC-12.*
+11. **The tested DeepSeek Flash configuration.** The README's example is the owner's tested one: the model
+    `deepseek-flash[1m]` for `MODEL` and all three tiers, the tested Anthropic-compatible `BASE_URL`, and a
+    `TOKEN_FILE` for the DeepSeek key; the launch line is
+    `SCHED_PROFILE=deepseek scheduler/loops.sh start` with the profile file in place. S18 alone (with S08) makes this
+    operational; T06, S19, S21 and S22 are not required for it. *S18-AC-13, S18-AC-14.*
 
 ## Gate
 - **S18-AC-1** — With `SCHED_PROFILE` unset (and with it `anthropic`), a start and a resume give the argv and the provider environment of the node's base, `preflight` checks `~/.config/noodlebot/oauth-token`, and `usage.py`, `small_start` and the loop behave as they do today. *Verify:* `sh scheduler/harness-s18.test.sh` and `sh scheduler/loop-s18.test.sh`, and the existing suite in CI.
@@ -101,6 +143,12 @@ usage history. With no `SCHED_PROFILE` the backend's command line and environmen
 - **S18-AC-6** — The pickup's `small_start` under a profile sends that profile's endpoint, credential and haiku alias, and with no profile sends today's `--model haiku` and OAuth token. *Verify:* `sh scheduler/harness-s18.test.sh`.
 - **S18-AC-7** — The README's "Inference profiles" section names the profile file and its keys, the built-in profile, the DeepSeek example and the credential's home, and its Tuning table has the `SCHED_PROFILE` row. *Verify:* `sh scheduler/readme-s18.test.sh`.
 - **S18-AC-8** — With no profile configured, `make test` passes with its expectations unchanged. *Verify:* the PR's CI run of `make test`.
+- **S18-AC-9** — `usage.json` keeps each profile's windows, samples and holds in their own entry; with `SCHED_PROFILE=deepseek` a persisted rejected or pace-held Claude window does not hold the deepseek run, the deepseek run does not overwrite Claude's entry, the top-level view is the selected profile's, and with no setting the top-level behavior and T01's cases are unchanged. *Verify:* `sh scheduler/usage-s18.test.sh`.
+- **S18-AC-10** — Every reading is attributed to the attempt whose `start` event is the latest at or before it (its `profile`), a reused state folder's older attempt keeps its profile and persisted readings, the current `profile` file does not re-attribute them, and a resumed log's later start segments its readings. *Verify:* `sh scheduler/usage-s18.test.sh` and `sh scheduler/harness-s18.test.sh`.
+- **S18-AC-11** — A limit-idle session recorded on one profile is not resumed after the loop's selected profile changes (`--resume` is not called): it is stopped as a limit exit and restarted fresh on the selected profile with S04's resume prompt, one line saying why; the same profile resumes as S06 does. *Verify:* `sh scheduler/loop-s18.test.sh`.
+- **S18-AC-12** — The profile's three tier keys reach the child as `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and `ANTHROPIC_DEFAULT_OPUS_MODEL`; a missing tier falls back to `MODEL`; attempt 4's strongest-model override resolves to `MODEL_OPUS`, `small_start` to `MODEL_HAIKU`, and no Claude model id or unconfigured alias appears in the child's environment; an unknown model value fails the loop start. *Verify:* `sh scheduler/harness-s18.test.sh`.
+- **S18-AC-13** — The README's example uses `deepseek-flash[1m]` for `MODEL` and all three tiers, the tested `BASE_URL`, the token file and the `SCHED_PROFILE=deepseek` launch line, and a test checks the section and the Tuning row. *Verify:* `sh scheduler/readme-s18.test.sh`.
+- **S18-AC-14** — With S08 and S18 alone (no T06 or S19), a loop with `SCHED_PROFILE=deepseek` starts, runs a node session on the profile, records it, is not held by the persisted Claude history or a rejected Claude window, and refuses a cross-profile resume. *Verify:* `sh scheduler/loop-s18.test.sh`.
 
 ## Risks
 - A third-party Anthropic-compatible endpoint may not honour every model alias, tool use or cost field as Claude does;
@@ -114,3 +162,8 @@ usage history. With no `SCHED_PROFILE` the backend's command line and environmen
   existing sessions (they have none and read as `anthropic`).
 - DeepSeek may emit no usage readings at all; its profile then has no windows, and capacity treats it as open (T06)
   rather than as exhausted.
+- A profile whose tier keys are not all set falls back to `MODEL`; if `MODEL` is itself a Claude name the provider
+  rejects it, so the README's tested example sets all four to `deepseek-flash[1m]`.
+- The resume guard stops a conversation that could have continued in memory; its worktree, commits and brief carry the
+  work, as S04's restart does, but the stopped session's context is lost.
+- `usage.json` grows one entry per profile; an unreadable entry is ignored for that profile while the others stand.

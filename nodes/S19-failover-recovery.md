@@ -4,13 +4,16 @@
 |---|---|---|---|
 | now | S18, T06, S04, S06 | S22 | L |
 
-**Owns:** in `scheduler/loop.sh`: the `SCHED_PROFILE` and `SCHED_PROFILES` rules, the selection before every start (a
-node, follow-up, triage, update, feedback, adoption or review session, and S09's pickup and T06's probe), the profile
-each start records, the marking of a hard-limited or failed profile, the cross-profile restart of an idle-by-limit
-session, the end handling for a provider error, the stranded-PR check and the no-eligible-profile wait, with their
+**Owns:** in `scheduler/loop.sh`: the `SCHED_PROFILE` and `SCHED_PROFILES` rules, the credential check at loop start
+with an ordered list (the loop starts when at least one listed profile is eligible), the selection before every start
+(a node, follow-up, triage, update, feedback, adoption or review session, and S09's pickup and T06's probe), the
+profile each start records, the marking of a hard-limited or failed profile, the cross-profile restart of an
+idle-by-limit session, the end handling for a provider error including one that appears only on stderr or in the exit
+code, the start timeout and request-hang checks, the stranded-PR check and the no-eligible-profile wait, with their
 lines in the header comment; in `scheduler/run-session.sh`, the chosen profile and the fresh restart across profiles;
-in `scheduler/harnesses/claude_code.py`, the `provider_error` event and its kinds, and its row in
-`scheduler/harnesses/README.md`; the fake harness and its fixtures for that event; in `scheduler/unattended.md` and
+in `scheduler/harnesses/claude_code.py`, the `provider_error` event and its kinds, the `provider_request` and
+`provider_response` events, the stderr and exit-code error translation, and their rows in
+`scheduler/harnesses/README.md`; the fake harness and its fixtures for those events; in `scheduler/unattended.md` and
 `scheduler/unattended-followup.md`, the profile-switch lines of the resume section; in `scheduler/report.py`, the
 Waiting-on-you item of a PR whose session stopped before its final review and the no-eligible-profile start clause;
 the new tests `scheduler/harness-s19.test.sh`, `scheduler/loop-s19-failover.test.sh`,
@@ -24,9 +27,12 @@ After this node every new attempt runs on an eligible inference profile chosen f
 loop takes the first eligible profile in the order; when one reaches a hard limit it is marked ineligible at once and
 the work moves to the next, while an interrupted worktree, its commits, the brief, the frozen tests and the evidence
 stay. A restart across profiles is a fresh conversation over the same worktree, never a `--resume` of a conversation
-the new provider cannot read. A provider error (a bad credential, a rate limit, a network failure) uses no start and
-no FAILED; with no eligible profile the unit waits and says why. A node session stopped by a hard limit after opening
-its PR no longer leaves a PR without its fresh review: it is resumed on an eligible profile or shown Waiting.
+the new provider cannot read. A recognized provider failure (a bad credential, an empty balance, a rate limit, a
+network failure, a timeout or a hang) uses no start and no FAILED, while an unrecognized failure stays an ordinary
+failed try, so neither kind retries without bound; with no eligible profile the unit waits and says why, and an
+unavailable preferred profile never keeps the loop from starting when another is eligible. A node session stopped by a
+hard limit after opening its PR no longer leaves a PR without its fresh review: it is resumed on an eligible profile or
+shown Waiting. The recovery keeps S04's resume contract and the node skill's TDD and final-review steps.
 
 ## Tests
 - `scheduler/harness-s19.test.sh` (new): each recorded raw failure (HTTP 401, 403, a 429 with `Retry-After`, a 500, a
@@ -45,6 +51,9 @@ its PR no longer leaves a PR without its fresh review: it is resumed on an eligi
     its reset (or `COOLDOWN`), and the next start takes it.
   - A priority unit starts on a profile held only by a soft reason; a normal unit does not, and takes the next
     eligible profile.
+  - A cross-profile restart keeps the worktree's RED commit, frozen tests, brief and evidence, and its rendered prompt
+    keeps S04's resume section and the node skill's RED/GREEN and final-review steps; the recovered session does not
+    redo a committed and reviewed slice.
 - `scheduler/loop-s19-stranded.test.sh` (new): a node session that ends with a PR and no `QUESTION.md` after a hard
   limit, whose PR head has no `Fresh review` comment, is restarted on an eligible profile (fresh when the profile
   changed) and posts its final review; with none eligible it is one Waiting-on-you item naming the reason; a PR with a
@@ -53,6 +62,15 @@ its PR no longer leaves a PR without its fresh review: it is resumed on an eligi
   unchanged and no FAILED appears, one line per streak says why, and the unit starts once a profile is eligible; a
   provider error uses no start and writes no FAILED, twice in a row; a loop stopped and started again keeps the
   running unit's profile and the capacity record and selects from it; with no settings the loop behaves as today.
+  - With `SCHED_PROFILES=a,b` and `a`'s credential missing or unreadable, the loop starts, logs `a` unavailable and
+    selects `b`; with only `SCHED_PROFILE=a` and no credential the loop refuses to start as today; with every profile
+    unavailable it still starts and holds work with the reasons.
+  - An insufficient balance (`balance`), a request timeout (`timeout`), an error written only on `session.stderr` or
+    only in the exit code, and a request hang (a `provider_request` with no `provider_response` past `SCHED_HANG`) each
+    use no start, mark the profile and move the unit; a start with no `start` event past `SCHED_START_TIMEOUT` is a
+    timeout.
+  - A failure that matches no provider kind is an ordinary failed start: `starts` grows and a second one writes
+    FAILED, so an unknown failure cannot retry without bound.
 - `scheduler/readme-s19.test.sh` (new): the README's `SCHED_PROFILES` row, the recovery section and the provider-error
   row of the harness README.
 
@@ -73,13 +91,16 @@ its PR no longer leaves a PR without its fresh review: it is resumed on an eligi
    idle-by-limit session (S06) on a profile held past its reset with another profile eligible is stopped and restarted
    fresh on the next eligible profile, in the same worktree and branch, with S04's leftover step, so its commits, brief,
    frozen tests and evidence survive. With no other eligible profile it waits for the reset as S06 does. *S19-AC-2.*
-4. **A provider error is infrastructure, not a failed try.** The Claude Code backend translates a failed API call or
-   connection in the session's stream into one `provider_error` event, with its kind (`auth`, `rate`, `network`,
-   `server`) and a retry hint when the stream carries one; the fake harness can emit it. A session that ends with a
-   provider error and produced no PR or question gives its start back (`starts` unchanged, like a limit exit), writes
-   no FAILED, and its profile is put in a cooldown (`Retry-After`, else `COOLDOWN`); an `auth` error holds it until its
-   credential file changes (its mtime), since a cooldown would only retry the same rejection. The unit restarts on the
-   next eligible profile. *S19-AC-3.*
+4. **A recognized provider failure is infrastructure, not a failed try.** The Claude Code backend translates a failed
+   API call or connection into one `provider_error` event with its kind (`auth`, `balance`, `rate`, `network`, `server`,
+   `timeout`) and a retry hint when the stream carries one; it also recognizes a failure that appears only on
+   `session.stderr` or only in the exit code (401, 402, 403, a 429, a 5xx, a timeout, a connection reset) and writes
+   the event from there. A session that ends with a recognized provider failure and produced no PR or question gives
+   its start back (`starts` unchanged, like a limit exit), writes no FAILED, and its profile is put in a cooldown
+   (`Retry-After`, else `COOLDOWN`); an `auth` or `balance` error holds it until its credential file changes (its
+   mtime), since a cooldown would only retry the same rejection. The unit restarts on the next eligible profile. A
+   failure that matches no provider kind is **not** infrastructure: it counts as an ordinary failed start, so two in a
+   row write FAILED and an unknown failure cannot retry without bound. *S19-AC-3, S19-AC-12.*
 5. **A different profile restarts the conversation fresh.** Whenever the chosen profile differs from the profile of
    the session it continues, the loop starts a new session (never S06's `--resume` of the old conversation) in the same
    worktree and branch; the rendered resume section names the old and the new profile and says the old conversation is
@@ -100,9 +121,26 @@ its PR no longer leaves a PR without its fresh review: it is resumed on an eligi
    selects the next start from the record. *S19-AC-7.*
 9. **No setting, no change.** With neither setting the loop starts every unit as today on the built-in profile, and
    the existing tests pass unchanged. *S19-AC-8.*
-10. **Documentation.** The README's Tuning table gains `SCHED_PROFILES` and a recovery section (the order, the hard
-    limit, the fresh restart, the cooldown, the stranded PR); the harness README's event table gains
-    `provider_error`. A test checks both. *S19-AC-9.*
+10. **Documentation.** The README's Tuning table gains `SCHED_PROFILES`, `SCHED_START_TIMEOUT` and `SCHED_HANG` and a
+    recovery section (the order, the hard limit, the fresh restart, the cooldown, the stranded PR); the harness
+    README's event table gains `provider_error`, `provider_request` and `provider_response`. A test checks both.
+    *S19-AC-9.*
+11. **The loop starts with an unavailable preferred profile.** With `SCHED_PROFILES`, the loop's start check accepts
+    the configuration when at least one listed profile has a readable profile file and credential; an unavailable
+    preferred profile is logged once, marked unavailable in the capacity record and skipped, and the first eligible
+    profile is selected. With only `SCHED_PROFILE` pinned, a missing credential still refuses the loop's start as
+    today. With no profile eligible the loop still starts and holds work with the reasons, rather than exiting.
+    *S19-AC-10.*
+12. **Hangs and start timeouts.** A start that writes no `start` event within `SCHED_START_TIMEOUT` (default 120 s) is
+    stopped and treated as an infrastructure timeout: no start used, the profile in a cooldown, the unit moved to the
+    next eligible profile. The backend writes a `provider_request` event before each API request and a
+    `provider_response` after it; a request with no response older than `SCHED_HANG` (default 900 s) is a hang: the
+    loop stops the session as infrastructure, gives its start back, puts the profile in a cooldown and restarts the
+    unit on the next eligible profile. *S19-AC-11.*
+13. **TDD and evidence are preserved during recovery.** The fresh restart's rendered prompt keeps S04's resume section
+    and the node skill's RED/GREEN and final-review steps; the worktree's RED commits, frozen tests, brief and
+    evidence are untouched, a committed and reviewed slice is not redone, and the recovered session's PR body carries
+    both attempts' criterion → evidence rows. *S19-AC-13.*
 
 ## Gate
 - **S19-AC-1** — With both settings, the order is `SCHED_PROFILES`' and `SCHED_PROFILE` must be its first entry, else the loop exits 2 with a message; with only `SCHED_PROFILE` the order is that profile; with neither the built-in profile is used and nothing fails over; an unknown name exits 2. Every start takes the first eligible profile, passes it to `run-session.sh`, records it in the unit's `profile` and `profiles`, and names it in the start's status line. *Verify:* `sh scheduler/loop-s19-failover.test.sh` and `sh scheduler/loop-s19-wait.test.sh`.
@@ -113,12 +151,20 @@ its PR no longer leaves a PR without its fresh review: it is resumed on an eligi
 - **S19-AC-6** — With no eligible profile no unit starts, no turn is taken, `starts` is unchanged and no FAILED is written; one line per streak names the reasons and the report/queue says the unit waits for an inference profile; it starts once a profile becomes eligible. *Verify:* `sh scheduler/loop-s19-wait.test.sh`.
 - **S19-AC-7** — A loop stopped and started again while a unit runs takes the session over with its recorded profile, and the next selection uses the persisted capacity record and cooldowns. *Verify:* `sh scheduler/loop-s19-wait.test.sh`.
 - **S19-AC-8** — With neither setting the loop starts every unit on the built-in profile as today, and the existing tests pass unchanged; a priority unit passes a soft hold but not a hard one. *Verify:* `sh scheduler/loop-s19-failover.test.sh` and the PR's CI.
-- **S19-AC-9** — The README's Tuning table has the `SCHED_PROFILES` row and its recovery section, and the harness README's event table has the `provider_error` row. *Verify:* `sh scheduler/readme-s19.test.sh`.
+- **S19-AC-9** — The README's Tuning table has the `SCHED_PROFILES`, `SCHED_START_TIMEOUT` and `SCHED_HANG` rows and its recovery section, and the harness README's event table has the `provider_error`, `provider_request` and `provider_response` rows. *Verify:* `sh scheduler/readme-s19.test.sh`.
+- **S19-AC-10** — With `SCHED_PROFILES=a,b` and `a`'s credential or profile file missing, the loop starts, logs `a` unavailable and selects `b`; with only `SCHED_PROFILE` pinned and no credential the loop refuses to start as today; with every profile unavailable it starts and holds work with the reasons. *Verify:* `sh scheduler/loop-s19-wait.test.sh`.
+- **S19-AC-11** — A missing credential, an insufficient balance, a request timeout, an error that appears only on stderr or only in the exit code, a request with no response past `SCHED_HANG`, and a start with no `start` event past `SCHED_START_TIMEOUT` are each recognized as infrastructure: no start used, the profile marked, the unit moved to the next eligible profile. *Verify:* `sh scheduler/harness-s19.test.sh` and `sh scheduler/loop-s19-wait.test.sh`.
+- **S19-AC-12** — A failure matching no provider kind is an ordinary failed start: `starts` grows, no infrastructure cooldown is applied, and a second one writes FAILED, so an unknown failure cannot retry without bound. *Verify:* `sh scheduler/loop-s19-wait.test.sh`.
+- **S19-AC-13** — A cross-profile restart keeps the worktree's RED commits, frozen tests, brief and evidence, its rendered prompt keeps S04's resume section and the node skill's RED/GREEN and final-review steps, a committed and reviewed slice is not redone, and the recovered session's PR body carries both attempts' criterion → evidence rows. *Verify:* `sh scheduler/loop-s19-failover.test.sh`.
 
 ## Risks
-- The kinds of a provider failure are read from the CLI's error text and stream; an error whose shape differs is
-  `unknown` and treated as infrastructure, which may restart a session that a code error stopped — the start is only
-  given back, so the cost is a resume, not a lost try.
+- The kinds of a provider failure are read from the CLI's error text and stream; an error whose shape differs is not
+  treated as infrastructure, so it takes the ordinary two-try path and may write FAILED for a provider the code did
+  not recognize. The kinds are conservative on purpose: a false negative costs a bounded retry, a false positive
+  would spend the fleet's starts on a broken provider.
+- A long tool run (a whole test suite, a CI watch) can look like a hung request; the hang check only counts an
+  unanswered `provider_request`, not a session that is working between requests, and `SCHED_HANG` is set well above a
+  normal request.
 - Moving an idle-by-limit session to another profile kills its in-memory context; its worktree, commits and brief
   survive, but it will re-read what it needs. Whether its brief is complete is session behaviour the fakes cannot show.
 - A hard limit's reset may be unknown (a `result` naming a limit with no `rejected` reading); the cooldown then

@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | U01, T05, S07, G03, S09 | S17, S22 | M |
+| now | U01, T05, S07, G03, S09, S18 | S17, S22 | M |
 
 **Owns:** `scheduler/scope.py` (new: the allowlist's parsing, a unit's home issue and the decision) and
 `scheduler/scope.test.sh` (new); in `scheduler/loop.sh`, the scope gate in every start path (a node, follow-up,
@@ -12,7 +12,8 @@ whose fixture `scheduler/testdata/lib/loop-s20.sh` is new; in `scheduler/issues.
 its cases in `scheduler/scope.test.sh`; in `scheduler/pickup.py`, the scope filter of the items and their cases in
 `scheduler/loop-s20-pickup.test.sh`; in `scheduler/report.py`, the status table's scope line and a scope-held unit's
 start clause, with `scheduler/report-s20.test.sh` (new) and `scheduler/status-s20.test.sh` (new); the
-`SCHED_SCOPE_ISSUES` row and section of `README.md` and `scheduler/readme-s20.test.sh` (new); their lines in the
+`SCHED_SCOPE_ISSUES` row, the scope section and the "Bootstrapping issue #319" launch configuration of `README.md`,
+`scheduler/loop-s20-bootstrap.test.sh` (new) and `scheduler/readme-s20.test.sh` (new); their lines in the
 `Makefile`'s `TESTS`.
 **Resolves:** #319
 
@@ -22,10 +23,13 @@ issue numbers, a unit starts only when its home issue (U01's mapping) is one of 
 whose spec resolves it, the updates and feedback of their PRs, and an adoption's issue. Everything else stays queued
 as it is, with no start, no FAILED and no turn taken for it, so the loop's slots go to the allowlisted work. The
 pickup agent and every other background inference see only in-scope items, so no unrelated comment or request is
-handled; with the setting absent, scheduling is exactly as today.
+handled. Only an **unset** setting permits unrestricted operation: a setting that is present but empty, or malformed
+with no valid number, holds every start (fail closed). With S18's profile, S20 is also the bootstrap gate: the owner
+can set `SCHED_PROFILE=deepseek` and `SCHED_SCOPE_ISSUES` to the issue's number and let the loop develop only that
+issue's nodes on the DeepSeek account, without waiting for T06, S19, S21, S22 or S17.
 
 ## Tests
-- `scheduler/scope.test.sh` (new): the parsing (commas, spaces, `#`, empty, an invalid token, no valid token), the
+- `scheduler/scope.test.sh` (new): the parsing (commas, spaces, `#`, unset, empty, whitespace-only, an invalid token, no valid token), the
   home issue of a node (the first issue on its spec's `Resolves:` line), a triage (the issue), a spec PR (its
   `spec/triage-<N>-*` branch's issue, else its node's), a node PR (the node's), a feedback PR and an adoption unit, a
   node with no Resolves line (its Build issue, out of scope), and a unit with no home (out); `issues.py next` with the
@@ -36,8 +40,14 @@ handled; with the setting absent, scheduling is exactly as today.
     unit says the scope holds it.
   - A `noodlebot-priority` unit out of scope does not start; an in-scope priority unit does. A P03 release marker on an
     out-of-scope node is left in place and not acted on, said once.
-  - With no setting, every unit starts as before; an empty setting is absent; an invalid setting with no valid number
-    holds every start with one line.
+  - With the setting unset, every unit starts as before; a setting present but empty, or malformed with no valid
+    number, holds every start with one line; a setting with a valid number and an invalid token uses the valid number
+    and ignores the token.
+- `scheduler/loop-s20-bootstrap.test.sh` (new): with only S18 and S20 in place (a `deepseek` profile file with the
+  tested `deepseek-flash[1m]` model), `SCHED_PROFILE=deepseek SCHED_SCOPE_ISSUES=319` and the fixture's graph, the
+  loop starts the #319 nodes on the deepseek profile (the fake `claude` records its endpoint and model) and starts no
+  unrelated ready node (S16, S17, G13, U08, M06); a rejected Claude window and a persisted Claude hold do not hold it;
+  the launch command, the profile file and the external spend bound are in the README.
 - `scheduler/loop-s20-pickup.test.sh` (new): a pickup item on an out-of-scope issue or PR and an unprefixed comment on
   the log issue are not listed and get no reply; an in-scope item is handled as S09 does; a tick with only
   out-of-scope items starts no pickup run, and the small model sees no out-of-scope item.
@@ -48,9 +58,10 @@ handled; with the setting absent, scheduling is exactly as today.
 
 ## Changes
 1. **The allowlist.** `SCHED_SCOPE_ISSUES` is a comma- or space-separated list of positive issue numbers, each with an
-   optional `#`; unset or empty means no scope. A token that is not a number is ignored with one status-log line; if no
-   valid number remains, every start is held (fail closed) with one line naming the setting. The setting is read per
-   loop and applies to that repository's issues. *S20-AC-1.*
+   optional `#`. Only **unset** means no scope. A setting that is present but empty or whitespace-only is explicitly
+   configured and holds every start (fail closed) with one line naming the setting; a malformed token is ignored with
+   one line when at least one valid number remains, and with no valid number every start is held with one line. The
+   setting is read per loop and applies to that repository's issues. *S20-AC-1.*
 2. **A unit's home issue.** `scope.py` returns the U01 home issue of a unit: a triage's own issue, a node's first
    `**Resolves:**` issue on `origin/main`, a spec PR's `spec/triage-<N>-*` issue (else the node's Resolves issue, as
    report.py resolves it), a node PR's node, a feedback PR's unit, an adoption's issue; a node with no Resolves line
@@ -65,26 +76,38 @@ handled; with the setting absent, scheduling is exactly as today.
 5. **Background inference.** `pickup.py items` lists only items whose unit or PR is in scope; an unprefixed comment on
    the log issue has no home issue and is out of scope. A tick with no in-scope items starts no pickup run, and a run's
    prompt holds no out-of-scope item. The pickup run's own profile is selected as S19 says. *S20-AC-5.*
-6. **Reviews.** S17's review step asks `scope.py` for a PR's home issue before listing its review unit, so a PR out of
-   scope is not reviewed and nothing is posted for it (S17-AC-7); S17 depends on this node. *S20-AC-6.*
+6. **Reviews.** The scope interface covers a review unit too: `scope.py` maps a review of PR N to the PR's home issue
+   and returns the decision. S17's review step calls it when built and tests its own integration (S17-AC-7); S20 tests
+   the interface here, so S20's gate does not depend on S17's test evidence and S17 does not hold up issue #319.
+   *S20-AC-6.*
 7. **Visibility.** The status issue's table has one line naming the scope and its issues; a unit the scope holds has
    "waits for the work scope" as its start clause, and is not listed as failed or Waiting on you; the terse status
    shows the scope. *S20-AC-7.*
-8. **No setting, no change.** With the setting unset or empty, no scope function is consulted, every unit and pickup
-   item takes today's path, and the existing tests pass unchanged. *S20-AC-8.*
+8. **Only unset, no change.** With the setting unset, no scope function is consulted, every unit and pickup item takes
+   today's path, and the existing tests pass unchanged; a setting present but empty holds every start (change 1).
+   *S20-AC-8.*
 9. **Documentation.** The README's Tuning table gains the `SCHED_SCOPE_ISSUES` row and a section saying what belongs to
-   an issue (the U01 home issue) and that unrelated work stays queued; a test checks it. *S20-AC-9.*
+   an issue (the U01 home issue) and that unrelated work stays queued. It also gets a "Bootstrapping issue #319"
+   subsection with the exact launch configuration (`SCHED_PROFILE=deepseek SCHED_SCOPE_ISSUES=319 scheduler/loops.sh
+   start`), the DeepSeek profile file (`AUTH=api-key`, the tested `BASE_URL`, the token file, `MODEL=deepseek-flash[1m]`
+   and the same alias for the tiers), and the requirement that the DeepSeek account be externally bounded until T06's
+   spending policy lands; a test checks it. *S20-AC-9.*
+10. **The bootstrap gate.** With S18 and S20 merged and the configuration of change 9 in place, the loop starts
+    restricted autonomous development of the allowlisted issue on the deepseek profile: the issue's ready nodes start,
+    no unrelated ready node, triage, update, feedback or pickup item starts, and the Claude history does not hold it.
+    Nothing in this path requires T06, S19, S21, S22 or S17. *S20-AC-10.*
 
 ## Gate
-- **S20-AC-1** — `SCHED_SCOPE_ISSUES` parses a comma- or space-separated list of positive numbers with optional `#`; unset or empty means no scope; an invalid token is ignored with one line; with no valid number every start is held, said once. *Verify:* `sh scheduler/scope.test.sh` and `sh scheduler/loop-s20.test.sh`.
+- **S20-AC-1** — `SCHED_SCOPE_ISSUES` parses a comma- or space-separated list of positive numbers with optional `#`; only unset means no scope; a setting present but empty or whitespace-only, and a malformed setting with no valid number, hold every start with one line; a malformed token is ignored with one line when a valid number remains. *Verify:* `sh scheduler/scope.test.sh` and `sh scheduler/loop-s20.test.sh`.
 - **S20-AC-2** — The home issue of a triage, node, spec-PR update, node PR, feedback PR and adoption unit is U01's, with a node's first `Resolves:` issue, a spec PR's `spec/triage-<N>-*` issue, a node's Build issue when it has no Resolves line (out of scope) and no home when none exists (out of scope). *Verify:* `sh scheduler/scope.test.sh`.
 - **S20-AC-3** — With the setting, an in-scope node, triage, update, feedback and adoption unit starts, and an out-of-scope one of each does not: no turn, no start, no FAILED, its state kept, one line per streak; a priority unit and a release do not bypass it. *Verify:* `sh scheduler/loop-s20.test.sh`.
 - **S20-AC-4** — `issues.py next` with the setting returns an in-scope issue and skips an older out-of-scope one, which stays open and labelled for a later scope. *Verify:* `sh scheduler/scope.test.sh` and `sh scheduler/loop-s20.test.sh`.
 - **S20-AC-5** — A pickup item on an out-of-scope unit or PR, and an unprefixed log-issue comment, are not listed and get no reply; an in-scope item is handled as S09 does; a tick with only out-of-scope items starts no pickup run and no out-of-scope item reaches the small model. *Verify:* `sh scheduler/loop-s20-pickup.test.sh`.
-- **S20-AC-6** — S17's review step starts no review session and posts nothing for a PR whose home issue is out of scope, and reviews an in-scope one as before. *Verify:* `sh scheduler/loop-s17.test.sh` (S17's case).
+- **S20-AC-6** — `scope.py` maps a review unit to its PR's home issue and returns the in-scope or out-of-scope decision, so S17's review step can consult it when built; S20's gate tests the interface, not S17's test evidence. *Verify:* `sh scheduler/scope.test.sh` and `sh scheduler/loop-s20.test.sh`.
 - **S20-AC-7** — The status issue's table names the scope and its issues, a scope-held unit is queued with the scope as its reason and is not failed or Waiting on you, and the terse status shows the scope. *Verify:* `sh scheduler/report-s20.test.sh` and `sh scheduler/status-s20.test.sh`.
-- **S20-AC-8** — With the setting unset or empty, every unit and pickup item takes today's path and the existing tests pass unchanged. *Verify:* the PR's CI and `sh scheduler/loop-s20.test.sh`.
-- **S20-AC-9** — The README's Tuning table has the `SCHED_SCOPE_ISSUES` row and its section explains the home-issue mapping and that unrelated work stays queued. *Verify:* `sh scheduler/readme-s20.test.sh`.
+- **S20-AC-8** — With the setting unset, every unit and pickup item takes today's path and the existing tests pass unchanged; a setting present but empty holds every start. *Verify:* the PR's CI and `sh scheduler/loop-s20.test.sh`.
+- **S20-AC-9** — The README's Tuning table has the `SCHED_SCOPE_ISSUES` row, its section explains the home-issue mapping and the queued state, and its "Bootstrapping issue #319" subsection has the exact launch command, the DeepSeek profile file with `deepseek-flash[1m]`, and the external spend bound. *Verify:* `sh scheduler/readme-s20.test.sh`.
+- **S20-AC-10** — With S18 and S20 merged and the documented launch configuration, the loop starts the allowlisted issue's ready nodes on the deepseek profile and starts no unrelated ready node, triage, update, feedback or pickup item; a rejected Claude window and a persisted Claude hold do not hold it; no part of this path requires T06, S19, S21, S22 or S17. *Verify:* `sh scheduler/loop-s20-bootstrap.test.sh`.
 
 ## Risks
 - A node whose spec has no `Resolves:` line is out of scope whenever the setting is on, so a scoped loop builds only
@@ -98,3 +121,7 @@ handled; with the setting absent, scheduling is exactly as today.
   line makes the hold visible.
 - A release or priority mark on an out-of-scope unit is left in place, not consumed, so it takes effect once the scope
   allows the unit; the status log says it once per streak.
+- The bootstrap path has no spending policy of its own until T06 lands; the DeepSeek account must be bounded at the
+  provider until then, and the README's bootstrap subsection says so.
+- A typo that leaves the setting present but empty now holds all work (fail closed) rather than running everything;
+  the status-log line naming the setting and the status table make it visible.

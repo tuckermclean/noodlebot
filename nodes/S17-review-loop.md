@@ -20,7 +20,7 @@ end-to-end tests `scheduler/loop-s17.test.sh`, `scheduler/loop-s17-wait.test.sh`
 fixture `scheduler/testdata/lib/loop-s17.sh` if they share one, and the one line each that copies `reviewer.py` into the
 scratch `scheduler/` folder of an existing loop fixture where a frozen test needs it (added after the existing copy
 lines, never changing one); `scheduler/turn-s17.test.sh` (new) and its line in the `Makefile`'s `TESTS`.
-**Resolves:** #259, #319
+**Resolves:** #259
 
 ## Purpose
 After this node every loop reviews its repository's open PRs by itself whenever the reviewer App's token script and
