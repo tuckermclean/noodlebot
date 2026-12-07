@@ -252,38 +252,64 @@ def _event_profile(state_dir):
 
 
 def _attempt_profiles(state_dir):
-    """The unit's profiles record in attempt order: the second field of each "<time> <profile>" line that
-    run-session.sh appends before each harness start (S18-AC-4). A missing record is no attempts."""
-    out = []
+    """The unit's profiles record in attempt order: (profile, the raw log's size at that attempt's start) of each
+    "<time> <profile>" line that run-session.sh appends before a harness start (S18-AC-4), paired with the companion
+    profiles.pos line. A record without a matching position (an older state dir, a cut write) gives None positions and
+    the read pairs by record order; a missing record is no attempts."""
+    names = []
     try:
         with open(os.path.join(state_dir, "profiles"), encoding="utf-8", errors="replace") as f:
             for line in f:
                 fields = line.split()
                 if len(fields) >= 2:
-                    out.append(fields[1])
+                    names.append(fields[1])
     except OSError:
-        pass
-    return out
+        return []
+    positions = []
+    try:
+        with open(os.path.join(state_dir, "profiles.pos"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                fields = line.split()
+                if len(fields) != 1 or not fields[0].isdigit():
+                    raise ValueError(line)
+                positions.append(int(fields[0]))
+    except (OSError, ValueError):
+        positions = []
+    if len(positions) != len(names):
+        positions = [None] * len(names)
+    return list(zip(names, positions))
 
 
 def _start_profile_source(state_dir):
-    """A callable giving each start event of a rebuild or a reader its profile, in log order: the profiles record's
-    attempts first, then the state dir's profile file, else anthropic. The caller's SCHED_PROFILE never re-tags a log
-    (S18-AC-10)."""
-    names = _attempt_profiles(state_dir)
+    """A callable giving each start event of a rebuild or a reader its profile: the attempt whose recorded raw-log
+    position is the latest at or before the start line's byte offset (profiles.pos pairs them by position, not by
+    order: an attempt that fails before its first init writes no start line, and a fresh start truncates the raw log
+    back to the same size as an earlier attempt), S18-AC-4, S18-AC-10. A record without positions pairs by order, then
+    the state dir's profile file, else anthropic; the caller's SCHED_PROFILE never re-tags a log."""
+    attempts = _attempt_profiles(state_dir)
+    positioned = bool(attempts) and all(pos is not None for _, pos in attempts)
     seen = [0]
 
-    def source():
-        i = seen[0]
-        seen[0] = i + 1
-        if i < len(names):
-            return names[i]
+    def record_profile():
         try:
             with open(os.path.join(state_dir, "profile"), encoding="utf-8") as f:
                 name = f.read().strip()
         except OSError:
             name = ""
         return name or "anthropic"
+
+    def source(offset=None):
+        if positioned and offset is not None:
+            name = None
+            for n, pos in attempts:
+                if pos <= offset:
+                    name = n   # the latest attempt at or before the line (a tie goes to the later attempt)
+            return name if name is not None else record_profile()
+        i = seen[0]
+        seen[0] = i + 1
+        if i < len(attempts):
+            return attempts[i][0]
+        return record_profile()
     return source
 
 
@@ -330,18 +356,19 @@ def _num(v):
         return False
 
 
-def translate(line, profile=None):
+def translate(line, profile=None, offset=None):
     """The events of one raw line (str), as dicts. Pure: the same line gives the same events live and rebuilt. profile
-    (S18): the profile a start event carries, or a callable giving the next start event's (the read paths pair the
-    attempt record in log order); None leaves it out (the callers that have none, as before). A line that
-    cannot be decoded or translated for any reason (nested too deeply to parse, say) is a "garbled" event."""
+    (S18): the profile a start event carries, or a callable giving the next start event's (the read paths pass the raw
+    line's byte offset, so that a start is paired with the attempt that wrote it, not by record order); None leaves it
+    out (the callers that have none, as before). A line that cannot be decoded or translated for any reason (nested too
+    deeply to parse, say) is a "garbled" event."""
     try:
-        return _translate(line, profile)
+        return _translate(line, profile, offset)
     except Exception:   # RecursionError, OverflowError, MemoryError ...: never lose the lines after this one
         return [{"t": None, "type": "garbled"}] if line.strip() else []
 
 
-def _translate(line, profile=None):
+def _translate(line, profile=None, offset=None):
     if not line.strip():
         return []
     try:
@@ -355,7 +382,7 @@ def _translate(line, profile=None):
     sub = bool(d.get("parent_tool_use_id"))
     if kind == "system" and d.get("subtype") == "init" and d.get("session_id"):
         e = {"t": t, "type": "start", "session": d["session_id"]}
-        p = profile() if callable(profile) else profile
+        p = profile(offset) if callable(profile) else profile
         if p:
             e["profile"] = p
         out.append(e)
@@ -421,11 +448,12 @@ def _dump(e):
     return json.dumps(e) + "\n"
 
 
-def _line_text(line, profile=None):
+def _line_text(line, profile=None, offset=None):
     """The events.jsonl text of one raw line (bytes): the same live and rebuilt; a line whose events cannot be made for
-    any reason is one "garbled" event, and the lines after it carry on."""
+    any reason is one "garbled" event, and the lines after it carry on. offset: the line's byte offset in the raw log
+    (a start event's attempt is the latest recorded attempt at or before it)."""
     try:
-        return "".join(_dump(e) for e in translate(line.decode("utf-8", "replace"), profile))
+        return "".join(_dump(e) for e in translate(line.decode("utf-8", "replace"), profile, offset))
     except Exception:
         return _dump({"t": None, "type": "garbled"}) if line.strip() else ""
 
@@ -496,8 +524,9 @@ def _build(state_dir, limit=None):
         for line in f:
             if limit is not None and size >= limit:
                 break
+            start = size
             size += len(line)
-            parts.append(_line_text(line, profile))
+            parts.append(_line_text(line, profile, start))
     if _cut_off(err):
         parts.append(_dump({"t": None, "type": "cutoff"}))
     _replace(ev, "".join(parts))
@@ -541,12 +570,15 @@ def _translate_file(state_dir, types=None):
     marks = [_MARKERS[t] for t in types] if types and all(t in _MARKERS for t in types) else None
     profile = _start_profile_source(state_dir)
     out = []
+    size = 0
     try:
         with open(raw, "rb") as f:
             for line in f:
+                start = size
+                size += len(line)
                 if marks is not None and not any(m in line for m in marks):
                     continue
-                out.extend(translate(line.decode("utf-8", "replace"), profile))
+                out.extend(translate(line.decode("utf-8", "replace"), profile, start))
     except OSError:
         return None
     if (types is None or "cutoff" in types) and _cut_off(err):

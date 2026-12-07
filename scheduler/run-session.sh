@@ -24,8 +24,14 @@ plugin=$(cd "$here/../plugin" && pwd -P)
 prof=$(python3 -I "$here/harness.py" profile) || { echo 2 >"$dir/session.rc"; exit 2; }
 printf '%s\n' "$prof" >"$dir/profile"
 # the unit's profiles record: one "<time> <profile>" line per attempt, appended before the harness starts, so that a
-# later read pairs each start event of the raw log with its attempt's profile, live or rebuilt (S18-AC-4, S18-AC-10)
+# later read pairs each start event of the raw log with its attempt's profile, live or rebuilt (S18-AC-4, S18-AC-10).
+# profiles.pos holds the raw log's size at each attempt's start, one line per attempt, so that a start line is paired
+# with the attempt that wrote it by its byte offset: an attempt that fails before its first init writes no start line,
+# and a fresh start truncates the raw log back to an earlier attempt's size. A missing or misaligned companion record
+# makes the read pair by order, as before.
 printf '%s %s\n' "$(date +%s)" "$prof" >>"$dir/profiles"
+rawsize=$(wc -c <"$dir/session.jsonl" 2>/dev/null | tr -dc '0-9')
+printf '%s\n' "${rawsize:-0}" >>"$dir/profiles.pos"
 cd "$wt" || { echo 2 >"$dir/session.rc"; exit 2; }
 unset ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN
 # the forge the session reaches (G04): the repository and the forge CLI wrapper, which alone sets the token script for its own
