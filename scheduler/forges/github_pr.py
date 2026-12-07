@@ -10,7 +10,8 @@ methods of its Backend. Everything github.py defines is in scope here; `gh` itse
 # which only the REST list has, and gh pr list has no authorAssociation field)
 _PR_JSON = {"number": ["number"], "title": ["title"], "body": ["body"], "state": ["state"], "head": ["headRefName"],
             "head_sha": ["headRefOid"], "base": ["baseRefName"], "mergeable": ["mergeable"],
-            "created_at": ["createdAt"], "merged_at": ["mergedAt"], "closed_at": ["closedAt"], "url": ["url"]}
+            "created_at": ["createdAt"], "merged_at": ["mergedAt"], "closed_at": ["closedAt"], "url": ["url"],
+            "draft": ["isDraft"], "fork": ["isCrossRepository"]}
 _PR_KEYS = set(_PR_JSON) | {"author"}
 
 

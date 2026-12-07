@@ -439,3 +439,44 @@ def g10_remove(w, name):
 def g10_flag(w, key, name):
     v = w.forge.get(key)
     return v is True or (isinstance(v, list) and name in v)
+
+
+# --- G12: reviews with inline comments, dismissals, the diff of a PR (added; the rules above are unchanged) ---
+# diff.json  {"<pr number>": {"<path>": [line, ...]}}: the lines (RIGHT side, new file numbering) each PR's diff shows; a PR with
+#            no entry has none. A review comment on a path or line not listed is OutsideDiff and the whole review is refused.
+# A PR may hold "draft" and "fork" (absent = false). A review may hold "commit": the sha it was posted at.
+REVIEW_STATES = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}
+
+
+class OutsideDiff(WorldError):
+    pass
+
+
+def pr_review(w, number, commit, event, body, comments=None):
+    """Post one review: nothing is written unless every comment is on a line of the PR's diff. The new review."""
+    pr = w.find_pr(number)
+    if event not in REVIEW_STATES:
+        raise WorldError("bad review event %r" % (event,))
+    diff = _g09_read(w, "diff", {}).get(str(pr["number"]), {})
+    for c in comments or []:
+        if c.get("side", "RIGHT") != "RIGHT" or c["line"] not in diff.get(c["path"], []):
+            raise OutsideDiff("the inline comment on %s line %s (%s) is outside the diff of pull request %d, no review posted"
+                              % (c["path"], c["line"], c["body"], pr["number"]))
+    rev = {"id": w.next_id(), "state": REVIEW_STATES[event], "body": body, "author": w.bot(), "submitted_at": NOW, "commit": commit}
+    w.reviews.setdefault(str(pr["number"]), []).append(rev)
+    for c in comments or []:
+        w.line_comments.setdefault(str(pr["number"]), []).append(
+            {"id": w.next_id(), "body": c["body"], "author": w.bot(), "path": c["path"], "line": c["line"], "in_reply_to": None,
+             "created_at": NOW, "outdated": False})
+    w.save("reviews", "line_comments")
+    return rev
+
+
+def pr_dismiss_review(w, number, review, message):
+    w.find_pr(number)
+    for r in w.reviews.get(str(int(number)), []):
+        if r["id"] == int(review):
+            r["state"] = "DISMISSED"
+            w.save("reviews")
+            return r
+    raise WorldError("review %s of pull request %s not found" % (review, number))
