@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Issues the owner hands to the bot: open issues labelled `noodlebot`, triaged with /noodlebot:triage.
 
-  issues.py next --repo OWNER/NAME --state DIR [--owner LOGIN]   print the first issue to triage, or nothing
+  issues.py next --repo OWNER/NAME --state DIR [--owner LOGIN] [--no-priority]   print the first issue to triage, or nothing
   issues.py done --repo OWNER/NAME --number N                    swap `noodlebot` for `noodlebot-triaged`
 
 `next` skips an issue unless the repository owner added the label (checked in the issue's events,
 so a collaborator, a template or a workflow cannot hand work to the bot), and skips one whose
-$NOODLEBOT_DATA/state/<repo>/issue/<N>/ holds FAILED or an unanswered QUESTION.md.
+$NOODLEBOT_DATA/state/<repo>/issue/<N>/ holds FAILED or an unanswered QUESTION.md. Of the issues left, it prints the first one
+<state>/priority.json lists (T05: the owner's priority marks, oldest first), else the oldest; a missing or unreadable
+priority.json means no priority, and so does --no-priority (the loop's start queue off: SCHED_RAMP=0).
 `next` also writes every non-PR issue it read to <state>/issues.json (number, title, whether the owner labelled it; a held issue is written with "labelled": null, gh is not asked about it). The forge is reached through forge.py (the token script named by $NOODLEBOT_FORGE_TOKEN_SCRIPT, or a GH_TOKEN in the environment); stdlib only.
 """
 import argparse, json, os, sys, tempfile, time
@@ -31,6 +33,16 @@ def held(state, n):
     d = os.path.join(state, "issue", str(n))
     ex = lambda f: os.path.exists(os.path.join(d, f))
     return ex("FAILED") or (ex("QUESTION.md") and not ex("ANSWER.md"))
+
+
+def priority(state):
+    """The issue numbers <state>/priority.json lists, in its order (oldest mark first); [] when it is missing or unreadable."""
+    try:
+        with open(os.path.join(state, "priority.json")) as f:
+            d = json.load(f)
+        return [x["number"] for x in d["issues"] if isinstance(x, dict) and isinstance(x.get("number"), int)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
 
 
 def write_cache(state, seen):
@@ -58,12 +70,13 @@ def main():
     p.add_argument("--state", default="")
     p.add_argument("--owner", default="")
     p.add_argument("--number", type=int)
+    p.add_argument("--no-priority", action="store_true")   # priority.json is not read
     a = p.parse_args()
     owner = a.owner or a.repo.split("/")[0]
     if a.cmd == "next":
         f = forge.open(a.repo)
         issues = f.issue_list(label=LABEL, state="open", oldest_first=True)
-        first, seen = None, []
+        first, seen, ok = None, [], set()   # ok: the issues waiting for a triage
         for i in issues:
             if i["is_pr"]:
                 continue
@@ -78,10 +91,14 @@ def main():
                 print("issues.py: %s" % e, file=sys.stderr)   # after the issue to print: only the cache loses this entry
                 continue
             seen.append({"number": i["number"], "title": i["title"], "labelled": lab})
-            if first is None and lab:
-                first = i["number"]
+            if lab:
+                ok.add(i["number"])
+                if first is None:
+                    first = i["number"]
         if a.state:
             write_cache(a.state, seen)
+            if not a.no_priority:
+                first = next((n for n in priority(a.state) if n in ok), first)   # the oldest-marked priority issue goes first
         if first is not None:
             print(first)
     else:

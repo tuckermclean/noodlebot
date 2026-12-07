@@ -11,6 +11,13 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Three shards (D26): the suite's loop tests have real-time bounds that failed at random when one 4-CPU
+    # runner carried every file at twice the CPUs (#302, #303), and the one-job total passed the pull request
+    # budget. Each shard runs a third of the files, one per CPU, and the budgets below apply per shard.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Tools the tests use
@@ -27,6 +34,8 @@ jobs:
         run: make test
         env:
           SITE_TESTS: required
+          TEST_SHARD: ${{ matrix.shard }}/3
+          TEST_JOBS: 4
           TEST_BUDGET_ENFORCE: 1
           TEST_FILE_BUDGET: 105
           TEST_BUDGET: 630
@@ -35,5 +44,7 @@ jobs:
         run: make test
         env:
           SITE_TESTS: required
+          TEST_SHARD: ${{ matrix.shard }}/3
+          TEST_JOBS: 4
           TEST_FILE_BUDGET: 105
           TEST_BUDGET: 630

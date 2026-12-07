@@ -67,6 +67,13 @@ way.
   deps' files; behaviour of imported code it keeps is pinned by a test before the code is changed, and behaviour it
   changes is superseded by its own criteria. A graph with none of
   these fields means what it always has.
+- **The reviewer** (nodes G12, S16, S17, G13, U08). A second GitHub App, separate from `n00dl3b0t` and with its own
+  token script, reviews every open PR of the owner's or of `n00dl3b0t`'s own (by its exact App login, from the
+  loop's own setup) from a branch of the repository itself (never a fork's, a stranger's or another bot's) at each new head once the head has settled and its CI has finished. A read-only
+  session with no forge credential writes a JSON review that `scheduler/reviewer.py draft` checks (the verdict
+  follows the findings), and the loop posts it as one review at that head through a forge profile that allows only
+  reviews and the reviewer's own threads. Its `request_changes` at a PR's current head is feedback like the owner's.
+  It never approves a frozen-test change the owner has not approved, nor a change that needs the owner's decision.
 - **Backends.** The forge interface (`scheduler/forge.py`, node G04) and the harness interface
   (`scheduler/harness.py`, node S08) are core's only way to the code forge and the agent harness; what
   only makes sense for one backend (the GitHub App token script, gist publishing and the Pages

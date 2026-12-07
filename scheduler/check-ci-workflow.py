@@ -4,6 +4,7 @@
 #   python3 -I scheduler/check-ci-workflow.py [<workflow>]
 # The expected env values are D08-AC-1's, with the budgets D15 set from the CI record in D15's PR.
 # Change them here (and in test.yml) when the CI budgets change.
+# D26: a job whose env sets TEST_SHARD must take it from a matrix that lists shards 1/n..n/n once each (check_shard).
 import fnmatch
 import os
 import re
@@ -61,6 +62,30 @@ def triggers(wf):
     if isinstance(on, dict):
         return {str(k): v for k, v in on.items()}
     return {}
+
+
+SHARD_RE = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}/([0-9]+)$")
+
+
+def check_shard(job, value):
+    """D26: None when the job's strategy.matrix gives shards 1..n once each, else the rest of the problem line."""
+    m = SHARD_RE.match(value)
+    if not m:
+        return "cannot be read"
+    key, n = m.group(1), int(m.group(2))
+    strat = job.get("strategy")
+    matrix = strat.get("matrix") if isinstance(strat, dict) else None
+    vals = matrix.get(key) if isinstance(matrix, dict) else None
+    if isinstance(vals, list) and isinstance(matrix.get("exclude"), list):
+        gone = [e[key] for e in matrix["exclude"] if isinstance(e, dict) and key in e]
+        vals = [v for v in vals if v not in gone]
+    ok = (
+        n >= 1
+        and isinstance(vals, list)
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in vals)
+        and sorted(vals) == list(range(1, n + 1))
+    )
+    return None if ok else "does not cover shards 1..%d" % n
 
 
 def check(wf):
@@ -132,6 +157,11 @@ def check(wf):
             for lvl in (wf_env, job_env, step_env):
                 if isinstance(lvl, dict):
                     env.update({str(k): v for k, v in lvl.items()})
+            shard = env.get("TEST_SHARD")
+            if shard is not None and str(shard).strip() != "":
+                problem = check_shard(job, str(shard).strip())
+                if problem:
+                    out.append("%s: TEST_SHARD %s %s" % (pre, shard, problem))
             expr_seen = set()
             for e in sorted(evs):
                 runs[e].append(jid)
