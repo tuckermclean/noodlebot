@@ -145,7 +145,10 @@ every open PR.
    L01's frozen cases count exactly which labels it creates and that it writes nothing when they exist. *G15-AC-6.*
 6. **The protected paths and the README.** `.noodlebot/protected-paths` lists `scheduler/loop.sh`, `scheduler/loops.sh`,
    `scheduler/deploy.sh`, `scheduler/run-session.sh`, `scheduler/usage.py`, `plugin/hooks/**`, `.github/**`,
-   `scheduler/testdata/lib/**`, `AGENTS.md`, `scheduler/autogate.py` and `scheduler/reviewer.py`. The README's
+   `scheduler/testdata/lib/**`, `AGENTS.md`, `scheduler/autogate.py`, `scheduler/reviewer.py`,
+   `plugin/skills/node/check-*.py`, `plugin/skills/node/owns.py`, `Makefile`, `scheduler/runtests.sh`,
+   `scheduler/forge-cli.sh` and `scheduler/forge.py` (seventeen globs: the checkers the gate runs, what decides which
+   tests `make test` runs, and the forge files that refuse a session the gate's marks). The README's
    "Auto-merge of node PRs" section gives the owner's setup steps: grant the n00dl3b0t App "Commit statuses: Read and
    write"; turn on "Allow auto-merge" and squash merging in the repository's settings; a ruleset on `main` that
    requires a PR with one approving review, dismisses stale approvals when new commits are pushed, requires the status
@@ -173,7 +176,7 @@ every open PR.
 - **G15-AC-9** — A PR with auto-merge on or its status `success` that gets an owner comment, an owner `CHANGES_REQUESTED` review, `hold` or a new head before the merge gets `pr auto-merge-off` and its marked head's status set to `failure` with the reason; a merged PR gets no call; and on every open PR, spec and adoption PRs included, with the gate on or off for its rules or settings, auto-merge turned on by n00dl3b0t's login and a `noodlebot/auto-gate` `success` at the head that the gate has no record of making get `pr auto-merge-off` and `failure` (`not set by the auto-gate`), auto-merge the owner turned on is left alone, and a pass with an empty `gate/` folder undoes the marks it finds and marks a node PR again only once its five points hold. *Verify:* `sh scheduler/autogate-act.test.sh`.
 - **G15-AC-10** — The loop runs the gate pass each tick: a passing node PR gets auto-merge and the status only after the window, passed by advancing `NOODLEBOT_NOW` between two loop runs (no sleep, no short window), and the fake forge merges it, with one status-log line for the window's start and one for the auto-merge; an owner comment in the window leaves it unmerged and starts a feedback session; a spec PR is never merged; a failing pass is logged and the tick carries on; and without the reviewer's token script and login the loop's calls and status log are unchanged. *Verify:* `sh scheduler/loop-g15.test.sh`; the existing loop tests in the PR's CI run.
 - **G15-AC-11** — On this repository after the owner's setup, a node PR's `autogate.py check` outputs in its states and, once its window ended with the five points holding, its auto-merge turned on, its `noodlebot/auto-gate` status and its merge by GitHub are recorded with the commands and outputs; or, if no node PR reaches the end of its window while G15's PR is open, the `check` outputs of the open node PRs with each one's reason are recorded and the first auto-merge is left to the owner to note on issue #175 (the node does not wait for it). *Verify:* the recorded commands and outputs in the PR.
-- **G15-AC-12** — `.noodlebot/protected-paths` lists exactly the eleven globs of change 6, and the README's "Auto-merge of node PRs" section gives each setup step of change 6, the five points, the window and `SCHED_AUTOGATE_WINDOW`, `hold` and the protected-path list with the always-protected paths, and "Reviewing and merging PRs" no longer says the owner merges node PRs until the auto-gate is built. *Verify:* `sh scheduler/readme-g15.test.sh`.
+- **G15-AC-12** — `.noodlebot/protected-paths` lists exactly the seventeen globs of change 6, and the README's "Auto-merge of node PRs" section gives each setup step of change 6, the five points, the window and `SCHED_AUTOGATE_WINDOW`, `hold` and the protected-path list with the always-protected paths, and "Reviewing and merging PRs" no longer says the owner merges node PRs until the auto-gate is built. *Verify:* `sh scheduler/readme-g15.test.sh`.
 
 ## Risks
 - The gate is only as strict as the reviewer App's approval and the checks. A flaky test makes a PR wait for the owner
@@ -193,3 +196,8 @@ every open PR.
 - The gate's records under the loop's state folder are its word that it made a mark; sessions work only in their
   worktree and never write there.
 - `scheduler/loop.sh` is a protected path, so G15's own PR, and every later change to the gate, waits for the owner.
+- The gate runs the deployed copies of the checkers, so a PR that changes one cannot weaken the check on itself; the
+  checkers, `owns.py`, the `Makefile` and `runtests.sh` are protected because, once merged, such a change would weaken
+  the checks on every later PR. Every node PR that touches one of the seventeen globs (G14's own, for the forge files)
+  waits for the owner. Most node PRs add their test files to the `Makefile`'s `TESTS` (19 of the last 22 node merges
+  on `main` changed the `Makefile`), so while `Makefile` is on the list the gate leaves most node PRs to the owner.
