@@ -443,6 +443,49 @@ ck "S18-AC-10: with no profile file and no attempt record a rebuild records anth
 ck "S18-AC-10: with no profile file and no attempt record --no-write records anthropic, not the reader's profile" \
 	eqout "anthropic" nwstart "$d_nr" SCHED_PROFILE=deepseek
 
+echo "== S18-AC-4/S18-AC-10: a failed attempt with no start is not paired with a later attempt's start"
+# An attempt appends its profiles line and then fails before its first init (the worktree's raw model id the profile
+# does not name), so its raw log holds no start line. The next attempt's start keeps its own profile: live, in memory
+# and rebuilt alike, paired by its place in the raw log, not by the record's order.
+rec_ff=$tmp/rec-ff; d_ff=$tmp/ff
+wt_keep=$wt; wt=$wt_raw
+sess "$rec_ff" "$d_ff" "$fx/normal.jsonl" 0 "" SCHED_PROFILE=deepseek
+wt=$wt_keep
+ck "S18-AC-4: the deepseek attempt whose model value is unknown fails before its harness starts" test "$SESS_RC" = 2
+ck "S18-AC-4: the failed deepseek attempt wrote its profiles line anyway" eqout "deepseek" proffields "$d_ff"
+ck "S18-AC-4: the failed deepseek attempt wrote no start event" test ! -s "$d_ff/session.jsonl"
+sess "$rec_ff" "$d_ff" "$fx/resumed-1.jsonl" 0 "" SCHED_PROFILE=anthropic
+ck "S18-AC-4: a failed deepseek attempt and an anthropic start leave the profiles record deepseek then anthropic" \
+	eqout "deepseek anthropic" proffields "$d_ff"
+ck "S18-AC-4: the live start event of the anthropic start carries anthropic" \
+	eqout "anthropic" startprof "$d_ff/events.jsonl"
+ff_live=$(startprof "$d_ff/events.jsonl" 2>/dev/null)
+ck "S18-AC-10: events --no-write gives the anthropic start's profile, not the failed deepseek attempt's" \
+	eqout "anthropic" nwstart "$d_ff"
+ck "S18-AC-10: a rebuild gives the anthropic start's profile, not the failed deepseek attempt's" \
+	eqout "anthropic" rebuildstart "$d_ff"
+ck "S18-AC-10: after the failed attempt the live and rebuilt start profiles agree" \
+	sh -c '[ "$1" = "$2" ]' sh "$ff_live" "$(startprof "$d_ff/events.jsonl" 2>/dev/null)"
+
+echo "== S18-AC-4/S18-AC-10: a fresh start after the raw log truncation is not paired with the earlier attempt"
+# loop.sh starts a fresh session with `>` on the raw log while run-session.sh appends its profiles line: the earlier
+# attempt's record line must not be paired with the new fresh start.
+rec_fr=$tmp/rec-fr; d_fr=$tmp/fr
+sess "$rec_fr" "$d_fr" "$fx/resumed-1.jsonl" 0 "" SCHED_PROFILE=deepseek
+: >"$d_fr/session.jsonl"
+sess "$rec_fr" "$d_fr" "$fx/resumed-2.jsonl" 0 "" SCHED_PROFILE=anthropic
+ck "S18-AC-4: the truncated state dir's profiles record keeps both attempts (deepseek then anthropic)" \
+	eqout "deepseek anthropic" proffields "$d_fr"
+ck "S18-AC-4: the live start event of the fresh anthropic start carries anthropic" \
+	eqout "anthropic" startprof "$d_fr/events.jsonl"
+fr_live=$(startprof "$d_fr/events.jsonl" 2>/dev/null)
+ck "S18-AC-10: events --no-write gives the fresh start's profile, not the truncated attempt's" \
+	eqout "anthropic" nwstart "$d_fr"
+ck "S18-AC-10: a rebuild gives the fresh start's profile, not the truncated attempt's" \
+	eqout "anthropic" rebuildstart "$d_fr"
+ck "S18-AC-10: after the truncation the live and rebuilt start profiles agree" \
+	sh -c '[ "$1" = "$2" ]' sh "$fr_live" "$(startprof "$d_fr/events.jsonl" 2>/dev/null)"
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
