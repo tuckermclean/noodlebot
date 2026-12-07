@@ -228,6 +228,10 @@ def load_json(path, default=None):
         return default
 
 
+def scalar(v):
+    return isinstance(v, str) or is_int(v)
+
+
 def is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -243,6 +247,8 @@ def validate(rev, diff, prior, ci, checks):
     for k, t in (("summary", str), ("findings", list), ("threads", list), ("owner_decision", list), ("ci", list)):
         if k in rev and not isinstance(rev[k], t):
             probs.append("%s: must be a %s" % (k, "string" if t is str else "list"))
+    if isinstance(rev.get("owner_decision"), list) and not all(isinstance(x, str) and x.strip() for x in rev["owner_decision"]):
+        probs.append("owner_decision: every entry must be non-empty text")
     fl = rev.get("frozen_lines_changed")
     if "frozen_lines_changed" in rev and not ((is_int(fl) and fl >= 0) or fl == "unreadable"):
         probs.append("frozen_lines_changed: must be a count or \"unreadable\"")
@@ -256,6 +262,8 @@ def validate(rev, diff, prior, ci, checks):
         sev = f.get("severity")
         if sev not in SEVERITIES:
             probs.append("%s: severity %r is not one of %s" % (tag, sev, "|".join(SEVERITIES)))
+        elif "job" in f and not scalar(f.get("job")):
+            probs.append("%s: job must be a number or text" % tag)
         if sev in ("blocker", "major"):
             heavy = True
         if not isinstance(f.get("body"), str) or not f.get("body"):
@@ -266,55 +274,67 @@ def validate(rev, diff, prior, ci, checks):
             if not isinstance(path, str) or not is_int(line):
                 probs.append("%s: path and line must be a string and an integer" % tag)
             elif f.get("outside_diff") is not True and line not in diff.get(path, ()):
-                probs.append("%s: %s line %d is not on a diff line (mark it outside_diff)" % (tag, path, line))
+                probs.append("%s: %r line %d is not on a diff line (mark it outside_diff)" % (tag, path, line))
     for what, t in texts:
-        if isinstance(t, str) and any(x.lstrip().startswith("Frozen lines approved") for x in t.split("\n")):
+        if isinstance(t, str) and any(x.lstrip().startswith("Frozen lines approved") for x in t.splitlines()):
             probs.append("%s: a line begins \"Frozen lines approved\", which only the owner's approval writes" % what)
     status = {}
+    prior_ids = {t.get("id") for t in prior if isinstance(t, dict) and isinstance(t.get("id"), str)}
     for t in rev.get("threads", []) if isinstance(rev.get("threads"), list) else []:
         if isinstance(t, dict) and isinstance(t.get("id"), str):
-            if t.get("status") in ("addressed", "outstanding"):
+            if t["id"] not in prior_ids:
+                probs.append("thread %r: not a thread of prior.json" % t["id"])
+            elif t.get("status") in ("addressed", "outstanding"):
                 status[t["id"]] = t["status"]
             else:
-                probs.append("thread %s: status must be addressed or outstanding" % t["id"])
+                probs.append("thread %r: status must be addressed or outstanding" % t["id"])
         else:
             probs.append("threads: an entry has no id")
     for t in prior:
         tid = t.get("id") if isinstance(t, dict) else None
         if isinstance(tid, str) and tid not in status and not any(
                 isinstance(x, dict) and x.get("id") == tid for x in rev.get("threads", []) if isinstance(rev.get("threads"), list)):
-            probs.append("thread %s: no status (addressed or outstanding)" % tid)
+            probs.append("thread %r: no status (addressed or outstanding)" % tid)
     failing = {}
-    for x in (ci.get("failing") or []) if isinstance(ci, dict) else []:
-        if isinstance(x, dict):
+    for x in (ci.get("failing") or []) if isinstance(ci, dict) and isinstance(ci.get("failing") or [], list) else []:
+        if isinstance(x, dict) and scalar(x.get("job")):
             failing[x.get("job")] = x
-    named = {f.get("job") for f in findings if f.get("severity") in ("blocker", "major") and "job" in f}
+        else:
+            probs.append("ci.json: a failing entry has no job id of number or text")
+    named = {f.get("job") for f in findings if f.get("severity") in ("blocker", "major") and "job" in f and scalar(f.get("job"))}
     for j in sorted(named, key=str):
         if j not in failing:
-            probs.append("job %s: a finding names a job that is not failing" % j)
+            probs.append("job %r: a finding names a job that is not failing" % (j,))
     for i, e in enumerate(rev.get("ci", []) if isinstance(rev.get("ci"), list) else [], 1):
         if not isinstance(e, dict):
             probs.append("ci entry %d: not an object" % i)
             continue
-        who = "ci entry %d (check %s, run %s, job %s)" % (i, e.get("check"), e.get("run"), e.get("job"))
-        for k in ("check", "run", "job", "reason"):
-            if e.get(k) in (None, ""):
+        who = "ci entry %d (check %r, run %r, job %r)" % (i, e.get("check"), e.get("run"), e.get("job"))
+        for k in ("check", "run", "job"):
+            if e.get(k) is None or (isinstance(e.get(k), str) and not e.get(k)):
                 probs.append("%s: %s is missing" % (who, k))
+        if not isinstance(e.get("reason"), str) or not e["reason"].strip():
+            probs.append("%s: reason is missing" % who)
         j = e.get("job")
-        if j in (None, ""):
+        if j is None or j == "":
+            continue
+        if not scalar(j):
+            probs.append("%s: job must be a number or text" % who)
             continue
         named.add(j)
         if j not in failing:
-            probs.append("%s: job %s is not a failing job of ci.json" % (who, j))
+            probs.append("%s: job %r is not a failing job of ci.json" % (who, j))
         elif e.get("run") not in (None, "") and e.get("run") != failing[j].get("run"):
-            probs.append("%s: job %s ran in run %s, not %s" % (who, j, failing[j].get("run"), e.get("run")))
+            probs.append("%s: job %r ran in run %r, not %r" % (who, j, failing[j].get("run"), e.get("run")))
+        elif e.get("check") not in (None, "") and e.get("check") != failing[j].get("check"):
+            probs.append("%s: job %r has check %r in ci.json, not %r" % (who, j, failing[j].get("check"), e.get("check")))
     for j, x in sorted(failing.items(), key=lambda kv: str(kv[0])):
         if j not in named:
-            probs.append("job %s: failing CI job (check %s, run %s) is named neither in ci nor by a blocker or major finding"
+            probs.append("job %r: failing CI job (check %r, run %r) is named neither in ci nor by a blocker or major finding"
                          % (j, x.get("check"), x.get("run")))
     if not any(f.get("severity") == "blocker" for f in findings):
         for c in failed_checks(checks):
-            probs.append("check %s: failed (exit not 0) and no blocker finding" % c)
+            probs.append("check %r: failed (exit not 0) and no blocker finding" % c)
     outstanding = [k for k, v in status.items() if v == "outstanding"]
     if verdict in ("approve", "request_changes"):
         want = "request_changes" if heavy or outstanding else "approve"
@@ -330,14 +350,35 @@ def cmd_draft(a):
         with open(a.file, "rb") as f:
             rev_bytes = f.read()
         rev = json.loads(rev_bytes.decode("utf-8"))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         print("review: %s does not parse as JSON: %s" % (a.file, e))
         return 1
     ctx = os.path.join(a.job, "context")
-    prior = load_json(os.path.join(ctx, "prior.json"), [])
-    ci = load_json(os.path.join(ctx, "ci.json"), {})
-    probs = validate(rev, diff_lines(read_text(os.path.join(ctx, "diff.patch"))),
-                     prior if isinstance(prior, list) else [], ci, read_text(os.path.join(ctx, "checks.md")))
+    probs = []
+    got = {}
+    for name in ("ci.json", "prior.json", "checks.md", "diff.patch"):
+        text = read_text(os.path.join(ctx, name))
+        if text is None:
+            probs.append("%s: missing or unreadable in the job's context folder" % name)
+        elif name.endswith(".json"):
+            try:
+                text = json.loads(text)
+            except (ValueError, RecursionError):
+                probs.append("%s: does not parse as JSON" % name)
+                continue
+            if name == "prior.json" and not isinstance(text, list):
+                probs.append("prior.json: must be a list")
+                continue
+            if name == "ci.json" and not isinstance(text, dict):
+                probs.append("ci.json: must be an object")
+                continue
+        got[name] = text
+    if probs:
+        for p in probs:
+            print(p)
+        return 1
+    probs = validate(rev, diff_lines(got["diff.patch"]), got["prior.json"], got["ci.json"], got["checks.md"])
+    probs = [" ".join(p.splitlines()) for p in probs]
     if probs:
         for p in probs:
             print(p)
