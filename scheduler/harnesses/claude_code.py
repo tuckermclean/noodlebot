@@ -143,7 +143,7 @@ def preflight():
         p = _oauth_path()
         if os.access(p, os.R_OK):
             return None
-        return "%s is missing (claude setup-token)" % p
+        return "profile %s: cannot read credential %s (claude setup-token)" % (name, p)
     try:
         prof = _settings(name)
         auth = _auth(name, prof)
@@ -560,8 +560,9 @@ def _read_events(ev):
 
 
 # The raw bytes a line must hold to give an event of that type: a reader that wants only those types does not parse
-# the other lines (the usage readings of a week of logs are a few lines in thousands).
-_MARKERS = {"usage": b"rate_limit_event"}
+# the other lines (the usage readings of a week of logs are a few lines in thousands; a reading's attempt is the start
+# line before it).
+_MARKERS = {"usage": b"rate_limit_event", "start": b'"subtype":"init"'}
 
 
 def _translate_file(state_dir, types=None):

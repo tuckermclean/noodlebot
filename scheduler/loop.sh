@@ -103,8 +103,11 @@
 # status-log event. Settings: PICKUP (default 1; 0 is off), PICKUP_RUNS (runs per 5-hour window across all loops, default 12),
 # PICKUP_CEILING (no run when a usage window is at or above it, default 90%); the pace hold does not stop it, a rejecting window does.
 # Off (PICKUP=0, or `harness.py small` fails, or no pickup.py): one status line at start, and report.py gets no --pickup.
-# Reads ~/.config/noodlebot/oauth-token
-# (CLAUDE_CODE_OAUTH_TOKEN, read by run-session.sh for the session only). Every forge call goes through forge.py (G04), which
+# Sessions run under the inference profile named by SCHED_PROFILE (unset: the built-in anthropic), whose credential the
+# backend's preflight checks at the loop's start (~/.config/noodlebot/oauth-token, or the profile's TOKEN_FILE); the loop
+# keeps the setting in its environment, so every run-session.sh and the throttle's usage.py run inherit it. The
+# session's credential is read by the backend into the child's environment only (CLAUDE_CODE_OAUTH_TOKEN for the
+# built-in profile). Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
 repo=${1:-tuckermclean/themonolith}
@@ -126,7 +129,6 @@ case $root in /*) ;; *) root=$PWD/$root ;; esac
 clone=$root/repos/$rtname
 wtroot=$root/worktrees/$rtname
 state=$root/state/$rtname
-oauth=$HOME/.config/noodlebot/oauth-token
 unset GH_TOKEN   # the forge's credential is the token script's (a caller's GH_TOKEN is used as given); only site.py publish gets one, per call
 export NOODLEBOT_FORGE_REPO=$repo NOODLEBOT_FORGE_TOKEN_SCRIPT=$HOME/.config/noodlebot/token
 # the session scope (S12): run-session.sh puts the first stage in a systemd scope when SCHED_UNITS=1, which says ~/.config/noodlebot/units exists;

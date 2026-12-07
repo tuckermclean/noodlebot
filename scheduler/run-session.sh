@@ -30,7 +30,7 @@ printf '%s\n' "$prof" >"$dir/profile"
 # and a fresh start truncates the raw log back to an earlier attempt's size. A missing or misaligned companion record
 # makes the read pair by order, as before.
 printf '%s %s\n' "$(date +%s)" "$prof" >>"$dir/profiles"
-rawsize=$(wc -c <"$dir/session.jsonl" 2>/dev/null | tr -dc '0-9')
+rawsize=$(wc -c 2>/dev/null <"$dir/session.jsonl" | tr -dc '0-9')
 printf '%s\n' "${rawsize:-0}" >>"$dir/profiles.pos"
 cd "$wt" || { echo 2 >"$dir/session.rc"; exit 2; }
 unset ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN
