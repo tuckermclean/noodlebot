@@ -213,7 +213,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 
 The reviewer is a second GitHub App, separate from n00dl3b0t, so that the approvals it gives to node PRs come from an identity that never writes code. Create it once under your account.
 
-1. Settings: a name of your choice; no webhook (leave Active unchecked); the homepage URL is not used.
+1. Settings: a name of your choice; no webhook (leave Active unchecked); GitHub requires a Homepage URL, and any URL will do (for example the repository's).
 2. Repository permissions: Pull requests read and write.
 3. Repository permissions: Contents, Checks, Commit statuses, Actions, Issues and Metadata read.
 4. Nothing else: no other permission is granted, and nothing but Pull requests is granted write.
@@ -227,7 +227,7 @@ Whose PRs the reviewer reads: n00dl3b0t's own login file `~/.config/noodlebot/lo
 
 No other bot's PR is ever reviewed: the owner reviews dependabot's PRs and other Apps' PRs.
 
-The reviewer's forge profile reads these settings from the environment: `NOODLEBOT_FORGE_PROFILE=reviewer` selects it, `NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT` names the token script and `NOODLEBOT_FORGE_REVIEWER_LOGIN` names the login file; the defaults are the two files above. The reviewer loop itself arrives with S16 and S17.
+The reviewer's forge profile reads these settings from the environment: `NOODLEBOT_FORGE_PROFILE=reviewer` selects it, `NOODLEBOT_FORGE_REVIEWER_LOGIN` names the login file and defaults to `~/.config/noodlebot/reviewer-login`, while `NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT` names the token script and has no default: the caller (the reviewer loop) points it at `~/.config/noodlebot/reviewer-token`. The reviewer loop itself arrives with S16 and S17.
 
 ## How it deploys itself
 
