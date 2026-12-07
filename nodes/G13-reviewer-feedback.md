@@ -9,9 +9,12 @@
 other reviewer item out), the rounds cap (the option `--rounds-max M`, the count `feedback/<N>.rounds` and the hold
 record `feedback/<N>.held` in the state folder) and their lines in the docstring; in `scheduler/loop.sh`, passing
 `--reviewer` with the first line of `~/.config/noodlebot/reviewer-login` to `feedback.py` when that file exists, and
-`--rounds-max` from the setting `SCHED_REVIEW_ROUNDS` (default 3), and their lines in the header comment; the new tests
+`--rounds-max` from the setting `SCHED_REVIEW_ROUNDS` (default 3), and their lines in the header comment; in
+`scheduler/forges/github_review.py`, a line comment's `review` key (GitHub's `pull_request_review_id`, the review the
+comment was posted with), which ties a review to its inline comments; in `scheduler/forges/README.md`, that key's line
+and the `scheduler/feedback.py` rows of the call-site table; the new tests
 `scheduler/feedback-g13.test.sh`, `scheduler/loop-g13.test.sh` and `scheduler/loop-g13-rounds.test.sh` (each under the
-30 s file budget), their lines in the `Makefile`'s `TESTS`, and any fixtures they add under `scheduler/testdata/g13/`.
+30 s file budget; a file split to stay under it is `scheduler/loop-g13-*.test.sh`), their lines in the `Makefile`'s `TESTS`, and any fixtures they add under `scheduler/testdata/g13/`.
 **Resolves:** #259
 
 ## Purpose
