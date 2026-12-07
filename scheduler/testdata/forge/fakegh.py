@@ -895,4 +895,24 @@ def route(w, method, path, qs, body):  # noqa: F811
     return _route_before_g12_thread(w, method, path, qs, body)
 
 
+# --- G12 (the thread read, GitHub's own shape; added, the form above is superseded for every case) ---
+# GitHub's GraphQL gives an Actor's `login` without the REST suffix: a bot's author is {"__typename": "Bot", "login": "rev-app"}
+# (REST and the App's login file say `rev-app[bot]`), a user's {"__typename": "User", "login": "ada"}. So each comment's author in the
+# thread read is that: a login ending in [bot] is a Bot with the suffix stripped, any other a User as it is.
+_route_before_g12_actor = route
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    got = _route_before_g12_actor(w, method, path, qs, body)
+    try:
+        nodes = got["data"]["node"]["comments"]["nodes"] if path == "graphql" else []
+    except (TypeError, KeyError):
+        nodes = []
+    for n in nodes:
+        login = (n.get("author") or {}).get("login") or ""
+        n["author"] = ({"__typename": "Bot", "login": login[:-5]} if login.endswith("[bot]")
+                       else {"__typename": "User", "login": login})
+    return got
+
+
 main()

@@ -44,6 +44,10 @@ for g in a b; do
 	cp -R "$W/bin" "$W/checkout" "$G/p$g/"
 	python3 -I "$td/g12p.py" "$G/p$g" "$real_git" $g >"$G/pout$g" 2>"$G/perr$g" &
 done
+# group c: the thread read in GitHub's shape, the reviewer's own later reply, fail-closed refusals, two profiles in one process
+mkdir -p "$G/pc"
+cp -R "$W/bin" "$W/checkout" "$G/pc/"
+python3 -I "$td/g12q.py" "$G/pc" "$real_git" >"$G/poutc" 2>"$G/perrc" &
 
 python3 -I "$td/g12.py" "$W" "$real_git" >"$G/out" 2>"$G/err"
 cat "$G/out"
@@ -55,5 +59,8 @@ for g in a b; do
 	fails=$((fails + $(grep -c '^FAIL: ' "$G/pout$g")))
 	grep -q '^DONE$' "$G/pout$g" || { echo "FAIL: G12: the reviewer profile's cases (group $g) did not run to their end: $(tail -n 3 "$G/perr$g" | tr '\n' ' ')"; fails=$((fails + 1)); }
 done
+cat "$G/poutc"
+fails=$((fails + $(grep -c '^FAIL: ' "$G/poutc")))
+grep -q '^DONE$' "$G/poutc" || { echo "FAIL: G12: the reviewer profile's cases (group c) did not run to their end: $(tail -n 3 "$G/perrc" | tr '\n' ' ')"; fails=$((fails + 1)); }
 [ "$fails" -eq 0 ] || { echo "forge-g12: $fails check(s) failed"; exit 1; }
 echo "forge-g12: all checks passed"
