@@ -13,6 +13,8 @@ never signals a process, touches a worktree or starts a loop):
   DELETE /v1/repos/<o>/<n>/nodes/<ID>/failed, .../issues/<N>/failed   remove that FAILED, and write a request record
   PUT / DELETE /v1/repos/<o>/<n>/stop     create / remove ~/STOP-<n>, and write a request record
   POST /v1/repos/<o>/<n>/nodes/<ID>/release   write node/<ID>/RELEASE, and a request record
+  POST / DELETE /v1/repos/<o>/<n>/priority/<N>   write state/<n>/priority-requests/<N>, "mark|unmark <UTC time>" (T05; no other record)
+  GET /v1/repos/<o>/<n>/priority          the issues of state/<n>/priority.json
   POST /v1/deploy/retry {"sha": ...}      write $NOODLEBOT_DATA/deploy/retry (the commit must be in deploy/rejected)
   POST /v1/deploy/rollback                write $NOODLEBOT_DATA/deploy/rollback-request (needs deploy/previous)
 A request record is state/<n>/requests/<UTC time>-<counter>.json, {"control", "target", "time"}, written to a temporary
@@ -965,6 +967,78 @@ def c_release(m, req):
                           lambda: put_file(f, now.strftime("%Y-%m-%dT%H:%M:%SZ") + "\n"))
     return accepted("release", "node/" + node, [f, rec],
                     "the loop for %s consumes the release at its next tick and logs what it did" % repo)
+
+
+def listed_priority(sd):
+    """{issue number: marked_at} of state/<n>/priority.json (empty when unreadable)."""
+    c = read_json(os.path.join(sd, "priority.json"))
+    out = {}
+    for i in (c.get("issues") if isinstance(c, dict) and isinstance(c.get("issues"), list) else []):
+        if isinstance(i, dict) and num(i.get("number"), (int,)) is not None:
+            out[i["number"]] = i.get("marked_at") if isinstance(i.get("marked_at"), str) else ""
+    return out
+
+
+def spec_resolves(repo, n):
+    """True when a node spec on origin/main of the clone $data/repos/<name> names issue n on its **Resolves:** line."""
+    clone = os.path.join(root, "repos", repo.split("/", 1)[1])
+    try:
+        r = subprocess.run(["git", "-C", clone, "ls-tree", "--name-only", "origin/main", "nodes/"], capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            return False
+        for f in r.stdout.split("\n"):
+            if not re.fullmatch(r"nodes/[^/]+\.md", f):
+                continue
+            s = subprocess.run(["git", "-C", clone, "show", "origin/main:" + f], capture_output=True, text=True, timeout=20)
+            for l in s.stdout.splitlines():
+                if l.startswith("**Resolves:**") and n in [int(x) for x in re.findall(r"#(\d+)", l)]:
+                    return True
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return False
+
+
+@route(r"/v1/repos/([^/]+/[^/]+)/priority")
+def r_priority(m, req):
+    sd = listed(m.group(1))
+    p = os.path.join(sd, "priority.json")
+    c = read_json(p)
+    return 200, {"issues": [i for i in (c.get("issues") if isinstance(c, dict) and isinstance(c.get("issues"), list) else [])
+                            if isinstance(i, dict) and num(i.get("number"), (int,)) is not None], "modified": mtime(p)}
+
+
+def priority_request(repo, issue, mark):
+    sd = listed(repo)
+    n = int(issue)
+    issue = str(n)   # /priority/007 and /priority/7 are one record
+    listing = listed_priority(sd)
+    if not (os.path.isdir(os.path.join(sd, "issue", issue)) or n in listing or spec_resolves(repo, n)):
+        raise Err(404, "no such issue: " + issue)
+    f = os.path.join(sd, "priority-requests", issue)
+    with CTL_LOCK:
+        w = (read_text(f) or "").split()
+        if len(w) == 2 and w[0] == "mark":
+            marked = True
+        elif len(w) == 2 and w[0] == "unmark":
+            marked = n in listing and listing[n] >= w[1]   # a label put after the unmark counts again
+        else:
+            marked = n in listing
+        if marked == mark:
+            raise Err(409, "issue %s is already %s" % (issue, "priority" if mark else "not priority"))
+        now = utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        put_file(f, "%s %s\n" % ("mark" if mark else "unmark", now))
+    return accepted("priority-mark" if mark else "priority-unmark", "issue/" + issue, [f],
+                    "the loop for %s applies this at the end of its next tick (priority.py sync)" % repo)
+
+
+@route(r"/v1/repos/([^/]+/[^/]+)/priority/([0-9]+)", "POST")
+def c_priority_mark(m, req):
+    return priority_request(m.group(1), m.group(2), True)
+
+
+@route(r"/v1/repos/([^/]+/[^/]+)/priority/([0-9]+)", "DELETE")
+def c_priority_unmark(m, req):
+    return priority_request(m.group(1), m.group(2), False)
 
 
 @route(r"/v1/deploy/retry", "POST")

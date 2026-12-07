@@ -111,7 +111,13 @@ the node starts again on the new spec at its next turn (the log says so when it 
 
 ## Reviewing and merging PRs
 
-- **The bot never merges, approves or pushes to `main`.** You merge (squash).
+- **The owner sets the rules and merges the plan.** Bots never push to `main`, change branch protection or repository
+  settings, or merge a spec or adoption PR. Only the reviewer App may approve or request changes on a PR, and only for
+  the exact head it reviewed. A node PR is merged by the forge's own auto-merge, under the branch protection the owner
+  sets, once the auto-gate holds at its head (the reviewer App's approval at that head is one of its points); the loop
+  only turns auto-merge on. Spec and adoption PRs, and approvals of frozen-test changes, stay the owner's alone. Every
+  result reaches the owner as a PR, a comment or a question.
+- **Until the auto-gate is built** (issue #175), you merge node PRs too (squash), as you merge spec and adoption PRs.
 - **Comment or review on a bot PR** to have it changed: the loop collects your comments and reviews and starts a feedback
   session for that PR, which pushes the change and replies.
 - A node PR that conflicts with `main` gets an update session by itself.
@@ -136,6 +142,7 @@ other.
 | Stop one repository's loop | `touch ~/STOP-<name>` |
 | Let a FAILED node or issue start again | `rm` its `FAILED`, or the API's `DELETE .../failed` ([API](#api)) |
 | Start one node the throttle holds | `POST .../nodes/<ID>/release` ([API](#api)) |
+| Let one issue's work run while the throttle holds | label it `noodlebot-priority`, or `POST .../priority/<issue>` ([API](#api)) |
 | Retry a rejected deploy, or roll back | `POST /v1/deploy/retry`, `POST /v1/deploy/rollback` ([API](#api)) |
 
 - **`loops.sh watch`** (run by that timer) restarts a dead loop and the API with the settings of the last `loops.sh start`,
@@ -185,15 +192,16 @@ At its first start in a repository the loop creates the labels `noodlebot`, `noo
 ### Tuning
 
 Set these in the environment of `scheduler/loops.sh start`; it passes them to each loop (`USAGE_*`, `SCHED_*`, `PICKUP*`
-and `NOODLEBOT_DATA`), for example `USAGE_7D_PACE=1 scheduler/loops.sh start`. Only loops that `start` launches get
+and `NOODLEBOT_DATA`), for example `USAGE_7D_PACE=0 scheduler/loops.sh start`. Only loops that `start` launches get
 them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, then start with the new ones.
 
 | Variable | Default | What it does |
 |---|---|---|
 | `NOODLEBOT_DATA` | `~/.local/share/noodlebot` | The runtime root ([Where things are](#where-things-are)). Every loop and tool must see the same one. |
 | `USAGE_5H_LIMIT` | `0.90` | **The throttle:** no new session starts while the 5-hour usage window is projected to pass this by its reset. Running sessions are never stopped. |
-| `USAGE_7D_PACE`, `USAGE_7D_MARGIN` | off, `0.10` | `USAGE_7D_PACE=1` also holds while the 7-day window is more than the margin ahead of pace. |
+| `USAGE_7D_PACE`, `USAGE_7D_MARGIN` | `1` (on), `0.10` | The throttle also holds while the 7-day window is more than the margin ahead of pace; `USAGE_7D_PACE=0` turns that weekly pace hold off. |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
+| label `noodlebot-priority` | none | Not a variable: the owner's label on an issue lets that issue's units (triage, nodes, feedback, updates) start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace). Priority passes only the soft holds. It does not pass a rejected window, the 5-hour `allowed_warning` hold, `SCHED_MAX` or the machine budget. With `SCHED_RAMP=0` priority changes nothing. |
 | `SCHED_RAMP`, `SCHED_START_GAP` | `1`, the tick | The start queue: new sessions start one per gap across all loops (triages, updates and resumes first). `SCHED_RAMP=0` starts every ready unit at once. |
 | `SCHED_STARVE` | `21600` | A unit waiting longer than this (seconds) goes first. |
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
@@ -225,7 +233,7 @@ the [API](#api); `deploy.sh` carries them out at its next run. Its log is `state
 | You see | It means | Do |
 |---|---|---|
 | `FAILED` in a unit's folder (`node/<ID>/`, `issue/<N>/`, `pr/<N>/`) | It gave up: for example its session exited twice without a PR or question, or its PR was closed without merging. The file says why and what to do. | Do what the file says (look at the folder's `session.stderr` for a session that failed), then delete `FAILED` (2 fresh starts). |
-| `HOLDING: ...` in `nbctl.py status`, `throttle engaged` in the status log | The throttle: the 5-hour window is projected past the limit, a usage window is rejected, or (with `USAGE_7D_PACE=1`) the week is ahead of pace. New sessions wait; running ones go on. | Wait for the window to reset, or release one node. |
+| `HOLDING: ...` in `nbctl.py status`, `throttle engaged` in the status log | The throttle: the 5-hour window is projected past the limit, a usage window is rejected, or the week is ahead of pace (unless `USAGE_7D_PACE=0`). New sessions wait; running ones go on. | Wait for the window to reset, or release one node. |
 | A session that hit the usage limit | It's resumed by itself after the reset. | Nothing. |
 | `not deployed: ... fails CI` / `make test` | A new noodlebot commit failed its check; the old code still runs. | Fix `main`, or re-run its CI and retry the deploy. |
 | `loop not running` in `loops.sh status` | It stopped (a STOP file, or it crashed). | Remove `~/STOP` if it exists, then `scheduler/loops.sh start` (it removes a stale `~/STOP-<name>` itself). |
@@ -274,6 +282,7 @@ loops. Every answer is JSON with `"version": 1`, except the event stream.
 **Reads** (GET):
 
 - `/v1/repos`, `/v1/repos/<owner>/<name>`, and under it `/nodes`, `/nodes/<ID>`, `/sessions`, `/prs`, `/issues`.
+- `/v1/repos/<owner>/<name>/priority`: the priority issues.
 - `/v1/throttle`, `/v1/deploy`: the usage throttle; the deployed commit, rollback point, last deploy and rejections.
 - `/v1/schema/<resource>`: the JSON schema of a resource.
 - `/v1/events`: a `text/event-stream` (not JSON) of status-log events. `?repo=<owner>/<name>` limits it to one repository;
@@ -284,11 +293,16 @@ record in `state/<name>/requests/`), and is carried out at the loop's next tick 
 no loop and signals no process. They answer 202 when accepted, 404 for an unknown repository, node, issue or commit,
 409 when there's nothing to do. The loop logs each loop control as a status-log event.
 
+The priority control is the exception: it writes `state/<name>/priority-requests/<issue>` instead of a `requests/`
+record, and is not a status-log event. A DELETE ends the issue's mark however it was made: a label left on counts
+again only when it is added again. An issue the API answers 404 for is marked with the label instead.
+
 | Control | Request (under `/v1/repos/<owner>/<name>` unless it starts with `/v1/deploy`) |
 |---|---|
 | Delete a node's or an issue's `FAILED` | `DELETE /nodes/<ID>/failed`, `DELETE /issues/<N>/failed` |
 | Stop a repository's loop; allow it again | `PUT /stop`, `DELETE /stop` (`~/STOP-<name>`; allowing doesn't start it: `loops.sh start` does) |
 | Start one node the throttle holds, once | `POST /nodes/<ID>/release` |
+| List the priority issues; mark one as priority, or end its mark | `GET /priority`, `POST /priority/<issue>`, `DELETE /priority/<issue>` (the loop applies it at its next tick; the mark counts as the owner's, with no label) |
 | Retry a rejected commit | `POST /v1/deploy/retry` with `{"sha": "<commit>"}` |
 | Roll back to the rollback point | `POST /v1/deploy/rollback` |
 
@@ -299,6 +313,9 @@ In full (with `S=~/.local/share/noodlebot/api.sock` and `R=http://localhost/v1/r
     curl --unix-socket $S -X PUT $R/stop
     curl --unix-socket $S -X DELETE $R/stop
     curl --unix-socket $S -X POST $R/nodes/<ID>/release
+    curl --unix-socket $S -X GET $R/priority
+    curl --unix-socket $S -X POST $R/priority/<issue>
+    curl --unix-socket $S -X DELETE $R/priority/<issue>
     curl --unix-socket $S -X POST -d '{"sha": "<commit>"}' http://localhost/v1/deploy/retry
     curl --unix-socket $S -X POST http://localhost/v1/deploy/rollback
 
