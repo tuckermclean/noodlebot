@@ -107,7 +107,10 @@
 # backend's preflight checks at the loop's start (~/.config/noodlebot/oauth-token, or the profile's TOKEN_FILE); the loop
 # keeps the setting in its environment, so every run-session.sh and the throttle's usage.py run inherit it. The
 # session's credential is read by the backend into the child's environment only (CLAUDE_CODE_OAUTH_TOKEN for the
-# built-in profile). Every forge call goes through forge.py (G04), which
+# built-in profile). A session idle by the usage limit is resumed only on its own profile: one recorded on another
+# profile than the selected one is stopped as a limit exit (its start given back) and restarts fresh on the selected
+# profile through the stopped session's resume path, with one status line naming it and both profiles (S18-AC-11).
+# Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
 repo=${1:-tuckermclean/themonolith}
@@ -173,6 +176,9 @@ ids() { sed -n 's#^node/\([A-Z][0-9][0-9]\)-.*#\1#p' | sort -u | tr '\n' ' '; }
 starts_of() { cat "$1/starts" 2>/dev/null || echo 0; }
 set_starts() { echo "$2" >"$1/starts"; }
 pf=$(python3 -I -B "$nb/scheduler/harness.py" preflight 2>&1) || { echo "loop.sh: $pf" >&2; exit 2; }
+# The selected inference profile (S18): SCHED_PROFILE, unset meaning the built-in anthropic (the backend's resolution;
+# preflight above refused an unknown or credential-less one). The resume guard compares each idle session with this.
+sel_profile=${SCHED_PROFILE:-anthropic}
 # The harness's capabilities, read once per loop start; each one lacking is said once and its feature is off.
 hname=${SCHED_HARNESS:-claude-code}
 caps_failed=0
@@ -441,9 +447,10 @@ alive() {
 #           (an unparseable last line makes the last line unknown)
 #   starts  print the number of session starts in the log
 #   cutoff  exit 0 if the harness stopped background tasks still running after the last turn
+#   profile print the profile of the last start event, else the session's profile file, else anthropic (S18-AC-11)
 hev() {
 	python3 -I -B -c '
-import sys
+import os, sys
 sys.path.insert(0, sys.argv[1])
 import harness
 mode, evs = sys.argv[2], harness.events(sys.argv[3])
@@ -453,6 +460,17 @@ if mode == "starts":
     print(sum(1 for e in evs if e.get("type") == "start")); sys.exit(0)
 if mode == "cutoff":
     sys.exit(0 if any(e.get("type") == "cutoff" for e in evs) else 1)
+if mode == "profile":
+    p = None
+    for e in evs:
+        if e.get("type") == "start": p = e.get("profile")
+    if not p:
+        try:
+            with open(os.path.join(sys.argv[3], "profile"), encoding="utf-8") as f:
+                p = f.read().strip()
+        except OSError:
+            p = ""
+    print(p or "anthropic"); sys.exit(0)
 if mode == "limit":
     u = r = None
     for e in evs:
@@ -735,10 +753,13 @@ stop_idle() {
 # was over 2 minutes ago and has not been resumed for that reset time, is stopped and its conversation
 # resumed (claude -p --resume) in the same worktree, appending to the same log; no start is counted.
 # With no session id to resume, it is stopped and ends as a limit exit (ended); live is kept in step.
+# A session recorded on another profile than the loop's selected one is never resumed: it is stopped as a limit
+# exit (ended, its start given back) and the selected profile's fresh start takes it with the usage-limit prompt
+# (S18-AC-11).
 # With the start queue (SCHED_RAMP=1) such a session is a waiting unit (want, kind resumed) and is left
 # untouched; resume_idle <saw> <dir> then does it, when turn.py grants the turn (returns 1 if it failed).
 resume_idle() {
-	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why
+	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp
 	[ "$throttled" = 1 ] && [ "$ramp" != 1 ] && return
 	for f in "$state"/node/*/session.pid "$state"/issue/*/session.pid "$state"/pr/*/session.pid "$state"/adopt/*/session.pid; do
 		[ -e "$f" ] || continue
@@ -757,6 +778,23 @@ resume_idle() {
 		fi
 		[ -z "$only" ] || [ "$d" = "$only" ] || continue
 		name=$(task_name "$d")
+		# S18-AC-11: a conversation recorded on another profile than the loop's selected one is not resumed: it is
+		# stopped as a limit exit (its start given back), and S04's fresh-start path then starts it on the selected
+		# profile with the usage-limit resume prompt; one status line names it and both profiles.
+		sp=$(hev profile "$d" 2>/dev/null) || sp=anthropic
+		if [ "$sp" != "$sel_profile" ]; then
+			stop_idle "$d" "$p" || { note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue; }
+			wait "$p" 2>/dev/null
+			nl=()
+			for e in "${live[@]}"; do [ "${e#* }" = "$id" ] || nl+=("$e"); done
+			live=("${nl[@]}")
+			say "$saw; session $name was recorded on profile $sp but the loop selects profile $sel_profile: not resumed; it restarts fresh on $sel_profile"
+			: >"$d/force-limit"
+			ended "$d" "$saw"
+			{ [ "$triaging" = "$id" ] || [ "$triaging" = "adopt-$(basename "$d")" ]; } && triaging=''
+			[ -n "$only" ] && return 1
+			continue
+		fi
 		mapfile -d '' -t a <"/proc/$p/cmdline"
 		wt=$(readlink "/proc/$p/cwd")
 		stop_idle "$d" "$p" || { note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue; }
