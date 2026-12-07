@@ -559,10 +559,11 @@ def _read_events(ev):
         return []
 
 
-# The raw bytes a line must hold to give an event of that type: a reader that wants only those types does not parse
-# the other lines (the usage readings of a week of logs are a few lines in thousands; a reading's attempt is the start
-# line before it).
-_MARKERS = {"usage": b"rate_limit_event", "start": b'"subtype":"init"'}
+# What a raw line must hold to give an event of that type (a bytes pattern searched in the line): a reader that wants
+# only those types does not parse the other lines (the usage readings of a week of logs are a few lines in thousands; a
+# reading's attempt is the start line before it). The start marker tolerates the spacing a JSON writer may put around
+# the colon, not only the CLI's compact spelling.
+_MARKERS = {"usage": re.compile(rb"rate_limit_event"), "start": re.compile(rb'"subtype"\s*:\s*"init"')}
 
 
 def _translate_file(state_dir, types=None):
@@ -577,7 +578,7 @@ def _translate_file(state_dir, types=None):
             for line in f:
                 start = size
                 size += len(line)
-                if marks is not None and not any(m in line for m in marks):
+                if marks is not None and not any(m.search(line) for m in marks):
                     continue
                 out.extend(translate(line.decode("utf-8", "replace"), profile, start))
     except OSError:
