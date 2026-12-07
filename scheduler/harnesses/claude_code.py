@@ -241,14 +241,50 @@ def _session_env(worktree):
 
 
 def _event_profile(state_dir):
-    """The profile a start event in <state-dir> belongs to: the profile file run-session.sh writes before the harness
-    starts, else this process's resolved profile."""
+    """The profile the live recorder's start events belong to: the profile file run-session.sh writes before the harness
+    starts, else this process's resolved profile (this process is the attempt, not a reader of another log)."""
     try:
         with open(os.path.join(state_dir, "profile"), encoding="utf-8") as f:
             name = f.read().strip()
     except OSError:
         name = ""
     return name or profile_name()
+
+
+def _attempt_profiles(state_dir):
+    """The unit's profiles record in attempt order: the second field of each "<time> <profile>" line that
+    run-session.sh appends before each harness start (S18-AC-4). A missing record is no attempts."""
+    out = []
+    try:
+        with open(os.path.join(state_dir, "profiles"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                fields = line.split()
+                if len(fields) >= 2:
+                    out.append(fields[1])
+    except OSError:
+        pass
+    return out
+
+
+def _start_profile_source(state_dir):
+    """A callable giving each start event of a rebuild or a reader its profile, in log order: the profiles record's
+    attempts first, then the state dir's profile file, else anthropic. The caller's SCHED_PROFILE never re-tags a log
+    (S18-AC-10)."""
+    names = _attempt_profiles(state_dir)
+    seen = [0]
+
+    def source():
+        i = seen[0]
+        seen[0] = i + 1
+        if i < len(names):
+            return names[i]
+        try:
+            with open(os.path.join(state_dir, "profile"), encoding="utf-8") as f:
+                name = f.read().strip()
+        except OSError:
+            name = ""
+        return name or "anthropic"
+    return source
 
 
 # --- the translation of one raw line into events ------------------------------------------------------------------
@@ -296,7 +332,8 @@ def _num(v):
 
 def translate(line, profile=None):
     """The events of one raw line (str), as dicts. Pure: the same line gives the same events live and rebuilt. profile
-    (S18): the profile a start event carries; None leaves it out (the callers that have none, as before). A line that
+    (S18): the profile a start event carries, or a callable giving the next start event's (the read paths pair the
+    attempt record in log order); None leaves it out (the callers that have none, as before). A line that
     cannot be decoded or translated for any reason (nested too deeply to parse, say) is a "garbled" event."""
     try:
         return _translate(line, profile)
@@ -318,8 +355,9 @@ def _translate(line, profile=None):
     sub = bool(d.get("parent_tool_use_id"))
     if kind == "system" and d.get("subtype") == "init" and d.get("session_id"):
         e = {"t": t, "type": "start", "session": d["session_id"]}
-        if profile:
-            e["profile"] = profile
+        p = profile() if callable(profile) else profile
+        if p:
+            e["profile"] = p
         out.append(e)
     elif kind == "system" and d.get("subtype") == "task_notification" and (d.get("task_id") or d.get("tool_use_id")):
         out.append({"t": t, "type": "task_done", "ids": [x for x in (d.get("task_id"), d.get("tool_use_id")) if x]})
@@ -452,7 +490,7 @@ def _lock(state_dir, block):
 
 def _build(state_dir, limit=None):
     raw, ev, pos, err = _paths(state_dir)
-    profile = _event_profile(state_dir)
+    profile = _start_profile_source(state_dir)
     parts, size = [], 0
     with open(raw, "rb") as f:
         for line in f:
@@ -501,7 +539,7 @@ def _translate_file(state_dir, types=None):
     """The events of the raw log, translated in memory (no file is written, no lock taken); None without a raw log."""
     raw, _, _, err = _paths(state_dir)
     marks = [_MARKERS[t] for t in types] if types and all(t in _MARKERS for t in types) else None
-    profile = _event_profile(state_dir)
+    profile = _start_profile_source(state_dir)
     out = []
     try:
         with open(raw, "rb") as f:
