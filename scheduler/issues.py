@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Issues the owner hands to the bot: open issues labelled `noodlebot`, triaged with /noodlebot:triage.
 
-  issues.py next --repo OWNER/NAME --state DIR [--owner LOGIN] [--no-priority]   print the first issue to triage, or nothing
+  issues.py next --repo OWNER/NAME --state DIR [--owner LOGIN] [--no-priority] [--scope VALUE]
+                                                                 print the first issue to triage, or nothing
   issues.py done --repo OWNER/NAME --number N                    swap `noodlebot` for `noodlebot-triaged`
 
 `next` skips an issue unless the repository owner added the label (checked in the issue's events,
@@ -9,6 +10,10 @@ so a collaborator, a template or a workflow cannot hand work to the bot), and sk
 $NOODLEBOT_DATA/state/<repo>/issue/<N>/ holds FAILED or an unanswered QUESTION.md. Of the issues left, it prints the first one
 <state>/priority.json lists (T05: the owner's priority marks, oldest first), else the oldest; a missing or unreadable
 priority.json means no priority, and so does --no-priority (the loop's start queue off: SCHED_RAMP=0).
+--scope VALUE (S20) is the raw SCHED_SCOPE_ISSUES: the loop passes it only when the variable is set, so an absent
+option is today's path. A present option is fail-closed (scope.py's parse rules: empty, whitespace-only or no valid
+number holds every candidate) and skips an issue outside the allowlist, which stays open, labelled and queued for a
+later scope.
 `next` also writes every non-PR issue it read to <state>/issues.json (number, title, whether the owner labelled it; a held issue is written with "labelled": null, gh is not asked about it). The forge is reached through forge.py (the token script named by $NOODLEBOT_FORGE_TOKEN_SCRIPT, or a GH_TOKEN in the environment); stdlib only.
 """
 import argparse, json, os, sys, tempfile, time
@@ -16,6 +21,7 @@ import argparse, json, os, sys, tempfile, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import forge   # the one interface to the code forge (G04)
+import scope   # the work scope: SCHED_SCOPE_ISSUES (S20)
 
 LABEL, DONE = "noodlebot", "noodlebot-triaged"
 
@@ -71,12 +77,15 @@ def main():
     p.add_argument("--owner", default="")
     p.add_argument("--number", type=int)
     p.add_argument("--no-priority", action="store_true")   # priority.json is not read
+    p.add_argument("--scope")   # the raw SCHED_SCOPE_ISSUES; absent when the loop would not pass it (only unset)
     a = p.parse_args()
     owner = a.owner or a.repo.split("/")[0]
     if a.cmd == "next":
         f = forge.open(a.repo)
         issues = f.issue_list(label=LABEL, state="open", oldest_first=True)
-        first, seen, ok = None, [], set()   # ok: the issues waiting for a triage
+        allow = scope.parse_value(a.scope)[0] if a.scope is not None else None
+        # allow: None = the option is absent (today's path, no scope consulted); [] = hold every candidate
+        first, seen, ok = None, [], set()   # ok: the issues waiting for a triage, in scope
         for i in issues:
             if i["is_pr"]:
                 continue
@@ -91,7 +100,7 @@ def main():
                 print("issues.py: %s" % e, file=sys.stderr)   # after the issue to print: only the cache loses this entry
                 continue
             seen.append({"number": i["number"], "title": i["title"], "labelled": lab})
-            if lab:
+            if lab and (allow is None or i["number"] in allow):
                 ok.add(i["number"])
                 if first is None:
                     first = i["number"]
