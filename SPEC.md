@@ -79,6 +79,15 @@ way.
   only makes sense for one backend (the GitHub App token script, gist publishing and the Pages
   workflow, Claude Code's plugin manifest and hook wiring, the parsing of stream-json) lives in that
   backend, and core turns a capability off, with one logged line, when the loop's backend lacks it.
+- **Inference profiles** (nodes S18–S22). A session runs under a named inference profile: the built-in `anthropic`
+  profile is the OAuth token and settings of a plain deployment, and a configured profile
+  (`~/.config/noodlebot/profiles/<name>`) names an Anthropic-compatible endpoint, its credential and its model aliases
+  (the first is `deepseek`, and a local endpoint may follow). `SCHED_PROFILE` pins one profile; `SCHED_PROFILES` gives
+  the order automatic failover tries. Capacity is accounted per profile (usage windows and their observation age,
+  availability, cooldowns, concurrency, metered spend under a finite spending policy), a hard limit makes a profile
+  ineligible for new work while its worktree, commits and evidence stay, and a different profile restarts the work
+  without the previous conversation. Every session records its profile, and `SCHED_SCOPE_ISSUES` limits starts to an
+  allowlist of owner-approved issues. Credentials stay outside the repositories, in `~/.config/noodlebot/`.
 
 ## 3. Node spec template
 
