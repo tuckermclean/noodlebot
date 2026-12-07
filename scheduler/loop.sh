@@ -110,6 +110,16 @@
 # built-in profile). A session idle by the usage limit is resumed only on its own profile: one recorded on another
 # profile than the selected one is stopped as a limit exit (its start given back) and restarts fresh on the selected
 # profile through the stopped session's resume path, with one status line naming it and both profiles (S18-AC-11).
+# Work scope (S20): SCHED_SCOPE_ISSUES is a comma- or space-separated allowlist of positive issue numbers (each with
+# an optional '#'). Only an unset setting means no scope; one present but empty or whitespace-only, or malformed with
+# no valid number, holds every start (fail closed) with one status line naming it, and a malformed token beside a
+# valid number is ignored with one line. scope.py parses it once at the loop's start and owns the U01 home-issue
+# mapping; the setting stays in the loop's environment, and the loop passes --scope to issues.py only when it is set.
+# With a scope, the loop asks scope.py decide before a unit enters the waiting list, takes a turn, starts, uses a
+# RELEASE marker or starts as a priority, and before resume_idle resumes a limit-idle session. An out-of-scope unit
+# is not listed, takes no turn, is not started or resumed and writes no FAILED; a RELEASE marker on an out-of-scope
+# node is left in place. One status line per unit per streak says the scope holds it; a labelled issue issues.py next
+# skipped is named from state/issues.json.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -204,6 +214,177 @@ signature=$(sh "$here/version.sh" --signature "$nb" 2>/dev/null) || signature=
 [ -n "$signature" ] || signature="— n00dl3b0t unknown"
 { echo "$version" >"$state/version.tmp" && mv "$state/version.tmp" "$state/version"; } 2>/dev/null || say "could not write $state/version"
 say "loop started for $spec, version $version"
+# Work scope (S20): SCHED_SCOPE_ISSUES, parsed once per loop start. Only unset means no scope: without it no scope
+# function is consulted below and every path is today's. A setting present but empty, whitespace-only or with no valid
+# number holds every start (scope state hold); scope.py's one stderr line per such setting (and per ignored malformed
+# token beside a valid number) is one status line. shold keeps the units whose held line was said (one per streak);
+# sseen marks the units a tick consulted, so scope_tidy can forget the ones that are gone. scope.py owns the U01
+# home-issue mapping: the loop only names the unit in its kinds and flags (triage, node, spec-pr, node-pr, feedback,
+# adopt, and a resume's dir), never the mapping itself.
+scope_set=0 scope_state=off scope_head='' scope_sigv=''
+declare -A shold=() sseen=() sdec=()
+if [ -n "${SCHED_SCOPE_ISSUES+x}" ]; then
+	export SCHED_SCOPE_ISSUES   # the setting stays in the loop's environment for its children (issues.py, pickup.py, ...)
+	scope_set=1
+	scope_out=$(python3 -I -B "$here/scope.py" parse --value "$SCHED_SCOPE_ISSUES" 2>"$state/scope-parse.err")
+	scope_rc=$?
+	if [ -s "$state/scope-parse.err" ]; then
+		while IFS= read -r scope_line; do [ -z "$scope_line" ] || say "$scope_line"; done <"$state/scope-parse.err"
+	fi
+	rm -f "$state/scope-parse.err"
+	if [ "$scope_rc" != 0 ]; then
+		scope_state=hold; say "could not parse SCHED_SCOPE_ISSUES; every start is held"
+	elif [ "$scope_out" = hold ]; then
+		scope_state=hold
+	elif [ "${scope_out#scope }" != "$scope_out" ]; then
+		scope_state=on
+	else
+		scope_set=0   # "unset" (not reachable while the variable is set): no scope
+	fi
+fi
+
+# scope_sig: what a decision depends on: origin/main (a node's Resolves line, a spec's presence), the recorded Build
+# issues, an adoption's issue and the open PR branches. A cached decision is reused while it is unchanged; scope.py
+# is one process per unit, so this keeps the tick's processes near the baseline.
+scope_sig() {
+	local f line s=$scope_head
+	for f in "$state"/node/*/issue "$state"/adopt/scaffold/issue "$state"/pr/*/node; do
+		[ -e "$f" ] || continue
+		line=''; IFS= read -r line <"$f" 2>/dev/null || :
+		s+="|$f=$line"
+	done
+	if [ -e "$state/open-prs.tsv" ]; then
+		while IFS= read -r line; do s+="|pr=$line"; done <"$state/open-prs.tsv"
+	fi
+	printf '%s' "$s"
+}
+
+# scope_decide <kind> [<scope.py decide flags>]: sets REPLY to in/out; a failure holds the unit (fail closed). Only
+# asked with the setting, and never in the hold state (the parse already holds every unit). A decision is cached
+# (sdec) while scope_sig is unchanged: the same unit is asked at its waiting list and again at its start.
+scope_decide() {
+	local kind=$1 ck out; shift
+	ck="$kind $*|$scope_sigv"
+	if [ -n "${sdec[$ck]+x}" ]; then REPLY=${sdec[$ck]}; return 0; fi
+	if [ "$scope_state" != on ]; then REPLY=out; sdec[$ck]=$REPLY; return 0; fi
+	if ! out=$(python3 -I -S -B "$here/scope.py" decide --value "$SCHED_SCOPE_ISSUES" --kind "$kind" --clone "$clone" --state "$state" "$@" 2>>"$state/report.log"); then
+		REPLY=out; sdec[$ck]=$REPLY; return 0
+	fi
+	if [ "$out" = in ]; then REPLY=in; else REPLY=out; fi
+	sdec[$ck]=$REPLY
+}
+
+# scope_resume <dir>: the decision for the unit whose limit-idle session lives in <dir>. A resumed node's home is the
+# issue its state records (its Build issue when origin/main has no spec for it): the session is already that node's
+# work, so it follows that issue's membership (scope.py home), not the fresh-start rule that a node with no Resolves
+# line is out.
+scope_resume() {
+	local d=$1 ck id home b
+	ck="resume|$d|$scope_sigv"
+	if [ -n "${sdec[$ck]+x}" ]; then REPLY=${sdec[$ck]}; return 0; fi
+	case $d in
+	"$state"/node/*)
+		id=$(basename "$d")
+		home=$(python3 -I -S -B "$here/scope.py" home --kind node --node "$id" --clone "$clone" --state "$state" 2>>"$state/report.log") || home=
+		if [ -n "$home" ]; then scope_decide triage --issue "$home"; else REPLY=out; fi ;;
+	"$state"/issue/*) scope_decide triage --issue "$(basename "$d")" ;;
+	"$state"/pr/*)
+		id=$(basename "$d")
+		if [ -e "$d/node" ]; then
+			home=$(python3 -I -S -B "$here/scope.py" home --kind node-pr --node "$(cat "$d/node")" --clone "$clone" --state "$state" 2>>"$state/report.log") || home=
+			if [ -n "$home" ]; then scope_decide triage --issue "$home"; else REPLY=out; fi
+		else
+			b=$(awk -v n="$id" '$1 == n { r = $2 } END { print r }' "$state/open-prs.tsv" 2>/dev/null) || b=
+			[ -n "$b" ] || b=$(sed -n 's/^Branch:[[:space:]]*//p' "$state/pr/$id/FEEDBACK.md" 2>/dev/null | head -n1) || b=
+			scope_decide spec-pr --branch "$b"
+		fi ;;
+	"$state"/adopt/*) scope_decide adopt ;;
+	*) REPLY=out ;;
+	esac
+	sdec[$ck]=$REPLY
+}
+
+# scope_spec <want spec>: sets REPLY to in/out for a unit the loop names in a want/spec string.
+scope_spec() {
+	local t a b c d e
+	IFS='|' read -r t a b c d e <<<"$1"
+	case $t in
+	triage) scope_decide triage --issue "$a" ;;
+	node) scope_decide node --node "$a" ;;
+	adopt) scope_decide adopt ;;
+	update)
+		if [ -n "$e" ]; then scope_decide node-pr --node "$e"; else scope_decide spec-pr --branch "$b"; fi ;;
+	fbspec) scope_decide feedback --branch "$b" ;;
+	fbnode) scope_decide feedback --node "$a" ;;
+	resume) scope_resume "$a" ;;
+	*) REPLY=out ;;
+	esac
+}
+
+# scope_check <key> <name> <spec>: 0 when the unit may go on (no scope, or in scope: its streak is cleared); 1 when
+# the scope holds it, with one status line per unit per streak. Every gate of the loop asks this.
+scope_check() {
+	[ "$scope_set" = 1 ] || return 0
+	sseen[$1]=1
+	scope_spec "$3"
+	if [ "$REPLY" = in ]; then unset "shold[$1]"; return 0; fi
+	[ -n "${shold[$1]:-}" ] && return 1
+	shold[$1]=1
+	say "${saw:+$saw; }$2: the work scope holds it"
+	return 1
+}
+
+# scope_hb: with the work scope, the loop is alive while it asks for a turn, but a loaded tick, or a run of the
+# allowlisted units starting in one tick, can outlast turn.py's liveness window (three SCHED_TICKs). Refresh a stale
+# heartbeat so the machine's queue still sees this loop. A scope-only path: without the setting the heartbeat is
+# today's, one write at each tick's start.
+scope_hb() {
+	local h
+	[ "$scope_set" = 1 ] && [ "${#wlist[@]}" -gt 0 ] || return 0
+	h=$(cat "$state/heartbeat" 2>/dev/null) || h=0
+	case $h in '' | *[!0-9]*) h=0 ;; esac
+	[ $(( $(date +%s) - h )) -lt $(( 3 * tick_s )) ] || { date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"; }
+	return 0
+}
+
+# scope_tidy: a unit the scope held that no gate consulted this tick is gone; forgetting it starts its streak anew if
+# it returns.
+scope_tidy() {
+	local k
+	[ "$scope_set" = 1 ] || return 0
+	for k in "${!shold[@]}"; do
+		case $k in '#'*) continue ;; esac   # scope_triage_issues clears these when issues.json is re-read
+		[ -n "${sseen[$k]:-}" ] || unset "shold[$k]"
+	done
+	sseen=()
+}
+
+# scope_triage_issues: issues.py next skips an out-of-scope labelled issue before the loop sees it, so the loop says
+# its line from state/issues.json, which lists every issue next read (number, title, labelled true/false).
+scope_triage_issues() {
+	local n k seen=''
+	[ "$scope_set" = 1 ] || return 0
+	[ -s "$state/issues.json" ] || return 0
+	while IFS= read -r n; do
+		[ -n "$n" ] || continue
+		seen+=" #$n "
+		scope_check "#$n" "#$n" "triage|$n"
+	done < <(python3 -I -B -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0)
+for i in d.get("issues") or []:
+    if isinstance(i, dict) and i.get("labelled") is True and isinstance(i.get("number"), int):
+        print(i["number"])' "$state/issues.json" 2>/dev/null)
+	# An issue that left issues.json is gone: its streak starts anew if it returns. A tick that does not run
+	# issues.py next never reaches here, so scope_tidy leaves a triage streak it did not re-check alone.
+	for k in "${!shold[@]}"; do
+		case $k in '#'*) case " $seen " in *" $k "*) ;; *) unset "shold[$k]" ;; esac ;; esac
+	done
+	return 0
+}
 if [ -n "${SCHED_MACHINE_MAX:-}" ] && mc=$(python3 -I "$here/turn.py" count --root "$root" --repo "$rtname" 2>/dev/null); then
 	mc=${mc#* of }   # "<n> of <N> sessions ...": N is 0 without a budget
 	awk -v m="${mc%% *}" 'BEGIN { exit !(m + 0 > 0) }' && mmax=1
@@ -770,14 +951,17 @@ resume_idle() {
 		read -r reset sid <<<"$rs"
 		[ $(($(date +%s) - reset)) -gt 120 ] || continue
 		[ "$(cat "$d/resumed" 2>/dev/null)" = "$reset" ] && continue
-		# without resume the session is not a waiting unit: it is ended below as a limit exit, restarting as a new start
+		# without resume the session is not a waiting unit: it is ended below as a limit exit, restarting as a new start.
+		# The scope holds it before it is handed to the start queue or resumed directly (S20-AC-11): left exactly as it
+		# is, not stopped, not ended, no FAILED, one status line per streak.
+		case $d in "$state"/issue/*) k="#$id" ;; "$state"/pr/*) k="PR#$id" ;; "$state"/adopt/*) k="adopt-$(basename "$d")" ;; *) k=$id ;; esac
+		name=$(task_name "$d")
+		scope_check "$k" "$name" "resume|$d" || continue
 		if [ "$ramp" = 1 ] && [ -z "$only" ] && has_cap resume; then
-			case $d in "$state"/issue/*) k="#$id" ;; "$state"/pr/*) k="PR#$id" ;; "$state"/adopt/*) k="adopt-$(basename "$d")" ;; *) k=$id ;; esac
 			want "$k" resumed - "$d" "resume|$d"
 			continue
 		fi
 		[ -z "$only" ] || [ "$d" = "$only" ] || continue
-		name=$(task_name "$d")
 		# S18-AC-11: a conversation recorded on another profile than the loop's selected one is not resumed: it is
 		# stopped as a limit exit (its start given back), and S04's fresh-start path then starts it on the selected
 		# profile with the usage-limit resume prompt; one status line names it and both profiles.
@@ -1001,6 +1185,7 @@ adopt_step() {
 # adopt_globs of this tick.
 start_adopt() {
 	local key=$1 saw=$2 d=$state/adopt/$1 wt=$wtroot/adopt-$1 br=$adopt_br released skill tag inv='' g
+	scope_check "adopt-$key" "adopt/$key" "adopt|$key" || return 1
 	[ -r "$here/unattended-adopt.md" ] || { asay tpl "$saw; adoption not started: no unattended-adopt.md in this checkout, nothing to start a session from"; return 1; }
 	mkdir -p "$d"
 	released=$(sh "$here/release-markers.sh" "$d" "$state/closed-unmerged-prs.txt") || { note "$saw; releasing adopt/$key's markers failed"; return 1; }
@@ -1032,6 +1217,7 @@ start_adopt() {
 # start_triage <N> <saw>: triage issue N (/noodlebot:triage) in a worktree of origin/main.
 start_triage() {
 	local n=$1 saw=$2 d=$state/issue/$1 wt=$wtroot/issue-$1 released skill
+	scope_check "#$n" "#$n" "triage|$n" || return 1
 	mkdir -p "$d"
 	released=$(sh "$here/release-markers.sh" "$d") || { note "$saw; releasing #$n's markers failed"; return 1; }
 	if [ -n "$released" ]; then set_starts "$d" 0; say "$saw; #$n: $(echo "$released" | paste -sd';')"; fi
@@ -1151,6 +1337,7 @@ answers_sed() {
 start_update() {
 	local n=$1 br=$2 mainc=$3 head=$4 saw=$5 nid=${6:-} d=$state/pr/$1 wt=$wtroot/pr-$1 released cmd
 	local tmpl=unattended-update.md skill=triage
+	scope_check "PR#$n" "PR #$n" "update|$n|$br|$mainc|$head|$nid" || return 1
 	[ -z "$nid" ] || { tmpl=unattended-node-update.md skill=node; }
 	# the adoption's own PR (spec/adopt, spec/adopt-<key>): the same template, run as /noodlebot:adopt --update
 	{ [ -n "$nid" ] || ! is_adopt_br "$br"; } || skill=adopt
@@ -1203,8 +1390,13 @@ fbsay() { [ "${fb_said[$1]:-}" = "${2#*; }" ] || { say "$2"; fb_said[$1]=${2#*; 
 # fbnew (set by tick_run) says which PRs have new feedback this tick.
 start_feedback() {
 	local t=$1 key=$2 n=$3 br=$4 saw=$5 d wt name skill cmd released list u ni pn=''
-	if [ "$t" = node ]; then d=$state/node/$key wt=$wtroot/$key name=$key skill=node
-	else d=$state/pr/$n wt=$wtroot/pr-$n name="PR #$n" skill=triage; is_adopt_br "$br" && skill=adopt; fi
+	if [ "$t" = node ]; then
+		scope_check "$key" "$key" "fbnode|$key|$n|$br" || return 1
+		d=$state/node/$key wt=$wtroot/$key name=$key skill=node
+	else
+		scope_check "PR#$n" "PR #$n" "fbspec|$n|$br" || return 1
+		d=$state/pr/$n wt=$wtroot/pr-$n name="PR #$n" skill=triage; is_adopt_br "$br" && skill=adopt
+	fi
 	cmd=$(python3 -I -B "$here/harness.py" skill-command "$skill" "--feedback $n") || { fbsay "$name" "$saw; $name: the harness gave no skill command; feedback not started"; return 1; }
 	mkdir -p "$d"
 	fb_blocked "$d" "$n" && return 1
@@ -1571,6 +1763,7 @@ save_leftover() {
 # FOLLOWUP marker keeps until its PR is merged.
 start_node() {
 	local id=$1 name=$2 saw=$3 kind=${4:-} d=$state/node/$1 wt=$wtroot/$1 released shipped skill=/noodlebot:node br=node/$1-$2 prompt=unattended.md fbr
+	scope_check "$id" "$id" "node|$id" || return 1
 	mkdir -p "$d"
 	# A follow-up with no marker yet and a worktree here: the merged node's leftover. Hold it before the
 	# answer is released (markers untouched), so cleanup_merged retries and a later tick starts it.
@@ -1658,6 +1851,7 @@ node_size() {
 # how to start it (see start_turn). Sets, in tick: wlist (the lines for turn.py), wspec, wdir (by key).
 want() {
 	local since
+	scope_check "$1" "$(unit_name "$1")" "$5" || return 0   # an out-of-scope unit never enters the waiting list
 	since=$(cat "$4/waiting" 2>/dev/null)
 	[[ $since =~ ^[0-9]+$ ]] || {
 		since=$(date +%s); mkdir -p "$4"
@@ -1810,6 +2004,8 @@ prio_ready() {
 	while read -r l; do
 		[ -n "$l" ] || continue
 		id=${l%% *}
+		# the scope holds an out-of-scope priority node here too: it is no priority and starts nowhere
+		scope_check "$id" "$id" "node|$id" || { rest+="$l"$'\n'; continue; }
 		nhome_of "$id"
 		if prio_idx "$REPLY"; then pprio[$id]=1; pl+=("$(printf '%06d' "$REPLY") $l"); else rest+="$l"$'\n'; fi
 	done <<<"$ready"
@@ -1831,6 +2027,7 @@ prio_round() {
 		[ -n "$t" ] && [ "$t" != node ] || continue
 		pdone[$k]=1
 		name=$(unit_name "$k")
+		scope_check "$k" "$name" "${wspec[$k]:-}" || continue   # no priority start out of scope
 		slot=0
 		case $t in triage|adopt|fbspec) slot=1 ;; update) [ -n "$e" ] || slot=1 ;; esac
 		[ "$slot" = 0 ] || [ -z "$triaging" ] || continue
@@ -1905,6 +2102,7 @@ queue_round() {
 	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l narrowed='' nxt
 	local -a rest
 	local -A ptried=()
+	scope_hb   # the queue is asked at the end of a possibly slow tick: the loop is alive
 	# pnext: nxt = the waiting priority unit not yet tried that comes first in priority.json's order ('' if none)
 	pnext() {
 		nxt=''
@@ -1928,13 +2126,28 @@ queue_round() {
 		{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
 	listed=1
 	if [ "$throttled" = 1 ]; then [ "$pstart" = 1 ] && prio_round "$saw"; return 0; fi
-	while [ $((tries += 1)) -le $((${#wlist[@]} + 1)) ]; do
+	local max=$(( ${#wlist[@]} + 1 ))
+	while [ $((tries += 1)) -le "$max" ]; do
+		scope_hb
 		out=$(python3 -I "$here/turn.py" ask "${targs[@]}" --tick "$tick_s" 2>&1) ||
 			{ note "$saw; turn.py ask failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
 		[ -n "$out" ] || { machine_hold "$saw"; return; }
 		key=${out%%$'\t'*} turn_note=${out#*$'\t'}
 		if start_turn "$key" "$saw"; then
-			mhold=0; turn_note=''; rm -f "${wdir[$key]}/waiting"; return
+			mhold=0; turn_note=''; rm -f "${wdir[$key]}/waiting"
+			# With the work scope the waiting list is the allowlisted work alone: a slow tick must not stagger it
+			# one unit per tick. Drop the started unit from this tick's list, wait out one start gap (turn.py still
+			# refuses while its own gap has not passed: no early start goes through) and ask again.
+			if [ "$scope_set" = 1 ] && [ "${#wlist[@]}" -gt 1 ]; then
+				local -a nl2=(); local l2
+				for l2 in "${wlist[@]}"; do [ "${l2%% *}" = "$key" ] || nl2+=("$l2"); done
+				wlist=("${nl2[@]}")
+				sleep 1
+				out=$(printf '%s\n' "${wlist[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
+					{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
+				continue
+			fi
+			return
 		fi
 		turn_note=''
 		python3 -I "$here/turn.py" giveback "$key" "${targs[@]}" >/dev/null 2>&1 || { note "$saw; turn.py giveback failed; nothing more started"; return; }
@@ -2038,18 +2251,28 @@ spec_scope() {
 tick_run() {
 	fb_ok=0
 	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
-	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop
+	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
+	# An out-of-scope node's marker is not consumed: it stays in place, is not acted on, and is said once per streak.
 	rels=()
-	local f
+	local f id
 	for f in "$state"/node/*/RELEASE; do
 		[ -e "$f" ] || continue
-		rels+=("$(basename "$(dirname "$f")")"); rm -f "$f"
+		id=$(basename "$(dirname "$f")")
+		scope_check "$id" "$id" "node|$id" || continue
+		rels+=("$id"); rm -f "$f"
 	done
 	git -C "$clone" fetch -q origin || { note "git fetch failed; nothing started"; return; }
 	# Keep the clone's own checkout on origin/main: sessions in its worktrees also load skills and
 	# agents from it, so a stale checkout would offer them stale ones.
 	git -C "$clone" merge -q --ff-only origin/main 2>/dev/null || git -C "$clone" checkout -q --detach origin/main 2>/dev/null ||
 		note "the clone's checkout could not follow origin/main"
+	# The scope: a decision cached while its inputs (origin/main, the recorded issues, the open PR branches) are
+	# unchanged is reused; a moved origin/main invalidates every cached decision.
+	if [ "$scope_set" = 1 ]; then
+		scope_head=$(git -C "$clone" rev-parse -q --verify origin/main 2>/dev/null) || scope_head=
+		scope_new=$(scope_sig)
+		[ "$scope_new" = "$scope_sigv" ] || { scope_sigv=$scope_new; sdec=(); }
+	fi
 	tick_forge=''   # set once the forge answered (or failed other than by its token): the report and feedback run then
 	local ferr=$state/forge.err vis=0
 	# an unknown visibility is asked again, by the lists' process when the forge has the capability (one process fewer)
@@ -2137,7 +2360,9 @@ tick_run() {
 		asay triage "$saw; triage waits: the adoption of this repository is not finished (docs/graph.yaml on origin/main is missing or has adoption)"
 	elif asay_clear triage; { [ -z "$triaging" ] && ! full; } || [ "$throttled" = 1 ]; then
 		local nopri=(); [ "$ramp" = 1 ] || nopri=(--no-priority)   # no start queue: priority changes nothing (a leftover priority.json too)
-		if n=$(python3 -I -S "$here/issues.py" next --repo "$repo" --state "$state" --owner "$owner" "${nopri[@]}" 2>>"$state/report.log"); then
+		local scopeargs=(); [ "$scope_set" = 0 ] || scopeargs=(--scope "$SCHED_SCOPE_ISSUES")   # unset never reaches scope code
+		if n=$(python3 -I -S "$here/issues.py" next --repo "$repo" --state "$state" --owner "$owner" "${nopri[@]}" "${scopeargs[@]}" 2>>"$state/report.log"); then
+			scope_triage_issues   # a labelled issue the scope skipped still gets its line (from issues.json)
 			if [ -z "$n" ] || full || [ -n "$triaging" ]; then :
 			elif [ "$ramp" = 1 ]; then want "#$n" triage - "$state/issue/$n" "triage|$n"   # a candidate for the slot, not holding it
 			else start_triage "$n" "$saw" && live+=("$pid $n") && triaging=$n; fi
@@ -2239,6 +2464,8 @@ tick_run() {
 	while read -r id name kind; do
 		[ -n "$id" ] || continue
 		[ -e "$state/node/$id/session.pid" ] && continue   # its session is running
+		# the scope holds it here before any branch below: no turn, no RELEASE, no priority start (S20-AC-3)
+		scope_check "$id" "$id" "node|$id" || continue
 		# a priority node under a soft hold: the units of earlier-marked issues start before it
 		if [ "$pstart" = 1 ] && [ -n "${pprio[$id]:-}" ]; then nhome_of "$id"; prio_idx "$REPLY" && prio_round "$saw" "$REPLY"; fi
 		# feedback work (a FEEDBACK.md, or feedback that the loop just wanted) is the feedback step's, never a plain start
@@ -2317,6 +2544,7 @@ tick_run() {
 	done
 	rels=()
 	prio_pull "$saw"
+	scope_tidy   # a unit the scope held that no gate consulted this tick is gone: its streak starts anew if it returns
 
 	local held=''; [ "$throttled" = 1 ] && held="; throttle holding new sessions"
 	if [ "${#live[@]}" = 0 ]; then note "$saw; nothing ready$held"
