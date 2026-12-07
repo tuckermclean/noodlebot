@@ -179,6 +179,7 @@ TESTS = \
 	scheduler/loop-g02-gone2.test.sh \
 	scheduler/feedback-g06.test.sh \
 	scheduler/feedback-u05.test.sh \
+	scheduler/feedback-g13.test.sh \
 	scheduler/loop-g06-limit.test.sh \
 	scheduler/loop-s06-review.test.sh \
 	scheduler/loop-s02.test.sh \
