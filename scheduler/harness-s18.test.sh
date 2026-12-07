@@ -1,10 +1,10 @@
 #!/bin/sh
 # S18 inference profiles (slice 1): the profile file and the selected credential, the child's provider environment and
 # the removal of every other provider's variables, the recorded profile and `start` event, the pickup's small start and
-# the tier/subagent overrides. Covers S18-AC-1, S18-AC-2, S18-AC-4, S18-AC-6 and S18-AC-12 over a fake `claude` that
-# records its argv and its whole environment, and the fake harness of testdata/harness/. The profile files live in a
-# scratch $HOME/.config/noodlebot/; the fake's records are under $tmp, never a state file. Every missing piece is a
-# FAIL line of its own; the file runs to its end whatever is missing.
+# the tier/subagent overrides. Covers S18-AC-1, S18-AC-2, S18-AC-4, S18-AC-6, S18-AC-12 and S18-AC-16 over a fake
+# `claude` that records its argv and its whole environment, and the fake harness of testdata/harness/. The profile files
+# live in a scratch $HOME/.config/noodlebot/; the fake's records are under $tmp, never a state file. Every missing piece
+# is a FAIL line of its own; the file runs to its end whatever is missing.
 src=$(cd "$(dirname "$0")" && pwd)
 . "$src/testdata/lib/common.sh"
 fx=$src/testdata/harness
@@ -485,6 +485,39 @@ ck "S18-AC-10: a rebuild gives the fresh start's profile, not the truncated atte
 	eqout "anthropic" rebuildstart "$d_fr"
 ck "S18-AC-10: after the truncation the live and rebuilt start profiles agree" \
 	sh -c '[ "$1" = "$2" ]' sh "$fr_live" "$(startprof "$d_fr/events.jsonl" 2>/dev/null)"
+
+echo "== S18-AC-16: a small_start pickup records its profile; its live and rebuilt start events agree"
+# small16 <record folder> <state dir> [env assignment...]: harness.py small-start as the pickup runs it, over the fake
+# claude, which records the state dir's profile file at its start.
+small16() {
+	rec=$1 d=$2; shift 2
+	mkdir -p "$d" "$rec"
+	env "$@" HOME="$home" PATH="$tmp/bin:$PATH" FAKE_CLAUDE_REC="$rec" FAKE_CLAUDE_STREAM="$fx/normal.jsonl" \
+		FAKE_CLAUDE_STATE="$d" FAKE_CLAUDE_RC=0 timeout -k 1 10 python3 -I "$src/harness.py" small-start "$d" "$tmp/prompt.md" \
+		>>"$d/session.jsonl" 2>>"$d/session.stderr"
+	SMALL16_RC=$?
+}
+rec_s16=$tmp/rec-s16; d_s16=$tmp/s16
+small16 "$rec_s16" "$d_s16" SCHED_PROFILE=deepseek
+ck "S18-AC-16: a small start under a profile ends with the fake claude's exit code" test "$SMALL16_RC" = 0
+ck "S18-AC-16: a small start under a profile writes <state-dir>/profile before the run" \
+	test "$(cat "$d_s16/profile" 2>/dev/null)" = deepseek
+ck "S18-AC-16: the fake claude saw the small start's profile before it ran" \
+	test "$(sed -n 1p "$rec_s16/seen" 2>/dev/null)" = profile-at-start=deepseek
+ck "S18-AC-16: a small start under a profile's live start event carries it" \
+	eqout deepseek startprof "$d_s16/events.jsonl"
+ck "S18-AC-16: a small start under a profile's rebuilt start event carries the same profile" \
+	eqout deepseek rebuildstart "$d_s16"
+ck "S18-AC-16: a small start under a profile reads the same profile without a write" \
+	eqout deepseek nwstart "$d_s16"
+rec_s16n=$tmp/rec-s16n; d_s16n=$tmp/s16n
+small16 "$rec_s16n" "$d_s16n"
+ck "S18-AC-16: a small start with no profile records anthropic in its live start event" \
+	eqout anthropic startprof "$d_s16n/events.jsonl"
+ck "S18-AC-16: a small start with no profile's rebuilt start event is anthropic too" \
+	eqout anthropic rebuildstart "$d_s16n"
+ck "S18-AC-16: a small start with no profile reads as anthropic without a write" \
+	eqout anthropic nwstart "$d_s16n"
 
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
