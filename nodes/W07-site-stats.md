@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | C04, W01, W03 | none | M |
+| now | C04, W01, W02, W03, W06 | none | M |
 
 **Owns:** in `scheduler/site.py`, the build of `stats.json` (the daily counters of the public repositories' role runs); `scheduler/site-stats-schema.json` (new); `scheduler/site-w07.test.sh` (new) and its line in the `Makefile`'s `TESTS`; the fixtures `scheduler/testdata/site-w07/` (new); in `site/`, the Models & attempts view (its route `#/models`, its link in the page shell, its rendering and its styles in `site/views.js`, `site/app.js` and `site/style.css`) and its tests `site/test/stats.test.mjs` (new) with their fixtures.
 **Resolves:** #296

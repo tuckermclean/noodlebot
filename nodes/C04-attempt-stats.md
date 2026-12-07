@@ -18,7 +18,7 @@ weekly line of them. Changing a model tier is not part of it.
 - `scheduler/attempt_stats.test.sh` (new): `attempt_stats.py` on fixture ledgers under
   `scheduler/testdata/attempt-stats/` (two repositories in a scratch runtime root's `~/.config/noodlebot/repos`, slices
   that pass at attempts 1, 2 and 4, a stopped slice, a slice with an unknown cost, `unrecorded` and `abandoned` runs,
-  runs on two implementer models and on either side of a date range), every expected figure worked out by hand in the
+  runs on two implementer models and on either side of a date range, a malformed line, and a directory at one ledger's path), every expected figure worked out by hand in the
   fixture's README.
 - `scheduler/report-c04.test.sh` (new): `report.py`'s morning overview with a fixed clock (`NOODLEBOT_NOW`) on a
   Monday and on another day, against the fake forge, as `scheduler/report-log.test.sh` does.
@@ -41,15 +41,20 @@ weekly line of them. Changing a model tier is not part of it.
    *AC-1, AC-2, AC-3, AC-4.*
 2. **The command.** `attempt_stats.py [--repo <owner/name>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]` prints a
    table of change 1's figures (by default every listed repository and the last 7 days), or with `--json` one object
-   `{"version": 1, "since", "until", "repos", "groups": [...]}`, the form the API (P05) and the site (W07) reuse; a bad
-   date or an unknown repository exits 2 with a message. A missing or unreadable ledger, or a malformed line, is skipped
-   with a count of skipped lines. A function `stats(root, repos, since, until)` returns the same object. Standard
+   `{"version": 1, "since", "until", "repos", "groups": [...], "skipped": {"ledgers": [...], "lines": <n>}}`, the form
+   the API (P05) and the site (W07) reuse; a bad date or an unknown repository exits 2 with a message. A missing ledger
+   is a repository with no runs, not a skip. A ledger that exists but cannot be read (a directory at its path, no read
+   permission) is skipped and its repository named in `skipped.ledgers`; a malformed line is skipped and counted in
+   `skipped.lines`; neither stops the command. A function `stats(root, repos, since, until)` returns the same object. Standard
    library only. *AC-1, AC-5.*
 3. **The weekly line.** The morning overview of a log issue whose date is a Monday gets, after the summary,
    `**Models & attempts, <since> to <until>:**` and one line per implementer model of the last 7 days (the first-attempt
    pass rate, the fail rate by reason, the share reaching attempt 4 and stopped, the cost per completed slice, with the
-   slice count), or `no role runs recorded` when there are none. Other days' overviews have no such line. A failure of
-   the computation is one stderr line and the overview is posted without it. *AC-6.*
+   slice count), or `no role runs recorded` when there are none. It covers the log issue's own repository only
+   (`report.py`'s `--repo`, its ledger in the `--state` folder): each repository has its own log issue. Other days'
+   overviews have no such line. The computation failed when `stats()` raises or names that repository's ledger in
+   `skipped.ledgers` (unreadable); then stderr gets one line and the overview is posted without the heading. A missing
+   ledger is no failure: it gives `no role runs recorded`. *AC-6.*
 4. **The README.** The section on watching the loop names `scheduler/attempt_stats.py` and its date range options.
    *AC-5.*
 
@@ -58,8 +63,8 @@ weekly line of them. Changing a model tier is not part of it.
 - **C04-AC-2** — The fail rate by reason (`gate_failed`, `review_rejected`, `abandoned`), the shares of slices reaching attempt 4 and stopping (the stopped slice counted), and the reviewer's `request_changes` rate per implementer model equal the fixture's expected values. *Verify:* `sh scheduler/attempt_stats.test.sh`.
 - **C04-AC-3** — The cost per completed slice is the mean of the passed slices' costs over all their attempts and reviews (the fixture's expected value), the stopped slice and the slice with an unknown cost are left out of it, and the output counts the one left out for an unknown cost; no figure counts an unknown cost as 0 (a variant ledger with that slice's cost 0 gives a different mean). *Verify:* `sh scheduler/attempt_stats.test.sh`.
 - **C04-AC-4** — Figures are given per repository, per role and per model and over all; `--repo` limits them to one repository; `--since` and `--until` keep only the runs in the range, both ends included (the fixture's runs either side of it are left out). *Verify:* `sh scheduler/attempt_stats.test.sh`.
-- **C04-AC-5** — With no options the command prints a table of the last 7 days for every listed repository; a bad date and an unknown repository exit 2 with a message; a missing ledger and a malformed line are skipped, counted and do not stop it; the README names the command and its options. *Verify:* `sh scheduler/attempt_stats.test.sh`; the README by review.
-- **C04-AC-6** — With the clock on a Monday the morning overview has the `Models & attempts` heading for the last 7 days and one line per implementer model with the figures of change 3 (or `no role runs recorded` with an empty ledger); on a Tuesday it has none; with an unreadable ledger folder the overview is still posted, without the line, and stderr has one line; the other report tests pass as at the node's base. *Verify:* `sh scheduler/report-c04.test.sh`, `sh scheduler/report-log.test.sh`.
+- **C04-AC-5** — With no options the command prints a table of the last 7 days for every listed repository; a bad date and an unknown repository exit 2 with a message; a missing ledger gives no runs and no skip; an unreadable ledger (a directory at its path) and a malformed line are skipped, counted in `skipped`, and do not stop it; the README names the command and its options. *Verify:* `sh scheduler/attempt_stats.test.sh`; the README by review.
+- **C04-AC-6** — With the clock on a Monday the morning overview has the `Models & attempts` heading for the last 7 days and one line per implementer model of the log issue's own repository with the figures of change 3, none from a second listed repository's ledger (or `no role runs recorded` with an empty or missing ledger); on a Tuesday it has none; with a directory at the ledger's path (unreadable) the overview is still posted, without the heading, and stderr has one line; the other report tests pass as at the node's base. *Verify:* `sh scheduler/report-c04.test.sh`, `sh scheduler/report-log.test.sh`.
 
 ## Risks
 - Small numbers: a week holds few slices per model, so rates swing; the output gives the counts with each rate.

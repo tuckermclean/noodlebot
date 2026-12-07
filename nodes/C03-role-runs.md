@@ -18,11 +18,13 @@ ends, and keeps every filled line in one ledger per repository for the stats (C0
 
 ## Tests
 - `scheduler/role_runs.test.sh` (new): `role_runs.py fill` on fixture worktrees (`scheduler/testdata/role-runs/`) with
-  the fake harness (`SCHED_HARNESS=fake`) giving the dispatches, every case offline; and the wording of both skills'
+  the fake harness (`SCHED_HARNESS=fake`) giving the dispatches, every case offline (a usage-limit exit and its resume
+  among them: two fills of one session, a run line added between them); and the wording of both skills'
   role-run record, checked line by line as the other skill-text tests are (prototype each check against a mutant of the
   wording before RED, so a removed clause fails it).
 - `scheduler/run-session-c03.test.sh` (new): `run-session.sh` with the fake harness, a worktree holding a role-run
-  file and a state directory under a scratch runtime root, as `scheduler/run-session*.test.sh` do.
+  file and a state directory under a scratch runtime root, as `scheduler/run-session*.test.sh` do; the failing and the
+  hanging fill are stand-ins set by `SCHED_FILL_CMD`, under `SCHED_FILL_TIMEOUT=2`.
 - The existing `scheduler/run-session*.test.sh`, `scheduler/harness*.test.sh` and `scheduler/agnostic.test.sh`,
   unchanged, at the node's base and head.
 
@@ -41,29 +43,44 @@ ends, and keeps every filled line in one ledger per repository for the stats (C0
    and role; attempt 4 is the strongest-model attempt. When a slice ends it appends
    `{"kind": "slice", "node", "slice", "outcome": "passed", "passed_at": <attempt>}` or `"outcome": "stopped"` (the
    retry budget spent or a question asked); when the build ends, `{"kind": "node", "node", "outcome": "pr_opened", "pr":
-   <N>}` or `"outcome": "stopped"`. The feedback and update procedures record their dispatches the same way, continuing
-   the slice and attempt numbers of the file. The skill names no harness: the label is "the description the dispatch
+   <N>}` or `"outcome": "stopped"`. The feedback procedure, which runs in the node's own worktree, records its
+   dispatches the same way in the same file, continuing its slice and attempt numbers (a file that is not there starts
+   at 1). An update run (`--update`) works in `worktrees/<name>/pr-<N>`, where the build's file is absent (`out/` is not
+   in git): it records its resolution reviews the same way in a new `out/node/<ID>/role-runs.jsonl` of that worktree,
+   with `slice` and `attempt` `null`; the fill puts them in the ledger (change 4), and only the ledger keeps them (the
+   archive holds the build's worktree only). The skill names no harness: the label is "the description the dispatch
    gives". *AC-1, AC-7.*
 2. **The record (triage skill).** §4's resolution review appends the same reviewer line to
    `out/triage/pr-<N>/role-runs.jsonl` (`node` `null`, `pr` the PR's number). *AC-7.*
 3. **The fill (`scheduler/role_runs.py`, new).** `role_runs.py fill <worktree> <state-dir> --repo <owner/name>` reads
    every `<worktree>/out/*/*/role-runs.jsonl`, takes the session's dispatches from `harness.py dispatches <state-dir>`,
    and gives each run line not yet filled (no `session` key) the dispatch with the same label (the first one not yet
-   taken, in order): `repo`, `session`, `model`, `models`, the four token counts, `cost_usd`, `started` and `wall_s`.
-   A line with no matching dispatch gets those keys as `null` (unknown, never 0) and `"matched": false`. A dispatch
-   that no line names gets a line of its own, `"outcome": "unrecorded"`, with its role taken from its agent's name
-   (tester, implementer or reviewer, else `null`). A slice line gets `cost_usd`, the sum over the run lines of its
+   taken, in order): `repo`, `session` (the session id of the last `start` event in `harness.py events <state-dir>`,
+   which a resume keeps; C02's dispatches carry none), `dispatch` (the dispatch's `id`), `model`, `models`, the four
+   token counts, `cost_usd`, `started` and `wall_s`. A dispatch is taken when a filled line of the out file or the
+   ledger holds its id, an `unrecorded` line excepted. A line with no matching dispatch gets those keys as `null`
+   (unknown, never 0) and `"matched": false`. A dispatch that no line names gets a line of its own in the ledger,
+   `"outcome": "unrecorded"`, with its role taken from its agent's name (tester, implementer or reviewer, else `null`).
+   An `unrecorded` line holds its dispatch only until a run line names it: after a usage-limit exit, the dispatch still
+   running had no line and was filled as `unrecorded`; the resumed orchestrator records it (`abandoned`, or its judged
+   outcome), and the next fill gives that run line the dispatch and puts it in the ledger in place of the `unrecorded`
+   line (change 4). A slice line gets `cost_usd`, the sum over the run lines of its
    slice (every role and attempt), `null` when any of them is unknown, and `runs_unknown`, their count. The file is
    written to a new file and renamed over the old one. Standard library only. *AC-2, AC-3, AC-4, AC-5.*
 4. **The ledger.** The fill appends each filled line to the repository's ledger `role-runs.jsonl` in the repository's
    state folder (two levels above `<state-dir>`) once: a line whose `session` and `label` (or, for slice and node
    lines, `session`, `kind`, `node` and `slice`) are already there is not appended again, so a resumed session's second
-   fill adds nothing twice. The ledger is appended under a lock. The node's archive keeps the filled
-   `out/node/<ID>/role-runs.jsonl`, as it keeps the rest of `out/node/<ID>/`. *AC-4, AC-5.*
+   fill adds nothing twice; the one exception is a run line with the session and label of an `unrecorded` line, which
+   replaces that line where it stands (the ledger written to a new file and renamed). The ledger is changed under a
+   lock. The node's archive keeps the build's filled `out/node/<ID>/role-runs.jsonl`, as it keeps the rest of
+   `out/node/<ID>/`. *AC-4, AC-5, AC-8.*
 5. **When it runs (`run-session.sh`).** After the record stage has ended and before `session.rc` is written,
-   `run-session.sh` runs the fill for its worktree and state directory with the loop's repository, under a timeout of
-   at most 60 s. A failure or a timeout is one stderr line; the session's exit code and `session.rc` are unchanged, and
-   a worktree without a role-run file is no failure. *AC-6.*
+   `run-session.sh` runs the fill for its worktree and state directory with the loop's repository, under a timeout.
+   Two settings, like the script's other `SCHED_*` ones: `SCHED_FILL_CMD`, the fill command, run with
+   `<worktree> <state-dir> --repo <owner/name>` appended (default `python3 -I <scheduler>/role_runs.py fill`), which a
+   test sets to a stand-in that fails or sleeps; and `SCHED_FILL_TIMEOUT`, the timeout in whole seconds (default 60; an
+   empty or non-numeric value gives the default). A failure or a timeout is one stderr line; the session's exit code
+   and `session.rc` are unchanged, and a worktree without a role-run file is no failure. *AC-6.*
 
 ## Gate
 - **C03-AC-1** — A fixture worktree whose slice passes at implementer attempt 2 (a tester `red_ok`, an implementer `review_rejected` with 3 findings, a reviewer `request_changes`, an implementer `green`, a reviewer `approve`, then the slice line `passed_at: 2`) and the matching fake dispatches fill to two implementer lines (`review_rejected`, then `green`), a reviewer line after each, and the slice line `"outcome": "passed", "passed_at": 2`, each run line with the repository, session, model, tokens, cost and wall time of its dispatch. *Verify:* `sh scheduler/role_runs.test.sh`.
@@ -71,8 +88,9 @@ ends, and keeps every filled line in one ledger per repository for the stats (C0
 - **C03-AC-3** — A run line whose dispatch has an unknown token count is filled with that count and `cost_usd` `null`, never 0, and its slice's `cost_usd` is `null` with `runs_unknown` 1; a run line with no matching dispatch has `"matched": false` and `null` model, tokens and cost; a dispatch no line names becomes an `unrecorded` line with its role. *Verify:* `sh scheduler/role_runs.test.sh`.
 - **C03-AC-4** — A slice line's `cost_usd` is the sum of its tester, implementer and reviewer lines' costs (the fixture's expected number), and lines already filled by an earlier session are left unchanged by a later fill, even when a later dispatch has the same label. *Verify:* `sh scheduler/role_runs.test.sh`.
 - **C03-AC-5** — Running the fill twice on the same session (a resume) leaves each line in the ledger once and the out file identical to the first fill's; two fills of different sessions of one repository both land in its ledger, under the repository's state folder. *Verify:* `sh scheduler/role_runs.test.sh`.
-- **C03-AC-6** — `run-session.sh` with the fake harness fills the worktree's role-run file and the ledger before `session.rc` appears; with a fill that fails, and with one that outlasts its timeout (a fake fill that sleeps), `session.rc` holds the session's own exit code, stderr has one line about the fill, and the run ends within the timeout plus 10 s; a worktree with no role-run file leaves no ledger and no stderr line. *Verify:* `sh scheduler/run-session-c03.test.sh`.
-- **C03-AC-7** — `plugin/skills/node/SKILL.md` states the record of change 1: the label form, each kind of line and its keys, every outcome of each role with its meaning, the attempt numbering with attempt 4 as the strongest-model attempt, the slice and node lines, and that feedback and update dispatches are recorded the same way; `plugin/skills/triage/SKILL.md` states the resolution review's line of change 2; each check fails on a mutant with that clause removed; `scheduler/agnostic.test.sh` passes. *Verify:* `sh scheduler/role_runs.test.sh`, `sh scheduler/agnostic.test.sh`.
+- **C03-AC-6** — `run-session.sh` with the fake harness and the default fill fills the worktree's role-run file and the ledger before `session.rc` appears; with `SCHED_FILL_TIMEOUT=2` and `SCHED_FILL_CMD` a stand-in that fails, and one that sleeps past the timeout, `session.rc` holds the session's own exit code, stderr has one line about the fill, and the run ends within the timeout plus 10 s; a worktree with no role-run file leaves no ledger and no stderr line; the file stays within its 30 s budget. *Verify:* `sh scheduler/run-session-c03.test.sh`.
+- **C03-AC-7** — `plugin/skills/node/SKILL.md` states the record of change 1: the label form, each kind of line and its keys, every outcome of each role with its meaning, the attempt numbering with attempt 4 as the strongest-model attempt, the slice and node lines, that feedback dispatches are recorded the same way in the same file, and that an update run records its resolution reviews in a new file of its own worktree with `slice` and `attempt` `null`; `plugin/skills/triage/SKILL.md` states the resolution review's line of change 2; each check fails on a mutant with that clause removed; `scheduler/agnostic.test.sh` passes. *Verify:* `sh scheduler/role_runs.test.sh`, `sh scheduler/agnostic.test.sh`.
+- **C03-AC-8** — A fill while a dispatch has no run line (a usage-limit exit) puts an `unrecorded` line for it in the ledger; after the resume, a fill of the same session whose out file now has a run line with that label (`abandoned`) fills that line from the dispatch (no `"matched": false`; the dispatch's model, tokens and cost), and the ledger holds that run line where the `unrecorded` line stood, the dispatch once and no `unrecorded` line for it. *Verify:* `sh scheduler/role_runs.test.sh`.
 
 ## Risks
 - The record depends on the orchestrator following the skill: a dispatch it forgets is still counted (`unrecorded`,
