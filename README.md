@@ -206,8 +206,48 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_STARVE` | `21600` | A unit waiting longer than this (seconds) goes first. |
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
 | `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in. |
+| `SCHED_PROFILE` | `anthropic` | The [inference profile](#inference-profiles) the sessions run under: its endpoint, credential and model aliases. Unset means the built-in `anthropic` profile. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
 | `PICKUP`, `PICKUP_RUNS`, `PICKUP_CEILING` | `1`, `12`, `90%` | The small-model step that places owner comments the log can't: on or off, runs per 5-hour window, no run above this usage. |
+
+## Inference profiles
+
+A session runs under a named *inference profile*: the endpoint it talks to, the credential it sends and the model
+aliases it uses. With `SCHED_PROFILE` unset it runs under the built-in `anthropic` profile: today's OAuth credential,
+no extra endpoint and the CLI's own model names, exactly as before.
+
+A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=value` lines:
+
+| Key | What it is |
+|---|---|
+| `AUTH` | `oauth`, `api-key` or `none`: where the credential comes from. |
+| `BASE_URL` | The Anthropic-compatible endpoint (`api-key` and `none` need it). |
+| `TOKEN_FILE` | For `AUTH=api-key`: an absolute path to the credential file, outside any repository. |
+| `MODEL` | The model for everything a tier does not name. |
+| `MODEL_HAIKU`, `MODEL_SONNET`, `MODEL_OPUS` | The three tiers' model aliases (a missing one falls back to `MODEL`). |
+| `MODEL_SUBAGENT` | The model subagents run on (missing: `MODEL_SONNET`). |
+
+The credential lives in `~/.config/noodlebot/` only: it is never part of a repository, and never in an argv, an event
+log or a state file. `AUTH=oauth` reads `~/.config/noodlebot/oauth-token` (the built-in `anthropic` profile's own file
+is never read); `AUTH=api-key` reads its `TOKEN_FILE`; `AUTH=none` sends no credential. A missing or unreadable
+credential, an unreadable profile or an unknown name stops the loop at its start, naming the profile.
+
+The tested DeepSeek Flash configuration, with the DeepSeek key in `~/.config/noodlebot/deepseek-key`:
+
+    # ~/.config/noodlebot/profiles/deepseek (mode 0600)
+    AUTH=api-key
+    BASE_URL=https://api.deepseek.com/anthropic
+    TOKEN_FILE=/home/you/.config/noodlebot/deepseek-key
+    MODEL=deepseek-flash[1m]
+    MODEL_HAIKU=deepseek-flash[1m]
+    MODEL_SONNET=deepseek-flash[1m]
+    MODEL_OPUS=deepseek-flash[1m]
+    MODEL_SUBAGENT=deepseek-flash[1m]
+
+Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh start`.
+
+Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
+another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
 
 ## The reviewer App
 
