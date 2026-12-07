@@ -215,5 +215,27 @@ while [ "$n" -le 4 ]; do
 done
 ok "G13-AC-4: without --rounds-max there is no hold" test ! -e "$sD/feedback/62.held"
 
+# --- a review's inline comments are matched by its id (added at the slice 1 review): PR 71 holds three reviews by the
+# reviewer, each with an inline comment; only the REQUEST_CHANGES at the head (7003) and its comment (7013) are feedback
+prs=$G/prsE.tsv; : >"$prs"
+sE=$G/stateE
+newstate "$sE"
+addpr 71
+gen review 71 7001 CHANGES_REQUESTED oldhead "$REV" 'old request'
+gen line 71 7011 "$REV" a.py 3 7001 0 'old inline'
+gen review 71 7002 COMMENTED h71 "$REV" 'remarks at the head'
+gen line 71 7012 "$REV" a.py 4 7002 0 'commented inline'
+gen review 71 7003 CHANGES_REQUESTED h71 "$REV" 'request at the head'
+gen line 71 7013 "$REV" a.py 5 7003 0 'requested inline'
+outE=$(fbx "$sE" --reviewer "$LOGIN" 2>/dev/null); rcE=$?
+mE=$sE/feedback/71.md
+ok "G13-AC-1: PR 71 with three reviews by the reviewer is printed once" sh -c '[ "$1" = 0 ] && [ "$2" = "71 node/N71-x" ]' x "$rcE" "$outE"
+ok "G13-AC-1: PR 71 lists the REQUEST_CHANGES at the head (7003)" grep -qxF "id: 7003" "$mE"
+ok "G13-AC-1: PR 71 lists the inline comment of that review (7013)" grep -qxF "id: 7013" "$mE"
+ok "G13-AC-2: PR 71 does not list the REQUEST_CHANGES at an older head (7001)" sh -c '! grep -qxF "id: 7001" "$1"' x "$mE"
+ok "G13-AC-2: PR 71 does not list the inline comment of that older review (7011)" sh -c '! grep -qxF "id: 7011" "$1"' x "$mE"
+ok "G13-AC-2: PR 71 does not list the COMMENTED review at the head (7002)" sh -c '! grep -qxF "id: 7002" "$1"' x "$mE"
+ok "G13-AC-2: PR 71 does not list the inline comment of that COMMENTED review (7012)" sh -c '! grep -qxF "id: 7012" "$1"' x "$mE"
+
 if [ "$fails" -gt 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
