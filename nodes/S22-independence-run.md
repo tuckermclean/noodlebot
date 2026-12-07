@@ -16,7 +16,7 @@ After this node the initiative's acceptance is shown, not asserted. One set of e
 on fakes with three profiles and proves the failure matrix: Claude exhausted and DeepSeek continues, DeepSeek exhausted
 and the local profile continues, both remote unavailable and local work continues; a provider failing during RED or
 GREEN leaves the verified work intact; a failure after a PR still gets its final review; a restart keeps the profile
-and the accounting; the spending limit is never passed; no eligible profile only waits; an exclusive scope starts no
+and the accounting; no session is admitted past the spending (admission) limit; no eligible profile only waits; an exclusive scope starts no
 unrelated work; and a deployment with none of the new settings is unchanged. One real unattended run deliberately
 interrupts an in-progress session by disabling its active provider, and the loop recovers that same unit on another
 profile to a finished PR; its record is the issue's live evidence. The automated matrix and that recovery are
@@ -38,8 +38,9 @@ workload, so that neither remote provider is required at all.
   posts the `Fresh review`, or is one Waiting-on-you item, never a PR with no review and no status.
 - `scheduler/loop-independence-state.test.sh` (new): a loop stopped and started again between two attempts keeps the
   unit's profile, the capacity windows, the cooldown and the metered spend; the next attempt selects from the record;
-  a metered profile at its spending limit starts nothing and the fake endpoint records no call after the limit; with
-  every profile ineligible no unit starts, `starts` is unchanged, no FAILED is written and one line says why.
+  a metered profile at its admission limit admits nothing new, so no call of a newly admitted session is made after
+  the limit while a session already running is not cut off; with every profile ineligible no unit starts, `starts` is
+  unchanged, no FAILED is written and one line says why.
 - `scheduler/loop-independence-scope.test.sh` (new): with `SCHED_SCOPE_ISSUES` set to the issue's number, an unrelated
   node, triage, update, feedback unit and pickup item never starts or is handled while an in-scope one does; with the
   setting unset, every unit starts as before and the built-in profile is used.
@@ -84,7 +85,7 @@ workload, so that neither remote provider is required at all.
 - **S22-AC-2** — A provider failure during RED or GREEN leaves the RED commit, the frozen tests, the brief and the evidence in the worktree, and the next profile's session finishes the slice GREEN with both attempts in the PR's criterion → evidence table. *Verify:* `sh scheduler/loop-independence-preserve.test.sh`.
 - **S22-AC-3** — A session that opens its PR and then stops on a hard limit or provider error gets its final review from the resumed session on an eligible profile, or is one Waiting-on-you item; no such PR is left with neither. *Verify:* `sh scheduler/loop-independence-preserve.test.sh`.
 - **S22-AC-4** — A loop stopped and started between attempts keeps the unit's profile, the capacity windows, the cooldown and the metered spend, and the next attempt selects from that record. *Verify:* `sh scheduler/loop-independence-state.test.sh`.
-- **S22-AC-5** — A metered profile at its spending limit starts nothing and its endpoint receives no call after the limit; with every profile ineligible no unit starts, `starts` is unchanged, no FAILED is written and one line says why. *Verify:* `sh scheduler/loop-independence-state.test.sh`.
+- **S22-AC-5** — A metered profile at its admission limit admits nothing new, so no call of a newly admitted session is made after the limit, while a session already running is not cut off; with every profile ineligible no unit starts, `starts` is unchanged, no FAILED is written and one line says why. *Verify:* `sh scheduler/loop-independence-state.test.sh`.
 - **S22-AC-6** — With `SCHED_SCOPE_ISSUES` set, no unrelated node, triage, update, feedback unit or pickup item starts or is handled, and an in-scope one runs; with the setting unset every unit starts as before on the built-in profile. *Verify:* `sh scheduler/loop-independence-scope.test.sh`.
 - **S22-AC-7** — With none of the new settings set and no profile file, the fixture's units start on the built-in profile with today's environment and the existing suite passes unchanged in CI. *Verify:* `sh scheduler/loop-independence-scope.test.sh` and the PR's CI.
 - **S22-AC-8** — The PR carries the recorded unattended run that interrupts an in-progress node (the active provider disabled during RED or GREEN, after a commit) and recovers the same node on another profile to its PR, naming the interrupted node, the interruption point, the disabled provider, the recovering profile, the interrupted run's end record and the recovered session's log, the preserved RED and GREEN commits, the PR and the CI result; or, with no second profile, the owner's answer with the gap named. *Verify:* the record in the PR.

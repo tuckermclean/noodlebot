@@ -5,8 +5,8 @@
 | now | S08 | S19, S20, S21, S22, T06 | L |
 
 **Owns:** in `scheduler/harnesses/claude_code.py`, the inference profile (the profile file, the selected credential, the
-endpoint, the model aliases and the subagent tier overrides in the child's environment, the removal of every other
-provider's variables, and the `profile` key of the `start` event); the `profile` operation in `scheduler/harness.py`
+endpoint, the model aliases and the subagent override `CLAUDE_CODE_SUBAGENT_MODEL` in the child's environment, the
+removal of every other provider's variables, and the `profile` key of the `start` event); the `profile` operation in `scheduler/harness.py`
 and its line in the docstring, the fake harness's profile, and their cases in `scheduler/harness-s18.test.sh`; in
 `scheduler/run-session.sh`, writing `<state-dir>/profile` and passing the selected profile to the backend; in
 `scheduler/loop.sh`, the `SCHED_PROFILE` setting, the check at loop start of the selected profile's credential, the
@@ -36,10 +36,14 @@ conversation.
     provider environment as the node's base (the OAuth token, no `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN`), and
     `harness.py preflight` checks `~/.config/noodlebot/oauth-token` as before. The same holds for
     `SCHED_PROFILE=anthropic`.
-  - A configured `deepseek` profile (`AUTH=api-key`, `BASE_URL`, `TOKEN_FILE`, the four model keys) makes a start set
+  - A configured `deepseek` profile (`AUTH=api-key`, `BASE_URL`, `TOKEN_FILE`, the five model keys) makes a start set
     `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and the alias variables from the profile and unset
     `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `ANTHROPIC_SMALL_FAST_MODEL`; the fake `claude` sees no other
     profile's marker token, and neither token appears in argv, `events.jsonl`, `session.stderr` or `profile`.
+  - An inherited override is sanitised: with the parent environment setting `CLAUDE_CODE_SUBAGENT_MODEL` (and
+    `ANTHROPIC_MODEL`) to a Claude model, a deepseek start's fake `claude` sees `CLAUDE_CODE_SUBAGENT_MODEL` set to
+    the profile's `MODEL_SUBAGENT` (`deepseek-flash[1m]`), and the inherited value appears in no child environment
+    variable, argv, event or log; a profile without `MODEL_SUBAGENT` falls back to `MODEL_SONNET`.
   - A profile whose `TOKEN_FILE` is missing or unreadable makes `preflight` fail with a message naming the profile,
     and a start exits 2 without running the CLI; an unknown profile name exits 2 with a message.
   - `AUTH=oauth` reads `~/.config/noodlebot/oauth-token` and no `TOKEN_FILE`; `AUTH=api-key` reads its `TOKEN_FILE`
@@ -74,20 +78,21 @@ conversation.
 ## Changes
 1. **The profiles.** A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=value` lines:
    `AUTH` (`oauth`, `api-key` or `none`), `BASE_URL`, `TOKEN_FILE` (an absolute path outside any repository, for
-   `api-key`), `MODEL`, `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS`. The built-in profile is `anthropic`: the OAuth
+   `api-key`), `MODEL`, `MODEL_HAIKU`, `MODEL_SONNET`, `MODEL_OPUS` and `MODEL_SUBAGENT`. The built-in profile is `anthropic`: the OAuth
    token at `~/.config/noodlebot/oauth-token`, no base URL, and today's model defaults; its file, if any, is not read.
    `SCHED_PROFILE` names the profile; unset means `anthropic`. An unreadable profile file, an unknown name or a missing
    credential is an error at the loop's start, naming the profile, and no session starts. *S18-AC-1, S18-AC-2,
    S18-AC-3.*
 2. **The child's environment.** The backend builds the harness process's environment from a copy with every provider
-   variable removed (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
-   `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`,
-   `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`), then sets only what the selected profile names:
-   `AUTH=oauth` sets `CLAUDE_CODE_OAUTH_TOKEN`; `AUTH=api-key` sets `ANTHROPIC_AUTH_TOKEN`, with `BASE_URL` as
-   `ANTHROPIC_BASE_URL` and the model keys as `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`,
-   `ANTHROPIC_DEFAULT_SONNET_MODEL` and `ANTHROPIC_DEFAULT_OPUS_MODEL` (`MODEL_HAIKU` also as
-   `ANTHROPIC_SMALL_FAST_MODEL`); `AUTH=none` sets no credential and still needs a `BASE_URL`. The credential is read
-   once per session start and lives only in that child's environment. *S18-AC-2.*
+   variable removed (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_SUBAGENT_MODEL`, `ANTHROPIC_API_KEY`,
+   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`,
+   `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`), then sets only
+   what the selected profile names: `AUTH=oauth` sets `CLAUDE_CODE_OAUTH_TOKEN`; `AUTH=api-key` sets
+   `ANTHROPIC_AUTH_TOKEN`, with `BASE_URL` as `ANTHROPIC_BASE_URL` and the model keys as `ANTHROPIC_MODEL`,
+   `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` and
+   `CLAUDE_CODE_SUBAGENT_MODEL` (`MODEL_HAIKU` also as `ANTHROPIC_SMALL_FAST_MODEL`); `AUTH=none` sets no credential
+   and still needs a `BASE_URL`. The credential is read once per session start and lives only in that child's
+   environment. *S18-AC-2.*
 3. **Recording the profile and the attempt.** `run-session.sh` writes the selected name to `<state-dir>/profile` before
    the harness starts; the backend adds `profile` to the session's `start` event, whose `session` (the harness's
    session id) and `profile` together identify the attempt, so a log holds the profile and identity of each start; the
@@ -109,8 +114,9 @@ conversation.
    haiku` and OAuth token. *S18-AC-6.*
 7. **Documentation.** The README gets an "Inference profiles" section: the profile file and its keys, the built-in
    profile, the tested DeepSeek Flash example (`AUTH=api-key`, the owner's tested `BASE_URL`, `TOKEN_FILE`,
-   `MODEL=deepseek-flash[1m]` and the same alias for `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS`), the
-   credential's home outside the repositories, and the Tuning row; the harness README's operation table records
+   `MODEL=deepseek-flash[1m]` and the same alias for `MODEL_HAIKU`, `MODEL_SONNET`, `MODEL_OPUS` and
+   `MODEL_SUBAGENT`), the credential's home outside the repositories, and the Tuning row; the harness README's
+   operation table records
    `profile`. A test checks both. *S18-AC-7, S18-AC-13.*
 8. **No setting, no change.** With no `SCHED_PROFILE` and no profile file, the harness argv, the provider environment,
    `preflight`, the pickup start and the usage readings are exactly today's; the existing tests pass unchanged.
@@ -120,14 +126,17 @@ conversation.
    resume: it stops the session, ends it as a limit exit (its start given back) and the unit restarts fresh on the
    selected profile by S04's path, with one status-log line. The same profile resumes as today. This holds with S18
    alone, before S19. *S18-AC-11.*
-10. **Subagent model overrides.** The profile's `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS` are the only model
-    overrides the backend passes, as `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and
-    `ANTHROPIC_DEFAULT_OPUS_MODEL` (`MODEL_HAIKU` also as `ANTHROPIC_SMALL_FAST_MODEL`); a tier the profile does not
-    name falls back to `MODEL`; no Claude model id or unconfigured alias is passed to the CLI. An agent definition's
-    or a dispatch's model name is mapped to the profile's tier alias, and a raw model id the profile does not name is
-    refused with one status-log line. The node skill's attempt 4 (the strongest model) resolves through `MODEL_OPUS`,
-    the agent definitions' tiers through their aliases, and `small_start` through `MODEL_HAIKU`; an unknown model
-    value fails the loop start. *S18-AC-12.*
+10. **Subagent model overrides.** The profile's `MODEL_HAIKU`, `MODEL_SONNET`, `MODEL_OPUS` and `MODEL_SUBAGENT` are
+    the only model overrides the backend passes, as `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`,
+    `ANTHROPIC_DEFAULT_OPUS_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` (`MODEL_HAIKU` also as
+    `ANTHROPIC_SMALL_FAST_MODEL`); a tier the profile does not name falls back to `MODEL`, and `MODEL_SUBAGENT`
+    missing falls back to `MODEL_SONNET`; no Claude model id or unconfigured alias is passed to the CLI. An inherited
+    `CLAUDE_CODE_SUBAGENT_MODEL` (or any inherited `ANTHROPIC_*` model variable) is removed before the profile's value
+    is set, so a parent shell or an earlier profile cannot leak a Claude override into the child. An agent
+    definition's or a dispatch's model name is mapped to the profile's tier alias, and a raw model id the profile does
+    not name is refused with one status-log line. The node skill's attempt 4 (the strongest model) resolves through
+    `MODEL_OPUS`, the agent definitions' tiers through their aliases, the subagents through `MODEL_SUBAGENT`, and
+    `small_start` through `MODEL_HAIKU`; an unknown model value fails the loop start. *S18-AC-12.*
 11. **The tested DeepSeek Flash configuration.** The README's example is the owner's tested one: the model
     `deepseek-flash[1m]` for `MODEL` and all three tiers, the tested Anthropic-compatible `BASE_URL`, and a
     `TOKEN_FILE` for the DeepSeek key; the launch line is
@@ -146,8 +155,8 @@ conversation.
 - **S18-AC-9** — `usage.json` keeps each profile's windows, samples and holds in their own entry; with `SCHED_PROFILE=deepseek` a persisted rejected or pace-held Claude window does not hold the deepseek run, the deepseek run does not overwrite Claude's entry, the top-level view is the selected profile's, and with no setting the top-level behavior and T01's cases are unchanged. *Verify:* `sh scheduler/usage-s18.test.sh`.
 - **S18-AC-10** — Every reading is attributed to the attempt whose `start` event is the latest at or before it (its `profile`), a reused state folder's older attempt keeps its profile and persisted readings, the current `profile` file does not re-attribute them, and a resumed log's later start segments its readings. *Verify:* `sh scheduler/usage-s18.test.sh` and `sh scheduler/harness-s18.test.sh`.
 - **S18-AC-11** — A limit-idle session recorded on one profile is not resumed after the loop's selected profile changes (`--resume` is not called): it is stopped as a limit exit and restarted fresh on the selected profile with S04's resume prompt, one line saying why; the same profile resumes as S06 does. *Verify:* `sh scheduler/loop-s18.test.sh`.
-- **S18-AC-12** — The profile's three tier keys reach the child as `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and `ANTHROPIC_DEFAULT_OPUS_MODEL`; a missing tier falls back to `MODEL`; attempt 4's strongest-model override resolves to `MODEL_OPUS`, `small_start` to `MODEL_HAIKU`, and no Claude model id or unconfigured alias appears in the child's environment; an unknown model value fails the loop start. *Verify:* `sh scheduler/harness-s18.test.sh`.
-- **S18-AC-13** — The README's example uses `deepseek-flash[1m]` for `MODEL` and all three tiers, the tested `BASE_URL`, the token file and the `SCHED_PROFILE=deepseek` launch line, and a test checks the section and the Tuning row. *Verify:* `sh scheduler/readme-s18.test.sh`.
+- **S18-AC-12** — The profile's three tier keys and `MODEL_SUBAGENT` reach the child as `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL`; a missing tier falls back to `MODEL` and a missing `MODEL_SUBAGENT` to `MODEL_SONNET`; an inherited `CLAUDE_CODE_SUBAGENT_MODEL`/`ANTHROPIC_MODEL` is removed and the profile's value set, so the inherited Claude override reaches nothing; attempt 4's strongest-model override resolves to `MODEL_OPUS`, `small_start` to `MODEL_HAIKU`, and no Claude model id or unconfigured alias appears in the child's environment; an unknown model value fails the loop start. *Verify:* `sh scheduler/harness-s18.test.sh`.
+- **S18-AC-13** — The README's example uses `deepseek-flash[1m]` for `MODEL`, all three tiers and `MODEL_SUBAGENT`, the tested `BASE_URL`, the token file and the `SCHED_PROFILE=deepseek` launch line, and a test checks the section and the Tuning row. *Verify:* `sh scheduler/readme-s18.test.sh`.
 - **S18-AC-14** — With S08 and S18 alone (no T06 or S19), a loop with `SCHED_PROFILE=deepseek` starts, runs a node session on the profile, records it, is not held by the persisted Claude history or a rejected Claude window, and refuses a cross-profile resume. *Verify:* `sh scheduler/loop-s18.test.sh`.
 
 ## Risks
@@ -162,8 +171,10 @@ conversation.
   existing sessions (they have none and read as `anthropic`).
 - DeepSeek may emit no usage readings at all; its profile then has no windows, and capacity treats it as open (T06)
   rather than as exhausted.
-- A profile whose tier keys are not all set falls back to `MODEL`; if `MODEL` is itself a Claude name the provider
-  rejects it, so the README's tested example sets all four to `deepseek-flash[1m]`.
+- A profile whose tier keys are not all set falls back to `MODEL`, and a missing `MODEL_SUBAGENT` to `MODEL_SONNET`;
+  if `MODEL` is itself a Claude name the provider rejects it, so the README's tested example sets all five to
+  `deepseek-flash[1m]`. An inherited `CLAUDE_CODE_SUBAGENT_MODEL` from the launching shell is removed, but a raw
+  model id written into an agent definition the profile cannot map is refused rather than translated.
 - The resume guard stops a conversation that could have continued in memory; its worktree, commits and brief carry the
   work, as S04's restart does, but the stopped session's context is lost.
 - `usage.json` grows one entry per profile; an unreadable entry is ignored for that profile while the others stand.

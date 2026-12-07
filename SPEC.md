@@ -84,11 +84,12 @@ way.
   (`~/.config/noodlebot/profiles/<name>`) names an Anthropic-compatible endpoint, its credential and its model aliases
   (the first is `deepseek`, and a local endpoint may follow). `SCHED_PROFILE` pins one profile; `SCHED_PROFILES` gives
   the order automatic failover tries. Capacity is accounted per profile (usage windows and their observation age,
-  availability, cooldowns, concurrency, metered spend under a finite spending policy), a hard limit makes a profile
+  availability, cooldowns, concurrency, metered spend under a finite admission policy — a bound on which sessions
+  are admitted, not on what a running session may spend), a hard limit makes a profile
   ineligible for new work while its worktree, commits and evidence stay, and a different profile restarts the work
   without the previous conversation. Every session records its profile, and `SCHED_SCOPE_ISSUES` limits starts to an
   allowlist of owner-approved issues; with S18 and S20 alone the owner can run restricted development of the
-  initiative on the DeepSeek profile, with the account bounded at the provider until T06's spending policy lands.
+  initiative on the DeepSeek profile, with the account bounded at the provider until T06's admission policy lands.
   Credentials stay outside the repositories, in `~/.config/noodlebot/`. A local profile is infrastructure support
   until a real test-first workload on it is recorded and accepted; only then is it qualified and the independence
   baseline, and a missing qualification never stands in for the operational claim.

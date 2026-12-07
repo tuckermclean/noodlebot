@@ -6,8 +6,9 @@
 
 **Owns:** `scheduler/scope.py` (new: the allowlist's parsing, a unit's home issue and the decision) and
 `scheduler/scope.test.sh` (new); in `scheduler/loop.sh`, the scope gate in every start path (a node, follow-up,
-triage, update, feedback or adoption session, a release and a priority start), the scope line in the status log and the
-header comment, and their cases in `scheduler/loop-s20.test.sh` (new) and `scheduler/loop-s20-pickup.test.sh` (new),
+triage, update, feedback or adoption session, S06's `resume_idle`, a release and a priority start), the scope line in
+the status log and the header comment, and their cases in `scheduler/loop-s20.test.sh` (new) and
+`scheduler/loop-s20-pickup.test.sh` (new),
 whose fixture `scheduler/testdata/lib/loop-s20.sh` is new; in `scheduler/issues.py`, the scope filter of `next` and
 its cases in `scheduler/scope.test.sh`; in `scheduler/pickup.py`, the scope filter of the items and their cases in
 `scheduler/loop-s20-pickup.test.sh`; in `scheduler/report.py`, the status table's scope line and a scope-held unit's
@@ -40,6 +41,9 @@ issue's nodes on the DeepSeek account, without waiting for T06, S19, S21, S22 or
     unit says the scope holds it.
   - A `noodlebot-priority` unit out of scope does not start; an in-scope priority unit does. A P03 release marker on an
     out-of-scope node is left in place and not acted on, said once.
+  - S06's `resume_idle()` obeys the scope with the start queue on (`SCHED_RAMP=1`) and off (`SCHED_RAMP=0`): an
+    out-of-scope node and triage session idle at the usage limit is not resumed and keeps its state, said once; an
+    in-scope one resumes as S06 does.
   - With the setting unset, every unit starts as before; a setting present but empty, or malformed with no valid
     number, holds every start with one line; a setting with a valid number and an invalid token uses the valid number
     and ignores the token.
@@ -68,9 +72,10 @@ issue's nodes on the DeepSeek account, without waiting for T06, S19, S21, S22 or
    gets its Build issue and is out of scope, and a unit with no home issue is out of scope. The mapping is one function
    every caller uses. *S20-AC-2.*
 3. **The gate.** With the setting, the loop asks `scope.py` before a unit enters the waiting list, takes a turn,
-   starts, uses a release or starts as a priority: an out-of-scope unit is not listed, takes no turn, uses no start and
-   writes no FAILED, and one status-log line per unit per streak says the scope holds it. In-scope units take their
-   usual path; the queue's order among them is unchanged. *S20-AC-3.*
+   starts, uses a release or starts as a priority, and before S06's `resume_idle()` resumes a limit-idle session: an
+   out-of-scope unit is not listed, takes no turn, uses no start, is not resumed and writes no FAILED, and one
+   status-log line per unit per streak says the scope holds it. In-scope units take their usual path; the queue's
+   order among them is unchanged. *S20-AC-3, S20-AC-11.*
 4. **Triage pickup.** `issues.py next` takes the allowlist and skips an issue outside it, so the triage slot goes to an
    in-scope issue while an out-of-scope issue stays open, labelled and queued; the loop passes the setting. *S20-AC-4.*
 5. **Background inference.** `pickup.py items` lists only items whose unit or PR is in scope; an unprefixed comment on
@@ -90,8 +95,10 @@ issue's nodes on the DeepSeek account, without waiting for T06, S19, S21, S22 or
    an issue (the U01 home issue) and that unrelated work stays queued. It also gets a "Bootstrapping issue #319"
    subsection with the exact launch configuration (`SCHED_PROFILE=deepseek SCHED_SCOPE_ISSUES=319 scheduler/loops.sh
    start`), the DeepSeek profile file (`AUTH=api-key`, the tested `BASE_URL`, the token file, `MODEL=deepseek-flash[1m]`
-   and the same alias for the tiers), and the requirement that the DeepSeek account be externally bounded until T06's
-   spending policy lands; a test checks it. *S20-AC-9.*
+   and the same alias for the tiers), the requirement that the DeepSeek account be externally bounded until T06's
+   admission policy lands, and that `~/.config/noodlebot/repos` holds only `tuckermclean/noodlebot` while the scope is
+   set, because an issue number is repository-local (a second listed repository's issue 319 would otherwise also be in
+   scope); a test checks it. *S20-AC-9.*
 10. **The bootstrap gate.** With S18 and S20 merged and the configuration of change 9 in place, the loop starts
     restricted autonomous development of the allowlisted issue on the deepseek profile: the issue's ready nodes start,
     no unrelated ready node, triage, update, feedback or pickup item starts, and the Claude history does not hold it.
@@ -106,8 +113,9 @@ issue's nodes on the DeepSeek account, without waiting for T06, S19, S21, S22 or
 - **S20-AC-6** — `scope.py` maps a review unit to its PR's home issue and returns the in-scope or out-of-scope decision, so S17's review step can consult it when built; S20's gate tests the interface, not S17's test evidence. *Verify:* `sh scheduler/scope.test.sh` and `sh scheduler/loop-s20.test.sh`.
 - **S20-AC-7** — The status issue's table names the scope and its issues, a scope-held unit is queued with the scope as its reason and is not failed or Waiting on you, and the terse status shows the scope. *Verify:* `sh scheduler/report-s20.test.sh` and `sh scheduler/status-s20.test.sh`.
 - **S20-AC-8** — With the setting unset, every unit and pickup item takes today's path and the existing tests pass unchanged; a setting present but empty holds every start. *Verify:* the PR's CI and `sh scheduler/loop-s20.test.sh`.
-- **S20-AC-9** — The README's Tuning table has the `SCHED_SCOPE_ISSUES` row, its section explains the home-issue mapping and the queued state, and its "Bootstrapping issue #319" subsection has the exact launch command, the DeepSeek profile file with `deepseek-flash[1m]`, and the external spend bound. *Verify:* `sh scheduler/readme-s20.test.sh`.
+- **S20-AC-9** — The README's Tuning table has the `SCHED_SCOPE_ISSUES` row, its section explains the home-issue mapping and the queued state, and its "Bootstrapping issue #319" subsection has the exact launch command, the DeepSeek profile file with `deepseek-flash[1m]`, the external spend bound, and that `~/.config/noodlebot/repos` holds only `tuckermclean/noodlebot` while the scope is set because issue numbers are repository-local. *Verify:* `sh scheduler/readme-s20.test.sh`.
 - **S20-AC-10** — With S18 and S20 merged and the documented launch configuration, the loop starts the allowlisted issue's ready nodes on the deepseek profile and starts no unrelated ready node, triage, update, feedback or pickup item; a rejected Claude window and a persisted Claude hold do not hold it; no part of this path requires T06, S19, S21, S22 or S17. *Verify:* `sh scheduler/loop-s20-bootstrap.test.sh`.
+- **S20-AC-11** — S06's `resume_idle()` obeys the scope with the start queue on and off: an out-of-scope node or triage session idle at the usage limit is not resumed (no `--resume`, its state kept, one line), while an in-scope one resumes as S06 does. *Verify:* `sh scheduler/loop-s20.test.sh`.
 
 ## Risks
 - A node whose spec has no `Resolves:` line is out of scope whenever the setting is on, so a scoped loop builds only
@@ -121,7 +129,9 @@ issue's nodes on the DeepSeek account, without waiting for T06, S19, S21, S22 or
   line makes the hold visible.
 - A release or priority mark on an out-of-scope unit is left in place, not consumed, so it takes effect once the scope
   allows the unit; the status log says it once per streak.
-- The bootstrap path has no spending policy of its own until T06 lands; the DeepSeek account must be bounded at the
+- The bootstrap path has no admission policy of its own until T06 lands; the DeepSeek account must be bounded at the
   provider until then, and the README's bootstrap subsection says so.
+- An issue number is repository-local: while the scope is set, the repos list must hold only `tuckermclean/noodlebot`,
+  or another listed repository's issue 319 would also be in scope. The README's bootstrap subsection says so.
 - A typo that leaves the setting present but empty now holds all work (fail closed) rather than running everything;
   the status-log line naming the setting and the status table make it visible.

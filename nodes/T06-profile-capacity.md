@@ -5,7 +5,8 @@
 | now | T01, S18 | S19, S21, S22 | L |
 
 **Owns:** `scheduler/capacity.py` (new: the per-profile record, eligibility, selection and its claim, the spending
-reservations and exposure, the probe record), `scheduler/capacity.test.sh` (new), `scheduler/loop-t06*.test.sh` (new),
+reservations and exposure, the `refresh` command and the initialization marker, the probe record),
+`scheduler/capacity.test.sh` (new), `scheduler/loop-t06*.test.sh` (new),
 `scheduler/report-t06.test.sh` (new), `scheduler/status-t06.test.sh` (new) and their lines in the `Makefile`'s
 `TESTS`; in `scheduler/usage.py`, the observation the readings are merged by, the reading's age in `usage.json` and the
 projection that follows a refreshed reading, and its cases `scheduler/usage-t06.test.sh` (new) and their line in the
@@ -24,8 +25,9 @@ After this node the scheduler stops assuming one AI account and one budget. Ever
 capacity record: its usage windows and limits, whether it is available, the cooldown a hard limit or provider error
 left, the sessions running under it and, for a metered profile, what it has spent and what it cannot account for. The
 record is on disk, so a restarted loop keeps it. A profile is eligible only while its credential exists, no hard limit
-or cooldown holds it, it is under its session cap and, when metered, under a finite spending policy; a selection takes
-the first eligible profile in the configured order and priority starts may pass only a soft hold. The stale-reading
+or cooldown holds it, it is under its session cap and, when metered, under a finite admission policy — a bound on
+which sessions may be admitted, not a cap on what a running session may spend; a selection takes the first eligible
+profile in the configured order and priority starts may pass only a soft hold. The stale-reading
 bug of #316 is fixed: the latest observation wins (so a mid-window reset shows), each reading's age is shown, and a
 small probe refreshes a reading that a soft hold has made stale. Without configured profiles the throttle is exactly
 today's.
@@ -40,18 +42,22 @@ today's.
 - `scheduler/capacity.test.sh` (new): the capacity record for profiles with and without readings, a rejected window, a
   provider-error cooldown, an elapsed cooldown, a missing credential, `MAX_SESSIONS` (live sessions counted across
   repositories, a pending claim counted, a release), metered spend (known costs, unknown costs charged at the reserve
-  and counted separately, a limit reached, no limit), selection in order, soft holds with and without `--priority`,
+  and counted separately, the admission limit reached, no limit), selection in order, soft holds with and without `--priority`,
   and a restart that reads the record it wrote. It also covers the spending ceiling end to end:
   - a selection reserves `SPEND_RESERVE_USD` and the admission check counts settled + unknown + reserved + the new
-    reserve, so several concurrent sessions cannot each pass admission and together exceed the limit;
+    reserve, so sessions are admitted only while their reservations fit; a started session may still spend more than
+    its reservation, and that cost is settled at its result rather than capped;
   - a settled result replaces its reservation with its cost; a session that ends with no result keeps its reservation
     as exposure and it is charged as unknown, never released to zero;
   - a `result` with `cost_basis: unknown` is charged at the unknown reserve and counted in `unknown` even when its
     numeric `cost` is present, and it never settles the spend;
   - a metered profile whose `capacities.json` is unreadable or corrupt, or whose record cannot be written, is
-    ineligible with one line, while a missing file at its first use is initialized and a non-metered profile proceeds;
+    ineligible with one line; a ledger deleted after its initialization marker was written is the same, while a true
+    first use (no ledger and no marker) is initialized and a non-metered profile proceeds;
   - the admission budget (`SPEND_LIMIT_USD`) and a provider-reported cap or balance are recorded separately; a
-    provider cap below the admission budget makes the profile ineligible, and the report says which is which.
+    provider cap below the admission budget makes the profile ineligible, and the report says which is which;
+  - `refresh --profile <name>` clears a `balance` hold and a cooldown without a credential change, and leaves a
+    rejected usage window in place.
 - `scheduler/loop-t06.test.sh` (new), end to end with the fake harness, a fake `claude` and fake usage readings:
   - With `SCHED_PROFILES` set, the throttle asks `capacity.py` and a start's status line names the selected profile;
     with no setting it reads `usage.json` exactly as today.
@@ -61,11 +67,11 @@ today's.
   - `SCHED_THROTTLE=0` leaves single-profile behavior as today and, with profiles, still never selects a hard-held
     profile.
   - A probe and an S09 pickup run take the profile's capacity: they count as a running session and as spend exposure,
-    and are refused by `MAX_SESSIONS`, the spending policy, a cooldown or a hard-held profile; their start-queue,
+    and are refused by `MAX_SESSIONS`, the admission budget, a cooldown or a hard-held profile; their start-queue,
     start-count and `SCHED_MAX` exemptions stay as they are.
 - `scheduler/report-t06.test.sh` (new): the Usage section per profile (windows, reading age, eligibility or cooldown,
-  running/max, spend/unknown/limit), the throttle's reason, and the unchanged single-profile section when no capacity
-  record exists.
+  running/max, settled/unknown/reserved/exposure against the admission budget and the provider's cap), the throttle's
+  reason, and the unchanged single-profile section when no capacity record exists.
 - `scheduler/status-t06.test.sh` (new): `status.sh`'s usage line per profile and its reading age, and today's line
   without profiles.
 - `scheduler/readme-t06.test.sh` (new): the Tuning rows of the capacity keys and the probe settings.
@@ -103,15 +109,17 @@ today's.
    it has a finite `SPEND_LIMIT_USD`, and its exposure plus a new reservation is within it; a profile with no readings
    is eligible, as no readings is open today. `capacity.py select --profiles <order> [--priority]` prints the first
    eligible profile, or `none` with the reasons; with `--priority` a soft hold does not make a profile ineligible,
-   while a rejected window, a cooldown, the session cap and the spending policy still do. A selection claims the
+   while a rejected window, a cooldown, the session cap and the admission budget still do. A selection claims the
    profile under the lock and records its reservation; a failed turn or start releases the claim and the reservation.
    *T06-AC-4, T06-AC-5, T06-AC-6.*
 5. **Admission budgets, not a promise to enforce a provider's cap.** `SPEND_LIMIT_USD` is the owner's **admission
    budget**: the scheduler admits no session whose reservation would take the profile's exposure past it, and that is
-   all it enforces. A provider-reported cap or balance (`provider_cap_usd`, `balance_usd`) is recorded alongside it
-   and, when lower, makes the profile ineligible; the report and `status.sh` label which number is the admission
-   budget and which is the provider's own, and the scheduler never claims to enforce a cap it cannot see. *T06-AC-5,
-   T06-AC-13.*
+   all it enforces. A reservation bounds **admission**, not actual API expenditure: a started session may spend more
+   than its reservation, and its actual cost is settled when its result arrives; the scheduler does not cap a running
+   session, and the provider's own cap is the only hard one. A provider-reported cap or balance (`provider_cap_usd`,
+   `balance_usd`) is recorded alongside the admission budget and, when lower, makes the profile ineligible; the report
+   and `status.sh` label which number is the admission budget and which is the provider's own, and the scheduler never
+   claims to enforce a cap it cannot see. *T06-AC-5, T06-AC-13.*
 6. **Concurrency.** `MAX_SESSIONS` caps the sessions running under one profile across every repository: the live
    `run-session.sh` processes whose state folder's `profile` names it, plus a selection's claim until its session's
    pid appears or the start gap passes. Two loops selecting at once never exceed it. *T06-AC-6.*
@@ -131,39 +139,49 @@ today's.
    cap; a test checks the rows. *T06-AC-9.*
 10. **Reservations and running-session exposure.** A metered selection reserves `SPEND_RESERVE_USD` for the session's
     admitted work; exposure is `settled + unknown + reserved`, and admission requires exposure plus the new reserve to
-    stay within the admission budget, so several concurrent sessions cannot each pass admission and together exceed
-    it. A result with a reported, authoritative cost releases the session's reservation and adds its cost to
-    `settled`; a session that ends with no result keeps its reservation as exposure and is charged as an unknown, never
-    released to zero. The exposure of running sessions is part of every admission check. *T06-AC-5, T06-AC-10.*
+    stay within the admission budget, so sessions are admitted only while their reservations fit. This bounds
+    admissions, **not** what a running session may spend: a started session can spend more than its reservation, and
+    its actual cost is settled at its result. A result with a reported, authoritative cost releases the session's
+    reservation and adds its cost to `settled`; a session that ends with no result keeps its reservation as exposure
+    and is charged as an unknown, never released to zero. The exposure of running sessions is part of every admission
+    check. *T06-AC-5, T06-AC-10.*
 11. **The cost basis.** The `result` event carries `cost_basis` (`reported` or `unknown`, translated by the backend
     from the stream when it says so). A result whose `cost_basis` is `unknown` is charged at `SPEND_UNKNOWN_USD` and
     counted in `unknown` **even when it carries a numeric `cost`**: it never settles the spend, so an unknown basis is
     never authoritative for the ceiling. *T06-AC-11.*
-12. **Fail closed on missing or corrupt accounting.** A metered profile whose `capacities.json` cannot be read or
-    parsed, or whose record cannot be written, is ineligible, one status-log line says why, and no session of it
-    starts until the record is readable again; a missing file at the profile's first use is initialized, not treated
-    as corruption. A non-metered profile proceeds without a spending record. *T06-AC-12.*
+12. **Fail closed on missing or corrupt accounting.** `capacity.py` writes
+    `$NOODLEBOT_DATA/state/capacities.initialized` when it first creates the ledger. A metered profile is ineligible,
+    with one status-log line, and starts nothing until the record is readable again, when `capacities.json` cannot be
+    read or parsed, when its record cannot be written, or when the ledger is missing but the initialization marker
+    exists (a previously initialized ledger was deleted — not a first use). Only when both the ledger and the marker
+    are absent is it a first use, which is initialized. A non-metered profile proceeds without a spending record.
+    *T06-AC-12.*
 13. **Probes and pickup obey capacity.** A probe and an S09 pickup run select their profile through `capacity.py` and
     take the profile's capacity like a session: they count as one running session against `MAX_SESSIONS`, their cost
-    reserves against the spending policy, and they are refused by a cooldown, a hard-held profile or an exhausted
+    reserves against the admission budget, and they are refused by a cooldown, a hard-held profile or an exhausted
     admission budget. Their start-queue, start-count and `SCHED_MAX` exemptions (S09 and change 2) stay as they are;
     the capacity check is additional. *T06-AC-14.*
+14. **A capacity refresh.** `capacity.py refresh --profile <name>` clears a `balance` hold and a cooldown for the named
+    profile, after the owner replenishes or fixes the account, and makes it eligible again with one status-log line;
+    it does not clear a rejected usage window (that waits for its reset) or a missing credential. S19's balance
+    recovery uses it (S19-AC-14). *T06-AC-15.*
 
 ## Gate
 - **T06-AC-1** — `usage.py`'s current reading of a window is its latest observation among the readings with the window's latest `resetsAt`, not its highest utilization: a later lower reading with the same `resetsAt` wins (with its status), a newer log's lower reading beats an older log's high one, a reading of an older reset is ignored, and a re-read old log cannot re-assert its high reading over a newer one. *Verify:* `sh scheduler/usage-t06.test.sh`.
 - **T06-AC-2** — `usage.json` keeps each window's observation; the report and `status.sh` show its age; the projection and holds use the current reading; T01's, S09's and A07's existing cases pass unchanged. *Verify:* `sh scheduler/usage-t06.test.sh`, `sh scheduler/usage.test.sh` and the PR's CI.
 - **T06-AC-3** — Under a soft hold with a reading older than `USAGE_PROBE_AGE`, one probe starts and its events refresh the reading, which can release the hold; at most one probe starts per `USAGE_PROBE_EVERY` across the machine; no probe starts for a rejected window, a hard-held or cooling profile, an unreadable credential or `USAGE_PROBE=0`; a failed probe keeps the hold, says so once and leaves the age. *Verify:* `sh scheduler/loop-t06.test.sh`.
 - **T06-AC-4** — `capacities.json` records, per profile, its windows and observations, availability, cooldown, running count and cap, metered spend and unknown count, and a restarted `capacity.py` reads it and reaches the same eligibility. *Verify:* `sh scheduler/capacity.test.sh`.
-- **T06-AC-5** — A profile is selected only while eligible: its credential readable, no rejected window, no soft hold (unless `--priority`), no cooldown, under `MAX_SESSIONS`, and, when metered, with readable accounting, a finite `SPEND_LIMIT_USD` and its exposure plus a new reservation within it. A metered result with no authoritative cost is charged `SPEND_UNKNOWN_USD` and counted in `unknown`, never as 0; at the admission budget no session starts, so no further API call is made. *Verify:* `sh scheduler/capacity.test.sh` and `sh scheduler/loop-t06.test.sh`.
+- **T06-AC-5** — A profile is selected only while eligible: its credential readable, no rejected window, no soft hold (unless `--priority`), no cooldown, under `MAX_SESSIONS`, and, when metered, with readable accounting, a finite `SPEND_LIMIT_USD` and its exposure plus a new reservation within it. A metered result with no authoritative cost is charged `SPEND_UNKNOWN_USD` and counted in `unknown`, never as 0; at the admission budget no session is admitted, so no new API call starts, while a session already running is not cut off and settles its actual cost. *Verify:* `sh scheduler/capacity.test.sh` and `sh scheduler/loop-t06.test.sh`.
 - **T06-AC-6** — With `MAX_SESSIONS`, two loops selecting at once never run more than that many sessions of the profile; a failed turn or start releases the claim; a live session with the profile is counted across every repository. *Verify:* `sh scheduler/capacity.test.sh`.
 - **T06-AC-7** — With `SCHED_PROFILE` or `SCHED_PROFILES` set, each start's profile comes from `capacity.py`; with neither, the loop calls `usage.py` as today; `SCHED_THROTTLE=0` keeps today's meaning without profiles and with them turns off soft holds only, never selecting a hard-held profile. *Verify:* `sh scheduler/loop-t06.test.sh`.
 - **T06-AC-8** — The status issue's Usage section and `status.sh` show each configured profile's windows, reading age, eligibility or cooldown, running/max and metered settled/unknown/reserved/exposure against the admission budget and the provider's cap, a local profile's qualified or unqualified state, and today's section when no capacity record exists. *Verify:* `sh scheduler/report-t06.test.sh` and `sh scheduler/status-t06.test.sh`.
 - **T06-AC-9** — The README's Tuning table has the probe settings and the profile capacity keys, and documents the capacity record and the difference between the admission budget and a provider's cap. *Verify:* `sh scheduler/readme-t06.test.sh`.
-- **T06-AC-10** — A metered selection reserves `SPEND_RESERVE_USD`; exposure is settled + unknown + reserved; admission counts it plus the new reservation, so concurrent sessions cannot together exceed the admission budget; a settled result releases the reservation and adds its cost; a session ending with no result keeps its reservation as exposure and it is charged as unknown, never released to zero; running sessions' exposure is counted at every admission. *Verify:* `sh scheduler/capacity.test.sh`.
+- **T06-AC-10** — A metered selection reserves `SPEND_RESERVE_USD`; exposure is settled + unknown + reserved; admission counts it plus the new reservation, so sessions are admitted only while their reservations fit. This bounds admissions, not expenditure: a started session may spend more than its reservation, and a settled result releases the reservation and adds its actual cost; a session ending with no result keeps its reservation as exposure and it is charged as unknown, never released to zero; running sessions' exposure is counted at every admission. *Verify:* `sh scheduler/capacity.test.sh`.
 - **T06-AC-11** — The `result` event carries `cost_basis`; a result whose basis is `unknown` is charged at `SPEND_UNKNOWN_USD` and counted in `unknown` even when it carries a numeric `cost`, and it never settles the spend. *Verify:* `sh scheduler/capacity.test.sh` and `sh scheduler/usage-t06.test.sh`.
-- **T06-AC-12** — A metered profile whose `capacities.json` is unreadable or corrupt, or whose record cannot be written, is ineligible with one status-log line and starts nothing until it is readable again; a missing file at the profile's first use is initialized; a non-metered profile proceeds. *Verify:* `sh scheduler/capacity.test.sh`.
+- **T06-AC-12** — A metered profile whose `capacities.json` is unreadable or corrupt, or whose record cannot be written, is ineligible with one status-log line and starts nothing until it is readable again; a ledger deleted after the initialization marker was written is the same, while a true first use (no ledger and no marker) is initialized; a non-metered profile proceeds. *Verify:* `sh scheduler/capacity.test.sh`.
 - **T06-AC-13** — The admission budget (`SPEND_LIMIT_USD`) and a provider-reported cap or balance are recorded separately; a provider cap below the admission budget makes the profile ineligible; the report and `status.sh` label which number is which. *Verify:* `sh scheduler/capacity.test.sh` and `sh scheduler/report-t06.test.sh`.
-- **T06-AC-14** — A probe and an S09 pickup run count as one running session and as spend exposure under their profile, and are refused by `MAX_SESSIONS`, the spending policy, a cooldown or a hard-held profile; their start-queue, start-count and `SCHED_MAX` exemptions are unchanged. *Verify:* `sh scheduler/loop-t06.test.sh`.
+- **T06-AC-14** — A probe and an S09 pickup run count as one running session and as spend exposure under their profile, and are refused by `MAX_SESSIONS`, the admission budget, a cooldown or a hard-held profile; their start-queue, start-count and `SCHED_MAX` exemptions are unchanged. *Verify:* `sh scheduler/loop-t06.test.sh`.
+- **T06-AC-15** — `capacity.py refresh --profile <name>` clears a `balance` hold and a cooldown and makes the profile eligible again with one status-log line, without a credential change; it does not clear a rejected usage window or a missing credential. *Verify:* `sh scheduler/capacity.test.sh`.
 
 ## Risks
 - The observation an event with no time gets is its log's mtime, which a later unrelated line moves; a reading can then
@@ -171,10 +189,12 @@ today's.
   from the next session's reading.
 - A probe is inference and costs a little: it is limited to a soft hold, a small model, one turn, no tools, and one
   per interval; on a metered profile its cost counts like a session's.
-- `capacities.json` is shared by every loop; an unreadable or corrupt file fails closed for metered profiles (they
-  start nothing until it is readable), while non-metered profiles proceed on their credential and window rules.
-- The spending policy's reserves are admission estimates, not measurements: a reservation is an upper-bound guess
-  until the result settles, and an unknown basis stays charged as unknown even after the session ends, so the owner
-  sets a limit with room for the reserve and the unknown charge.
+- `capacities.json` is shared by every loop; an unreadable or corrupt file, or one deleted after its initialization
+  marker was written, fails closed for metered profiles (they start nothing until it is readable), while non-metered
+  profiles proceed on their credential and window rules.
+- Reservations bound admission, never expenditure: a reservation is an upper-bound guess on what a session may spend
+  and is settled against its result, while a running session is not capped and may spend more than it reserved. An
+  unknown basis stays charged as unknown even after the session ends, so the owner sets an admission limit with room
+  for the reserve and the unknown charge.
 - Counting a profile's live sessions requires reading every live session's `profile` file; a session started before
   S18 has none and counts as `anthropic`.

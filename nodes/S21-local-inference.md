@@ -66,7 +66,7 @@ never satisfies the operational definition.
    loop tests; either way the profile is selected per attempt like any other. *S21-AC-4.*
 4. **Failover to local.** With the local profile in `SCHED_PROFILES`, T06 and S19 select it when the profiles before it
    are ineligible, and the loop starts a normal unit on it (fresh, if it continues another profile's work, as S19
-   says); the status line and the report name it. It is not metered, so no spending policy holds it. *S21-AC-2.*
+   says); the status line and the report name it. It is not metered, so no admission budget holds it. *S21-AC-2.*
 5. **No endpoint.** If the machine has no local endpoint when the node runs, the node writes `QUESTION.md` asking the
    owner for one (what server and model the owner intends), and on the answer records it: with an endpoint, change 2's
    run; without one, that answer is the record, the profile stays off (the owner does not add it to `SCHED_PROFILES`),
