@@ -863,7 +863,22 @@ def small_capable():
 
 def small_start(state_dir, prompt):
     """S09's pickup run: the small model, no tool, one turn, no plugin, no permission mode, no system prompt added,
-    no session saved (--no-session-persistence); in the state directory; otherwise as start() (credential, events.jsonl, raw stream on stdout)."""
+    no session saved (--no-session-persistence); in the state directory; otherwise as start() (credential, events.jsonl, raw stream on stdout).
+    Writes <state-dir>/profile with the selected profile before the run, so the pickup's live and rebuilt start events
+    carry it (S18-AC-16); with no profile it records anthropic."""
+    name = profile_name()
+    try:
+        _settings(name)
+        with open(os.path.join(state_dir, "profile"), "w", encoding="utf-8") as f:
+            f.write(name + "\n")
+    except ProfileError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.stderr.flush()
+        return 2
+    except OSError as e:
+        sys.stderr.write("profile %s: cannot record %s: %s\n" % (name, os.path.join(state_dir, "profile"), e.strerror or e))
+        sys.stderr.flush()
+        return 2
     argv = ["claude", "-p", prompt, "--model", SMALL_MODEL, "--tools", "", "--max-turns", "1", "--strict-mcp-config",
             "--disable-slash-commands", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
     return _run(state_dir, state_dir, argv, True, unset=("ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "NOODLEBOT_FORGE_TOKEN_SCRIPT"))
