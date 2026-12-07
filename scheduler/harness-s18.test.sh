@@ -340,6 +340,109 @@ ck "S18-AC-12: an agent definition's raw model id the profile does not name fail
 ck "S18-AC-12: the unknown model value is named and starts nothing" \
 	sh -c "{ grep -q 'claude-opus-4-5-20990101' '$d_rw/session.stderr' 2>/dev/null || grep -q 'claude-opus-4-5-20990101' '$d_rw/session.jsonl' 2>/dev/null; } && [ ! -e '$rec_rw/argv' ]"
 
+echo "== S18-AC-4/S18-AC-10: the profiles record, and the start profiles over a reader and a rebuild"
+# The unit's profiles record: one "<time> <profile>" line per attempt, written by run-session.sh before the harness
+# starts. A second fake claude reads the record when it runs, so a line written after the harness would show as a
+# missing line or a wrong count at its start.
+mkdir -p "$tmp/bin-before"
+cat >"$tmp/bin-before/claude" <<'SH'
+#!/bin/sh
+rec=${FAKE_CLAUDE_REC:?FAKE_CLAUDE_REC}
+d=${FAKE_CLAUDE_STATE:?FAKE_CLAUDE_STATE}
+mkdir -p "$rec"
+if [ -f "$d/profiles" ]; then
+	awk '{ printf "%s ", $2 } END { printf "(%d)", NR }' "$d/profiles" >>"$rec/profiles-at-start"
+else
+	printf 'missing' >>"$rec/profiles-at-start"
+fi
+echo >>"$rec/profiles-at-start"
+[ -z "${FAKE_CLAUDE_STREAM:-}" ] || cat "$FAKE_CLAUDE_STREAM"
+exit "${FAKE_CLAUDE_RC:-0}"
+SH
+chmod +x "$tmp/bin-before/claude"
+# sessb <record folder> <state dir> <stream> <fake rc> <session id or ""> [env assignment...]: as sess, over the fake
+# claude that records the profiles record at its start.
+sessb() {
+	rec=$1 d=$2 stream=$3 rc=$4 sid=$5; shift 5
+	mkdir -p "$d" "$rec"
+	[ -e "$d/unattended.md" ] || echo "the system prompt" >"$d/unattended.md"
+	[ -e "$d/resume-prompt.md" ] || echo "the resume prompt" >"$d/resume-prompt.md"
+	env "$@" HOME="$home" PATH="$tmp/bin-before:$PATH" FAKE_CLAUDE_REC="$rec" FAKE_CLAUDE_STREAM="$stream" \
+		FAKE_CLAUDE_STATE="$d" FAKE_CLAUDE_RC="$rc" GH_TOKEN=ghx ANTHROPIC_API_KEY=ak \
+		timeout -k 1 10 bash "$src/run-session.sh" "$wt" "$d" "/node B03" $sid >>"$d/session.jsonl" 2>>"$d/session.stderr"
+	SESSB_RC=$?
+}
+# proffields <state dir>: each profiles line's second field (its profile), space separated; empty when missing.
+proffields() { awk 'NF >= 2 { print $2 }' "$1/profiles" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//'; }
+# profok <state dir>: every profiles line is "<time> <profile>": two fields, the first a time (epoch or ISO 8601).
+profok() {
+	awk 'NF != 2 { printf "not <time> <profile>: %s\n", $0; bad = 1; next }
+		$1 !~ /^[0-9]+(\.[0-9]+)?$/ && $1 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ {
+			printf "not a time: %s\n", $0; bad = 1 }
+		END { exit bad }' "$1/profiles" 2>&1
+}
+# nwstart <state dir> [env assignment...]: the start profiles of `harness.py events --no-write` (a reader).
+nwstart() {
+	d=$1; shift
+	env "$@" HOME="$home" timeout -k 1 10 python3 -I "$src/harness.py" events --no-write "$d" \
+		>"$tmp/s18-nw.jsonl" 2>"$tmp/s18-nw.err" || { cat "$tmp/s18-nw.err"; return 1; }
+	startprof "$tmp/s18-nw.jsonl"
+}
+# rebuildstart <state dir> [env assignment...]: remove events.jsonl, rebuild it with `harness.py events`, and print the
+# rebuilt file's start profiles.
+rebuildstart() {
+	d=$1; shift
+	rm -f "$d/events.jsonl"
+	env "$@" HOME="$home" timeout -k 1 10 python3 -I "$src/harness.py" events "$d" \
+		>/dev/null 2>"$tmp/s18-rb.err" || { cat "$tmp/s18-rb.err"; return 1; }
+	startprof "$d/events.jsonl"
+}
+# eqout <expected> <command...>: the command's output must be exactly <expected>.
+eqout() {
+	want=$1; shift
+	got=$("$@" 2>&1) || { printf 'command failed:\n%s\n' "$got"; return 1; }
+	[ "$got" = "$want" ] && return 0
+	printf 'got:  %s\nwant: %s\n' "$got" "$want"
+	return 1
+}
+rec_pr=$tmp/rec-pr; d_pr=$tmp/pr
+sessb "$rec_pr" "$d_pr" "$fx/resumed-1.jsonl" 0 "" SCHED_PROFILE=deepseek
+sessb "$rec_pr" "$d_pr" "$fx/resumed-2.jsonl" 0 sess-res-1 SCHED_PROFILE=anthropic
+ck "S18-AC-4: the first attempt's profiles line exists before its harness starts (one line, deepseek)" \
+	eqout "deepseek (1)" sed -n 1p "$rec_pr/profiles-at-start"
+ck "S18-AC-4: a start then a resume appends a profiles line per attempt before each harness start (deepseek, anthropic)" \
+	eqout "deepseek anthropic (2)" sed -n 2p "$rec_pr/profiles-at-start"
+ck "S18-AC-4: a start then a resume leaves one profiles line per attempt carrying the two profiles" \
+	eqout "deepseek anthropic" proffields "$d_pr"
+ck "S18-AC-4: every profiles line holds its time and profile" profok "$d_pr"
+ck "S18-AC-4: a deepseek start and an anthropic resume in one state dir leave two profiles lines, deepseek then anthropic" \
+	eqout "deepseek anthropic" proffields "$d_x"
+ck "S18-AC-4: the cross-profile state dir has one profiles line per attempt (two)" \
+	eqout 2 sh -c "wc -l <'$d_x/profiles'"
+ck "S18-AC-4: the cross-profile profiles record holds <time> <profile> lines" profok "$d_x"
+# The read paths of the one state dir: the live log has deepseek then anthropic (the case above); the in-memory reader
+# and the rebuild from the raw log must give the same pair, and the reader's own SCHED_PROFILE must not re-tag them.
+ck "S18-AC-10: events --no-write gives the live start profiles across the attempts (deepseek then anthropic)" \
+	eqout "deepseek anthropic" nwstart "$d_x"
+ck "S18-AC-10: the reader's SCHED_PROFILE does not re-tag the start profiles (deepseek then anthropic)" \
+	eqout "deepseek anthropic" nwstart "$d_x" SCHED_PROFILE=noneauth
+ck "S18-AC-10: a rebuild from the raw log gives the live start profiles (deepseek then anthropic)" \
+	eqout "deepseek anthropic" rebuildstart "$d_x"
+ck "S18-AC-10: a rebuild under the reader's SCHED_PROFILE does not re-tag the start profiles (deepseek then anthropic)" \
+	eqout "deepseek anthropic" rebuildstart "$d_x" SCHED_PROFILE=noneauth
+# A later attempt is recoverable from the record even when the state dir's current profile file is gone.
+rm -f "$d_x/profile"
+ck "S18-AC-10: without the current profile file the attempt record still gives the two start profiles" \
+	eqout "deepseek anthropic" rebuildstart "$d_x" SCHED_PROFILE=noneauth
+# With no profile file and no attempt record the read path is anthropic, never the reader's SCHED_PROFILE.
+rec_nr=$tmp/rec-nr; d_nr=$tmp/nr
+sess "$rec_nr" "$d_nr" "$fx/normal.jsonl" 0 ""
+rm -f "$d_nr/profile" "$d_nr/profiles" "$d_nr/events.jsonl"
+ck "S18-AC-10: with no profile file and no attempt record a rebuild records anthropic, not the reader's profile" \
+	eqout "anthropic" rebuildstart "$d_nr" SCHED_PROFILE=deepseek
+ck "S18-AC-10: with no profile file and no attempt record --no-write records anthropic, not the reader's profile" \
+	eqout "anthropic" nwstart "$d_nr" SCHED_PROFILE=deepseek
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
