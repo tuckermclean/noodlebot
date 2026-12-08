@@ -269,5 +269,20 @@ ok "G13-AC-4: at --rounds-max 0 ... and the record advanced past the reviewer's 
 fbx "$sF" --reviewer "$LOGIN" --rounds-max -1 >/dev/null 2>"$G/errF"; rcneg=$?
 ok "G13-AC-4: a negative --rounds-max is a usage error (status 2)" test "$rcneg" = 2
 
+# --- AC-4, a death in between leaves a duplicate, never a loss: `mark` writes the rounds file and removes the hold before
+# it advances the record, so a failing rounds write leaves the record where it was and mark exits non-zero. PR 64.
+prs=$G/prsG.tsv; : >"$prs"
+sG=$G/stateG
+newstate "$sG"
+rcG() { fbx "$sG" --reviewer "$LOGIN" --rounds-max 2 "$@"; }
+addpr 64
+gen review 64 6401 CHANGES_REQUESTED h64 "$REV" 'a reviewer-only set'
+outG=$(rcG 2>"$G/errG"); rcg=$?
+ok "G13-AC-4 (mark order): a reviewer-only set of PR 64 is listed" sh -c '[ "$1" = 0 ] && [ "$2" = "64 node/N64-x" ] && [ -s "$3" ]' x "$rcg" "$outG" "$sG/feedback/64.md"
+mkdir "$sG/feedback/64.rounds"   # the rounds file cannot be written: os.replace onto a directory fails
+rcG mark 64 >/dev/null 2>&1; rcm=$?
+ok "G13-AC-4 (mark order): a failing rounds write makes mark exit non-zero" test "$rcm" != 0
+ok "G13-AC-4 (mark order): ... and the record does not name the review (nothing is lost)" sh -c '! grep -qx "review 6401" "$1" 2>/dev/null' x "$sG/feedback/64"
+
 if [ "$fails" -gt 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
