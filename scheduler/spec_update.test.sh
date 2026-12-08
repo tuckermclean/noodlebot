@@ -99,6 +99,10 @@ chk "G17-AC-1: an approval after the CHANGES_REQUESTED at the head gives update"
 rv 16 1601 APPROVED h16 "$OWN" $T1
 rv 16 1602 CHANGES_REQUESTED h16 "$OTHERUSER" $T2
 chk "G17-AC-1: a CHANGES_REQUESTED at the head by another user does not hold" update 16 $RVO
+rv 18 1801 APPROVED h18 'rev-app[bot]:User:NONE' $T1
+chk "G17-AC-1: an APPROVED review at the head by a User whose login is the reviewer's is a hold" 'hold not approved' 18 $RVO
+rv 19 1901 APPROVED h19 'owner:Bot:NONE' $T1
+chk "G17-AC-1: an APPROVED review at the head by a Bot whose login is the owner's is a hold" 'hold not approved' 19 $RVO
 
 # --- G17-AC-2: with an approval at the head, what is outstanding holds, and the reason is named
 mkdir -p "$st/pr/1"

@@ -88,6 +88,8 @@ g17_sen "G17-AC-4: adopt --feedback drops the merge (git merge --abort or git re
 	'merg' 'judgment' 'merge --abort|reset --hard origin/'
 g17_sen "G17-AC-4: adopt --feedback applies the feedback without the merge once it is dropped" "$d/ado-fb.md" \
 	'feedback' 'applied|apply' 'without (the|a) merge|without merging|no merge'
+g17_sen "G17-AC-4: adopt --feedback runs --update's checks after the merge" "$d/ado-fb.md" 'after the merge' 'check'
+g17_sen "G17-AC-4: adopt --feedback sends a conflict that needs a judgment to QUESTION.md" "$d/ado-fb.md" 'judgment' 'question[.]md'
 g17_found "G17-AC-4: the --update bullet of adopt section 9 is found" "$d/ado-up.md"
 g17_sen "G17-AC-4: adopt --update says the loop runs it only for a PR approved at its head with nothing outstanding" "$d/ado-up.md" \
 	'loop' 'only' 'approved' 'head' 'outstanding'
