@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | T05, L01 | none | L |
 
-**Owns:** `scheduler/labels-t07.test.sh` (new), `scheduler/priority-t07.test.sh` (new), `scheduler/loop-t07*.test.sh` (new), `scheduler/report-t07.test.sh` (new) and their lines in the `Makefile`'s `TESTS`; in `scheduler/labels.py`, the label `noodlebot-priority-no-throttle` and the `ensure-no-throttle` entry point that makes it; in `scheduler/priority.py`, the priority level (the `noodlebot-priority-no-throttle` list, the `level` field of `priority.json` and its order); in `scheduler/loop.sh`, which priority units start while the throttle holds (only the no-throttle ones, and only for a soft reason), the status-log line of a priority unit the throttle holds and of a no-throttle start, and their lines in the header comment; in `scheduler/report.py`, the level and the start count of the status issue's **Priority:** line; in `README.md`, the priority rows of the "When to step in" table and of the Tuning table; the T05 test lines this node changes (Changes 6), listed in its PR.
+**Owns:** `scheduler/labels-t07.test.sh` (new), `scheduler/priority-t07.test.sh` (new), `scheduler/loop-t07*.test.sh` (new), `scheduler/report-t07.test.sh` (new) and their lines in the `Makefile`'s `TESTS`; in `scheduler/labels.py`, the label `noodlebot-priority-no-throttle` and the `ensure-no-throttle` entry point that makes it; in `scheduler/priority.py`, the priority level (the `noodlebot-priority-no-throttle` list, the `level` field of `priority.json` and its order); in `scheduler/loop.sh`, which priority units start while the throttle holds (only the no-throttle ones, and only for a soft reason), the status-log line of a priority unit the throttle holds and of a no-throttle start, and their lines in the header comment; in `scheduler/report.py`, the level and the start count of the status issue's **Priority:** line; in `README.md`, the priority rows of the "When to step in" table and of the Tuning table; the T05 and S20 test lines this node changes (Changes 6), listed in its PR.
 **Resolves:** #330
 
 ## Purpose
@@ -36,8 +36,9 @@ sessions mid-work (issue #330); this node keeps that bypass for the one issue th
   `scheduler/report-t05.test.sh`.
 - The existing throttle, release, queue and label tests, unchanged: `scheduler/usage.test.sh`,
   `scheduler/loop-g01-throttle.test.sh`, `scheduler/loop-g03-throttle.test.sh`, the `loop-t04*`, `loop-p03*` and
-  `loop-s20*` tests, `scheduler/api-p03.test.sh`, `scheduler/turn*.test.sh`, `scheduler/report.test.sh` and
-  `scheduler/labels.test.sh`, at the node's base and at its head.
+  `loop-s20*` tests (`loop-s20.test.sh` changed only as Changes 6 says), `scheduler/api-p03.test.sh`,
+  `scheduler/turn*.test.sh`, `scheduler/report.test.sh` and `scheduler/labels.test.sh`, at the node's base and at its
+  head.
 
 ## Changes
 1. **The label.** A new entry point `labels.py ensure-no-throttle --repo OWNER/NAME` makes sure the label
@@ -81,8 +82,15 @@ sessions mid-work (issue #330); this node keeps that bypass for the one issue th
    `noodlebot-priority-no-throttle` instead and expects the `no-throttle start despite` line where it expected
    `priority start despite`. The API case (`loop-t05-api.test.sh`), whose mark has no label, expects the API-marked node
    to wait under the soft hold with the waiting line of change 3 (the mark seen from the next tick, as before) instead of
-   starting, and the node of the unmarked issue still to have no priority line. No other expectation of T05's tests
-   changes. The node's PR lists every changed frozen line (old and new).
+   starting, and the node of the unmarked issue still to have no priority line. `t5noprio` in
+   `testdata/lib/loop-t05.sh` matches the start lines of both levels, not the waiting line
+   (`grep -qE 'priority start despite|no-throttle start despite'`), so it still asserts that nothing started on a
+   priority path. No other expectation of T05's tests changes. S20's work-scope case moves the same way: in
+   `scheduler/loop-s20.test.sh`, the `hold` repository's in-scope issue #319 is labelled
+   `noodlebot-priority-no-throttle` and the in-scope node P01 is expected to start with
+   `P01: no-throttle start despite` (title and pattern) where it expected `P01: priority start despite`; the
+   out-of-scope #318 (P02) keeps `noodlebot-priority`. No other expectation of S20's tests changes. The node's PR lists
+   every changed frozen line (old and new).
 7. **The README and the header comment.** The "When to step in" table's priority row says the label orders the work and
    respects the throttle; a new row "Let one issue's work start despite the throttle's soft holds | label it
    `noodlebot-priority-no-throttle` (create the label once with `scheduler/labels.py ensure-no-throttle --repo
@@ -100,7 +108,7 @@ sessions mid-work (issue #330); this node keeps that bypass for the one issue th
 - **T07-AC-7** — T05's tests change only as Changes 6 says: every `PASS:` line of `scheduler/loop-t05*.test.sh` at the node's base is at its head (with the new label or the waiting expectation where Changes 6 moves it), none fails, and `scheduler/priority.test.sh`, `scheduler/priority-api.test.sh`, `scheduler/api-t05.test.sh` and `scheduler/report-t05.test.sh` are unchanged and pass; the PR lists each changed frozen line. *Verify:* those files, run at the base and the head, and the PR's list.
 - **T07-AC-8** — The status issue's Usage section has `- **Priority:** #<n> (no-throttle, …); <k> started today while the throttle held` from a state with one no-throttle issue and one `no-throttle start despite` line today (k = 1), and counts a `priority start despite` line of the same day as well. *Verify:* `sh scheduler/report-t07.test.sh`.
 - **T07-AC-9** — The README's "When to step in" table has the no-throttle row naming `labels.py ensure-no-throttle`, its Tuning table names `noodlebot-priority-no-throttle`, and `loop.sh`'s header comment names it. *Verify:* `grep -n 'noodlebot-priority-no-throttle' README.md scheduler/loop.sh` prints a line of each file and `grep -n 'ensure-no-throttle' README.md` prints a line.
-- **T07-AC-10** — The existing throttle, release, queue, scope and label tests keep their results: every `PASS:` line of `scheduler/usage.test.sh`, `scheduler/loop-g01-throttle.test.sh`, `scheduler/loop-g03-throttle.test.sh`, the `loop-t04*`, `loop-p03*` and `loop-s20*` tests, `scheduler/api-p03.test.sh`, `scheduler/turn*.test.sh`, `scheduler/report.test.sh` and `scheduler/labels.test.sh` at the node's base is at its head, and none fails. *Verify:* those files, run at the base and the head.
+- **T07-AC-10** — The existing throttle, release, queue, scope and label tests keep their results: every `PASS:` line of `scheduler/usage.test.sh`, `scheduler/loop-g01-throttle.test.sh`, `scheduler/loop-g03-throttle.test.sh`, the `loop-t04*`, `loop-p03*` and `loop-s20*` tests, `scheduler/api-p03.test.sh`, `scheduler/turn*.test.sh`, `scheduler/report.test.sh` and `scheduler/labels.test.sh` at the node's base is at its head (with the new label where Changes 6 moves it), and none fails. *Verify:* those files, run at the base and the head.
 
 ## Risks
 - Owners who labelled issues `noodlebot-priority` for the bypass lose it when this lands; the README's rows say which label
