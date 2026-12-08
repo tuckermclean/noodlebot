@@ -79,15 +79,15 @@ way.
   only makes sense for one backend (the GitHub App token script, gist publishing and the Pages
   workflow, Claude Code's plugin manifest and hook wiring, the parsing of stream-json) lives in that
   backend, and core turns a capability off, with one logged line, when the loop's backend lacks it.
-- **The auto-gate** (nodes G14, G15, U09). A node PR of the bot's merges by the forge's own squash auto-merge once
-  five points hold at its head: the reviewer App's approval of that head, every check there passed (never re-run), no
+- **The auto-gate** (nodes G14, G15, U09). A node PR of the bot's merges by the forge's own squash auto-merge once five
+  points hold at its head: the reviewer App's approval of that head, every check there passed (never re-run), no
   unapproved frozen-line change, a clean ownership check and no spec-file change, no protected path (the repository's
   `.noodlebot/protected-paths` at the base branch's tip, plus `.noodlebot/**`, `.github/**`, `AGENTS.md` and
-  `CLAUDE.md`), and a 30-minute window after the approval with no owner comment or changes-requested review and no
-  `hold` label. The loop then turns auto-merge on and marks that head with the `noodlebot/auto-gate` commit status,
-  which the base branch's rules require from the bot's App; it does nothing while they do not. Only the loop marks a
-  PR: a session's forge CLI refuses both marks, and the gate undoes any mark it has no record of making. Spec and
-  adoption PRs are never gated.
+  `CLAUDE.md`; a `Makefile` change that only adds the PR's new test files to its `TESTS` list does not count), and a
+  30-minute window after the approval with no owner comment or changes-requested review and no `hold` label. The loop
+  then turns auto-merge on and marks that head with the `noodlebot/auto-gate` commit status, which the base branch's
+  rules require from the bot's App; it does nothing while they do not. Only the loop marks a PR: a session's forge CLI
+  refuses both marks, and the gate undoes any mark it has no record of making. Spec and adoption PRs are never gated.
 - **Inference profiles** (nodes S18–S22). A session runs under a named inference profile: the built-in `anthropic`
   profile is the OAuth token and settings of a plain deployment, and a configured profile
   (`~/.config/noodlebot/profiles/<name>`) names an Anthropic-compatible endpoint, its credential and its model aliases
