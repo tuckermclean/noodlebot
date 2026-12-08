@@ -26,6 +26,14 @@ TESTS = \
 	scheduler/report-u05.test.sh \
 	scheduler/report-u07.test.sh \
 	scheduler/issues.test.sh \
+	scheduler/scope.test.sh \
+	scheduler/loop-s20.test.sh \
+	scheduler/loop-s20-queue.test.sh \
+	scheduler/loop-s20-pickup.test.sh \
+	scheduler/loop-s20-bootstrap.test.sh \
+	scheduler/report-s20.test.sh \
+	scheduler/status-s20.test.sh \
+	scheduler/readme-s20.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/priority.test.sh \
 	scheduler/usage.test.sh \
@@ -208,6 +216,10 @@ TESTS = \
 	scheduler/api-root2.test.sh \
 	scheduler/api-p03.test.sh \
 	scheduler/harness.test.sh \
+	scheduler/harness-s18.test.sh \
+	scheduler/loop-s18.test.sh \
+	scheduler/usage-s18.test.sh \
+	scheduler/readme-s18.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
