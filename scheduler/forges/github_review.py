@@ -17,7 +17,8 @@ def _line_comment(o):
     line = o.get("line") if o.get("line") is not None else o.get("original_line")
     return {"id": o["id"], "body": o.get("body") or "", "author": _user(o.get("user"), o.get("author_association")),
             "path": o.get("path"), "line": line, "in_reply_to": o.get("in_reply_to_id"),
-            "created_at": o.get("created_at"), "url": o.get("html_url") or ""}
+            "created_at": o.get("created_at"), "url": o.get("html_url") or "",
+            "review": o.get("pull_request_review_id")}
 
 
 def _paginate(self, path):

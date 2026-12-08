@@ -9,9 +9,12 @@
 other reviewer item out), the rounds cap (the option `--rounds-max M`, the count `feedback/<N>.rounds` and the hold
 record `feedback/<N>.held` in the state folder) and their lines in the docstring; in `scheduler/loop.sh`, passing
 `--reviewer` with the first line of `~/.config/noodlebot/reviewer-login` to `feedback.py` when that file exists, and
-`--rounds-max` from the setting `SCHED_REVIEW_ROUNDS` (default 3), and their lines in the header comment; the new tests
+`--rounds-max` from the setting `SCHED_REVIEW_ROUNDS` (default 3), and their lines in the header comment; in
+`scheduler/forges/github_review.py`, a line comment's `review` key (GitHub's `pull_request_review_id`, the review the
+comment was posted with), which ties a review to its inline comments; in `scheduler/forges/README.md`, that key's line
+and the `scheduler/feedback.py` rows of the call-site table; the new tests
 `scheduler/feedback-g13.test.sh`, `scheduler/loop-g13.test.sh` and `scheduler/loop-g13-rounds.test.sh` (each under the
-30 s file budget), their lines in the `Makefile`'s `TESTS`, and any fixtures they add under `scheduler/testdata/g13/`.
+30 s file budget; a file split to stay under it is `scheduler/loop-g13-*.test.sh`), their lines in the `Makefile`'s `TESTS`, and any fixtures they add under `scheduler/testdata/g13/`, and the shared helper `scheduler/testdata/lib/loop-g13.sh` the loop-g13 tests use (this node's only).
 **Resolves:** #259
 
 ## Purpose
@@ -61,9 +64,9 @@ the PR waits for the owner, whose own comment or review starts the rework again.
 ## Gate
 - **G13-AC-1** — With `--reviewer LOGIN`, the reviewer's `REQUEST_CHANGES` review at a bot PR's current head and its inline comments are feedback, listed once in `FEEDBACK.md` with kind, URL, author and body (and file, line and thread for a line comment), and the record advances past them. *Verify:* `sh scheduler/feedback-g13.test.sh`.
 - **G13-AC-2** — A reviewer review at an older head, a reviewer approval, comment or reply, and any other bot's item are not feedback, and without `--reviewer` the feedback found is as before. *Verify:* `sh scheduler/feedback-g13.test.sh`.
-- **G13-AC-3** — End to end with fakes, a reviewer `REQUEST_CHANGES` at a bot PR's current head starts one feedback session for that PR, the same review after the head moved starts none, and a waiting `QUESTION.md` holds it as it holds the owner's feedback. *Verify:* `sh scheduler/loop-g13.test.sh`.
+- **G13-AC-3** — End to end with fakes, a reviewer `REQUEST_CHANGES` at a bot PR's current head starts one feedback session for that PR, the same review after the head moved starts none, and a waiting `QUESTION.md` holds it as it holds the owner's feedback. *Verify:* `sh scheduler/loop-g13.test.sh && sh scheduler/loop-g13-question.test.sh && sh scheduler/loop-g13-hold.test.sh`.
 - **G13-AC-4** — With `--rounds-max M`, a feedback set of only the reviewer's items adds one to `feedback/<N>.rounds`; at `M` a further reviewer `REQUEST_CHANGES` is not listed, the record does not advance past it and `feedback/<N>.held` names the head and the count; a set holding an owner item is listed with the reviewer's items at the current head, resets the count and removes the hold; without `--rounds-max` nothing is capped. *Verify:* `sh scheduler/feedback-g13.test.sh`.
-- **G13-AC-5** — End to end with fakes and `SCHED_REVIEW_ROUNDS=2`, two reviewer-started feedback sessions on one PR run, the third reviewer `REQUEST_CHANGES` starts none and leaves the hold, an owner comment then starts one feedback session holding the owner's comment and the reviewer's review, and the next reviewer `REQUEST_CHANGES` starts one again; unset, the cap is 3. *Verify:* `sh scheduler/loop-g13-rounds.test.sh`.
+- **G13-AC-5** — End to end with fakes and `SCHED_REVIEW_ROUNDS=2`, two reviewer-started feedback sessions on one PR run, the third reviewer `REQUEST_CHANGES` starts none and leaves the hold, an owner comment then starts one feedback session holding the owner's comment and the reviewer's review, and the next reviewer `REQUEST_CHANGES` starts one again; unset, the cap is 3. *Verify:* `sh scheduler/loop-g13-rounds.test.sh && sh scheduler/loop-g13-default.test.sh`.
 
 ## Risks
 - A reviewer that keeps requesting changes and feedback sessions that keep pushing could cycle on one PR and spend the
