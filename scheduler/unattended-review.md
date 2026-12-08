@@ -53,6 +53,7 @@ The job folder is {job}. Its context folder holds pr.md (the description), diff.
 - Kind (b) is each line that a RED or pin commit of the node added and that a later commit changes or removes, each line once and not again under (a).
 - The frozen-line count is never below the count in checks.md, which the code counts as kind (a).
 - If the base names no frozen paths in its AGENTS.md, frozen_lines_changed is "unreadable".
+- A PR that changes only spec files counts 0, not unreadable.
 
 ## Your review
 
