@@ -10,11 +10,12 @@
 # feedback session for the PR's unit (/noodlebot:node --feedback <N> for a node or follow-up PR, in the node's
 # worktree; /noodlebot:triage --feedback <N> for a spec PR (/noodlebot:adopt --feedback <N> for a spec/adopt* PR), in the triage's slot), with the items in the unit's
 # FEEDBACK.md. Feedback sessions count toward SCHED_MAX.
-# Reviewer feedback (G13): with the file ~/.config/noodlebot/reviewer-login (read at each feedback.py run; its first line is the
-# reviewer App's login) feedback.py also gets --reviewer LOGIN, so the reviewer's REQUEST_CHANGES review at a bot PR's current
-# head and its inline comments start a feedback session too, and --rounds-max from SCHED_REVIEW_ROUNDS (default 3): a positive value caps:
-# after that many feedback sessions on a PR started by the reviewer alone (feedback/<N>.rounds), its later reviews wait for an owner item
-# (feedback/<N>.held); 0 or less means no cap, and the owner decides the 0 case; until then 0 means no cap. Without the file nothing changes.
+# Reviewer feedback (G13): with the file ~/.config/noodlebot/reviewer-login (read at each feedback.py run; its first line, trailing
+# blanks and a CR trimmed, is the reviewer App's login) feedback.py also gets --reviewer LOGIN, so the reviewer's REQUEST_CHANGES review
+# at a bot PR's current head and its inline comments start a feedback session too, and --rounds-max from SCHED_REVIEW_ROUNDS (default 3):
+# every M >= 0 caps, and 0 holds every reviewer-started set from the first round. After M feedback sessions on a PR started by the reviewer
+# alone (feedback/<N>.rounds), its later reviews wait for an owner item (feedback/<N>.held). A SCHED_REVIEW_ROUNDS that is not a
+# non-negative integer uses 3, and the status log names it once per value. Without the file nothing changes.
 #   tmux new -d -s sched ~/gitrepos/noodlebot/scheduler/loop.sh [owner/name]   (default tuckermclean/themonolith)
 # One loop per repository, each with its own lock, state and status issue.
 #   touch ~/STOP          (every loop exits within seconds; running sessions keep going)
@@ -2596,14 +2597,23 @@ pause() {
 declare -A fbcarry=()   # PRs with new feedback from the last whole run, not yet handed over (PR -> branch)
 rm -rf "$state"/feedback-run.* "$state/feedback-carry" "$state"/priority-sync.*
 # fb_review: the reviewer App's options for feedback.py (G13), read each time a run starts: with ~/.config/noodlebot/reviewer-login
-# (its first line is the login) --reviewer LOGIN and --rounds-max ${SCHED_REVIEW_ROUNDS:-3} in the array fbrv; without the file,
-# or with an empty first line, fbrv is empty and feedback.py runs as before.
-fbrv=()
+# (its first line is the login, its trailing blanks and CR trimmed) --reviewer LOGIN and --rounds-max M in the array fbrv, M being
+# SCHED_REVIEW_ROUNDS (default 3; 0 holds every reviewer-started set from the first round). A value that is not a non-negative integer
+# uses 3, and the status log says so once per value (fb_rounds_said: the last value said). Without the file, or with an empty
+# first line, fbrv is empty and feedback.py runs as before.
+fbrv=() fb_rounds_said=''
 fb_review() {
-	local rlogin=''
+	local rlogin='' rounds=3
 	{ IFS= read -r rlogin <"$HOME/.config/noodlebot/reviewer-login"; } 2>/dev/null
+	rlogin=${rlogin%"${rlogin##*[![:space:]]}"}   # trailing blanks and the CR of a CRLF file
+	if [[ ${SCHED_REVIEW_ROUNDS:-} =~ ^[0-9]+$ ]]; then
+		rounds=$SCHED_REVIEW_ROUNDS
+	elif [ -n "${SCHED_REVIEW_ROUNDS:-}" ]; then
+		[ "$fb_rounds_said" = "$SCHED_REVIEW_ROUNDS" ] ||
+			{ say "SCHED_REVIEW_ROUNDS=$SCHED_REVIEW_ROUNDS is not a non-negative integer: using 3"; fb_rounds_said=$SCHED_REVIEW_ROUNDS; }
+	fi
 	fbrv=()
-	if [ -n "$rlogin" ]; then fbrv=(--reviewer "$rlogin" --rounds-max "${SCHED_REVIEW_ROUNDS:-3}"); fi
+	if [ -n "$rlogin" ]; then fbrv=(--reviewer "$rlogin" --rounds-max "$rounds"); fi
 	return 0
 }
 fb_launch() {

@@ -15,9 +15,9 @@ that is only a thumbs-up (👍, :+1:, +1), a conversation comment whose first li
 ANSWER.md or answered/*-ANSWER.md of the PR's unit: node/<ID>/ or pr/<N>/).
 --reviewer LOGIN (G13) adds the reviewer App's items to the owner's: a review by LOGIN (exactly, a bot) in state CHANGES_REQUESTED whose commit is the PR's head
 (column 3 of FILE), and the line comments posted with it (their `review` is its id, by LOGIN, not replies); nothing else of LOGIN's and no other bot's item.
-A positive --rounds-max M counts the reviewer-only sets handed over (with --reviewer, at `mark N`) in DIR/feedback/N.rounds (one line, the count) and caps at M; 0 means no cap. A set with an owner item sets
-the count to 0 and removes DIR/feedback/N.held. A positive M caps: at M the reviewer's items are left out (no record advance) and N.held gets "head <sha>" and "rounds
-<count>"; M 0 or less, or no --rounds-max, means no cap; the loop passes SCHED_REVIEW_ROUNDS (default 3); the owner decides the 0 case; until then 0 means no cap.
+A --rounds-max M (M >= 0; a negative M is a usage error) counts the reviewer-only sets handed over (with --reviewer, at `mark N`) in DIR/feedback/N.rounds (one line, the count) and caps at M. A set with an owner item sets
+the count to 0 and removes DIR/feedback/N.held. At M (M = 0 holds every reviewer-only set from the first round) a set with no owner item leaves the reviewer's items out (no record advance) and N.held gets "head <sha>" and "rounds
+<count>"; a set with an owner item lists the reviewer's items beside it. Only a missing --rounds-max means no cap; the loop passes SCHED_REVIEW_ROUNDS (default 3).
 The record DIR/feedback/N holds the newest conversation, line and review ID handed to a session. A PR with
 feedback newer than it prints "<N> <branch>" on stdout and gets DIR/feedback/N.md (the FEEDBACK.md: PR, branch and
 per item kind, id, url, author, time, body, and for a line comment file, line, thread); `mark N` advances the record
@@ -207,7 +207,7 @@ def feedback_md(n, branch, items):
     return "\n".join(out)
 
 
-def mark(state, n, rounds_max=0):
+def mark(state, n, rounds_max=None):
     """Advance the record to DIR/feedback/N.next, the IDs written together with N.md (not parsed from its bodies)."""
     rec = read_record(state, n)
     kind = ""
@@ -222,7 +222,7 @@ def mark(state, n, rounds_max=0):
     except OSError:
         return
     write_record(state, n, rec)
-    if rounds_max > 0 and kind in ("reviewer", "owner"):
+    if rounds_max is not None and kind in ("reviewer", "owner"):
         rpath = os.path.join(state, "feedback", "%d.rounds" % n)
         if kind == "reviewer":
             write_atomic(rpath, "%d\n" % (read_count(rpath) + 1))
@@ -289,9 +289,11 @@ def main():
     ap.add_argument("--prs", required=True)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--reviewer", default="")
-    ap.add_argument("--rounds-max", type=int, default=0)
+    ap.add_argument("--rounds-max", type=int, default=None)
     ap.add_argument("cmd", nargs="*")
     a = ap.parse_args()
+    if a.rounds_max is not None and a.rounds_max < 0:
+        ap.error("--rounds-max M must not be negative")
     fdir = os.path.join(a.state, "feedback")
     if a.cmd and a.cmd[0] == "add":
         if len(a.cmd) != 3 or not a.cmd[1].isdigit():
@@ -300,7 +302,7 @@ def main():
     if a.cmd:
         if len(a.cmd) != 2 or a.cmd[0] != "mark" or not a.cmd[1].isdigit():
             ap.error("usage: [mark N]")
-        mark(a.state, int(a.cmd[1]), a.rounds_max if a.reviewer else 0)
+        mark(a.state, int(a.cmd[1]), a.rounds_max if a.reviewer else None)
         return 0
     prs = []
     nlines = 0
@@ -351,7 +353,7 @@ def main():
                 rev = reviewer_items(items, rec, a.reviewer, head)
                 if rev and not found:
                     kind = "reviewer"
-                    if a.rounds_max > 0 and read_count(os.path.join(fdir, "%d.rounds" % n)) >= a.rounds_max:
+                    if a.rounds_max is not None and read_count(os.path.join(fdir, "%d.rounds" % n)) >= a.rounds_max:
                         write_atomic(os.path.join(fdir, "%d.held" % n), "head %s\nrounds %d\n"
                                      % (head, read_count(os.path.join(fdir, "%d.rounds" % n))))
                         rev = []
