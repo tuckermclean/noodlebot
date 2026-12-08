@@ -80,26 +80,31 @@ printf '319\n' >"$(s20state adin)/adopt/scaffold/issue"
 printf '318\n' >"$(s20state adout)/adopt/scaffold/issue"
 echo kept >"$(s20state adout)/adopt/scaffold/kept"
 
-# r1/r0: the same limit-idle sessions, resumed with the start queue on and off. A node's home is its recorded Build
-# issue (no spec on main); a triage's home is its issue. The sessions are live before the loops start.
-s20repo r1 ""
-s20repo r0 ""
+# r1/r0: the same limit-idle sessions, resumed with the start queue on and off. I07's spec on main resolves #319 (a
+# Resolves home: in scope); a triage's home is its issue. B09 has no spec on main, so its home is its recorded Build
+# issue #319: it is listed, but a Build home is always out of scope (S20-AC-2), so its session is not resumed. The
+# sessions are live before the loops start.
+s20repo r1 "I07:319"
+s20repo r0 "I07:319"
 for t in r1 r0; do
 	ST=$(s20state "$t")
-	mkdir -p "$ST/node/O08" "$ST/issue/318" "$ST/node/I07" "$ST/issue/319"
+	mkdir -p "$ST/node/O08" "$ST/issue/318" "$ST/node/I07" "$ST/issue/319" "$ST/node/B09"
 	printf '318\n' >"$ST/node/O08/issue"
-	printf '319\n' >"$ST/node/I07/issue"
-	for p in node/O08 issue/318 node/I07 issue/319; do echo kept >"$ST/$p/kept"; done
+	printf '319\n' >"$ST/node/I07/issue"   # recorded Build issue; the Resolves line on main wins
+	printf '319\n' >"$ST/node/B09/issue"   # no spec on main: the listed Build issue must not make it in scope
+	for p in node/O08 issue/318 node/I07 issue/319 node/B09; do echo kept >"$ST/$p/kept"; done
 done
 for t in r1 r0; do
 	ck "S20 (harness): $t: the out-of-scope node O08 session is idle by the usage limit" s20idle "$t" node O08
 	ck "S20 (harness): $t: the out-of-scope triage #318 session is idle by the usage limit" s20idle "$t" issue 318
 	ck "S20 (harness): $t: the in-scope node I07 session is idle by the usage limit" s20idle "$t" node I07
 	ck "S20 (harness): $t: the in-scope triage #319 session is idle by the usage limit" s20idle "$t" issue 319
+	ck "S20 (harness): $t: the no-Resolves node B09 session is idle by the usage limit" s20idle "$t" node B09
 done
 R1=$(s20state r1) R0=$(s20state r0)
 r1_o08=$(cat "$R1/node/O08/session.pid") r1_i318=$(cat "$R1/issue/318/session.pid")
 r0_o08=$(cat "$R0/node/O08/session.pid") r0_i318=$(cat "$R0/issue/318/session.pid")
+r1_b09=$(cat "$R1/node/B09/session.pid") r0_b09=$(cat "$R0/node/B09/session.pid")
 
 for t in main hold r1; do s20watch_starts "$t"; done
 
@@ -210,7 +215,7 @@ ck "S20-AC-8: the ignored malformed token gets one line naming SCHED_SCOPE_ISSUE
 	test "$(s20own vx | grep -c 'SCHED_SCOPE_ISSUES')" = 1
 
 # ---- S20-AC-11: resume_idle obeys the scope, SCHED_RAMP=1 and SCHED_RAMP=0 ----
-ck "S20-AC-11: with the start queue on, the in-scope node I07 (Build issue #319) is resumed" dl s20resumed r1 "$R1/node/I07"
+ck "S20-AC-11: with the start queue on, the in-scope node I07 (Resolves #319 on main) is resumed" dl s20resumed r1 "$R1/node/I07"
 ck "S20-AC-11: with the start queue on, the in-scope triage #319 is resumed" dl s20resumed r1 "$R1/issue/319"
 ck "S20-AC-11: with the start queue on, resuming I07 is S06's: a status line names it and the usage limit" \
 	dl s20line r1 'resuming session I07 .*after the usage limit'
@@ -224,8 +229,12 @@ ck "S20-AC-11: with the start queue on, one status line says the scope holds the
 	test "$(s20heldn r1 'O08([^0-9]|$)')" = 1
 ck "S20-AC-11: with the start queue on, one status line says the scope holds the idle triage #318" \
 	test "$(s20heldn r1 '#318([^0-9]|$)')" = 1
+ck "S20-AC-11: with the start queue on, the no-Resolves node B09 is not resumed: its Build issue #319 is listed, but a Build home is always out of scope (S20-AC-2), so its session is untouched" \
+	s20untouched r1 'B09$' B09 "$R1/node/B09" "$r1_b09"
+ck "S20-AC-11: with the start queue on, one status line says the scope holds the idle no-Resolves node B09" \
+	test "$(s20heldn r1 'B09([^0-9]|$)')" = 1
 
-ck "S20-AC-11: with the start queue off, the in-scope node I07 is resumed" dl s20resumed r0 "$R0/node/I07"
+ck "S20-AC-11: with the start queue off, the in-scope node I07 (Resolves #319 on main) is resumed" dl s20resumed r0 "$R0/node/I07"
 ck "S20-AC-11: with the start queue off, the in-scope triage #319 is resumed" dl s20resumed r0 "$R0/issue/319"
 ck "S20-AC-11: with the start queue off, resuming I07 is S06's: a status line names it and the usage limit" \
 	dl s20line r0 'resuming session I07 .*after the usage limit'
@@ -239,5 +248,9 @@ ck "S20-AC-11: with the start queue off, one status line says the scope holds th
 	test "$(s20heldn r0 'O08([^0-9]|$)')" = 1
 ck "S20-AC-11: with the start queue off, one status line says the scope holds the idle triage #318" \
 	test "$(s20heldn r0 '#318([^0-9]|$)')" = 1
+ck "S20-AC-11: with the start queue off, the no-Resolves node B09 is not resumed: its Build issue #319 is listed, but a Build home is always out of scope (S20-AC-2), so its session is untouched" \
+	s20untouched r0 'B09$' B09 "$R0/node/B09" "$r0_b09"
+ck "S20-AC-11: with the start queue off, one status line says the scope holds the idle no-Resolves node B09" \
+	test "$(s20heldn r0 'B09([^0-9]|$)')" = 1
 
 loop_end
