@@ -32,6 +32,7 @@ TESTS = \
 	scheduler/loop-s20-pickup.test.sh \
 	scheduler/loop-s20-bootstrap.test.sh \
 	scheduler/report-s20.test.sh \
+	scheduler/report-m06.test.sh \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
 	scheduler/labels.test.sh \
