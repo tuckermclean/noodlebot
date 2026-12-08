@@ -257,6 +257,7 @@ TESTS = \
 	scheduler/kill-own.test.sh \
 	scheduler/run-session-s12.test.sh \
 	scheduler/loop-s12.test.sh \
+	scheduler/disk.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 
