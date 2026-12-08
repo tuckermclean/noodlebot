@@ -14,6 +14,11 @@ would have posted). `items` prints {"items", "questions", "prs", "units"}: the p
 URL is recorded as an answer (ANSWER.md, answered/*-ANSWER.md) or as feedback (FEEDBACK.md, answered/*-FEEDBACK.md) of a unit, those
 in DIR/pickup/handled (one comment id per line) and those in a run whose actions are being finished.
 
+Work scope (S20): with SCHED_SCOPE_ISSUES in the environment, an item counts only on the home thread of a listed issue (never a
+log-issue comment, nor a thread that is only a node's Build issue), and the open questions, PRs and units are those whose
+home issue is listed (scope.py's mapping, over --clone). Every other item stays pending, with no run and no reply, and a
+decision naming a unit or PR out of scope is refused. A setting with no valid number, or one that cannot be decided, holds.
+
 Run: DIR/pickup/<UTC timestamp>/ holds items.json, prompt.md (scheduler/pickup.md and the items), the session's log and events
 (harness.py small-start: the small model, no tools, one turn) and state.json (what was done per item). The agent's whole
 output (the last `result` event's text; a single ```json fence around the list is tolerated and stripped) is a JSON list, one object per item: {"item": id or url, "action": "answer" | "feedback" |
@@ -175,8 +180,49 @@ def recorded_urls(a):
     return urls
 
 
+def scope_issues():
+    """None with SCHED_SCOPE_ISSUES unset, else the listed issues ([] holds everything)."""
+    value = os.environ.get("SCHED_SCOPE_ISSUES")
+    if value is None:
+        return None
+    try:
+        import scope   # only with a scope
+        return scope.parse_value(value)[0]
+    except Exception as e:
+        log("cannot read the work scope, everything is held: %s" % e)
+        return []
+
+
+def unit_ok(a, unit):
+    issues = scope_issues()
+    return issues is None or report.in_scope(a, unit, issues)
+
+
+def item_ok(a, c):
+    """Whether the comment's thread is in the work scope: a listed issue's own thread, not only a node's Build issue."""
+    issues = scope_issues()
+    if issues is None:
+        return True
+    try:
+        n = int(c["issue"])
+        if c.get("where") != "home" or n not in issues:
+            return False
+        if os.path.isdir(os.path.join(a.state, "issue", str(n))):
+            return True
+        import scope
+        for p in glob.glob(os.path.join(a.state, "node", "*", "issue")):
+            node = os.path.basename(os.path.dirname(p))
+            if scope.recorded(a.state, "node", node, "issue") == n and \
+                    scope.node_home(node, report.clone_of(a), a.state) == (n, True):
+                return False
+        return True
+    except Exception as e:
+        log("cannot tell whether %s is in the work scope, it is held: %s" % (c.get("url"), e))
+        return False
+
+
 def pending_items(a):
-    """The pending records of the owner's comments not recorded, handled or in flight, oldest first."""
+    """The pending records of the owner's comments in the work scope, not recorded, handled or in flight, oldest first."""
     skip = handled_ids(a) | in_flight(a)
     urls = recorded_urls(a)
     out = []
@@ -191,7 +237,8 @@ def pending_items(a):
             c["id"], c["issue"], c["body"], c["reply"]   # the fields the run needs
         except (KeyError, TypeError):
             continue
-        out.append(c)
+        if item_ok(a, c):
+            out.append(c)
     return sorted(out, key=lambda c: c["id"])
 
 
@@ -229,15 +276,19 @@ def context(a):
     """The short lines of what is open: questions, bot PRs, units."""
     questions = []
     for u in report.waiting(a.state):
+        if not unit_ok(a, u):
+            continue
         d = report.tdir(a.state, u)
         try:
             issue = " (issue #%d)" % int(open(os.path.join(d, "issue")).read().split()[0])
         except (OSError, ValueError, IndexError):
             issue = ""
         questions.append("%s%s: %s" % (u, issue, first_line(os.path.join(d, "QUESTION.md"))))
-    prs = ["#%d %s (unit %s)" % (n, b, pr_unit(b, n)) for n, b in sorted(bot_prs(a).items())]
+    prs = ["#%d %s (unit %s)" % (n, b, pr_unit(b, n)) for n, b in sorted(bot_prs(a).items()) if unit_ok(a, pr_unit(b, n))]
     units = []
     for u in report.nodes(a.state):
+        if not unit_ok(a, u):
+            continue
         st = "question open" if u in report.waiting(a.state) else \
             "answered" if report.has(a.state, u, "QUESTION.md") else \
             "feedback pending" if report.has(a.state, u, "FEEDBACK.md") else "idle"
@@ -534,12 +585,16 @@ def check(a, d, c):
             return None   # already recorded (a replay)
         if not isinstance(unit, str) or unit.strip() not in report.waiting(a.state):
             return "%s has no open question" % (unit.strip() if isinstance(unit, str) and unit.strip() else "no unit")
+        if not unit_ok(a, unit.strip()):
+            return "%s is out of the work scope" % unit.strip()
     elif act == "feedback":
         pr = d.get("pr")
         if isinstance(pr, str) and pr.strip().isdigit():
             pr = int(pr)
         if not isinstance(pr, int) or isinstance(pr, bool) or pr not in bot_prs(a):
             return "PR %s is not an open bot PR" % (pr if isinstance(pr, (int, str)) else "?")
+        if not unit_ok(a, pr_unit(bot_prs(a)[pr], pr)):
+            return "PR #%d is out of the work scope" % pr
     elif act == "request":
         if not isinstance(d.get("title"), str) or not d["title"].strip():
             return "a request needs a title"
@@ -638,6 +693,8 @@ def apply_run(a, rundir):
     done = handled_ids(a)
     for c in todo:
         key = str(c["id"])
+        if not state.get(key) and not item_ok(a, c):
+            continue   # the scope changed since the run: not decided on, not replied to
         ent = state.setdefault(key, {})
         if key in done and not ent.get("action") and "reply" not in ent:   # handled before: a replay does nothing
             ent["done"] = True

@@ -15,6 +15,7 @@ the operations are described in harnesses/README.md.
   harness.py matches <unit> <cmdline>
   harness.py match-pattern <unit>                      (matches as a grep -E pattern; exit 1: the backend has none)
   harness.py preflight
+  harness.py profile                                   (the resolved inference profile name: SCHED_PROFILE or anthropic)
   harness.py events [--no-write] <state-dir>           (--no-write: translate in memory, create no file)
   harness.py capabilities
   harness.py log-stat <state-dir>                      (the raw log: one JSON object with path, size, mtime)
@@ -73,6 +74,13 @@ def match_pattern(unit):
 
 def preflight():
     return backend().preflight()
+
+
+def profile():
+    """The resolved inference profile name, or None after the backend wrote the reason to stderr (S18). A backend without
+    the operation resolves the setting itself."""
+    be = backend()
+    return be.profile() if hasattr(be, "profile") else (os.environ.get("SCHED_PROFILE") or "anthropic")
 
 
 def start(worktree, state_dir, prompt, system_prompt, plugin):
@@ -156,6 +164,8 @@ def main(argv):
         if not hasattr(be, "command"):
             return main([real] + a)
         argv, env, cwd = be.command(real, *a)
+        if argv is None:   # the profile refused the session: its reason is already on stderr
+            return 2
         try:
             with open(pidfile, "w") as f:
                 f.write("%d\n" % os.getpid())
@@ -191,6 +201,12 @@ def main(argv):
         if msg:
             sys.stderr.write(msg + "\n")
             return 1
+        return 0
+    if op == "profile" and not a:
+        name = profile()
+        if name is None:
+            return 2
+        print(name)
         return 0
     if op == "events" and len(a) == 2 and a[0] == "--no-write":
         for e in events(a[1], write=False):
