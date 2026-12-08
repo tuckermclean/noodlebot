@@ -15,8 +15,10 @@ attempt whose `start` event is the latest at or before it in its log (the event'
 loops by an exclusive lock on <state-root>/usage.lock, and usage.json is replaced atomically from a unique temporary
 file in the state root, so two writers lose neither profile's observations (S18-AC-15).
 
-Within a window usage only grows, so the current reading of a window is the highest
-utilization among the readings with the latest reset time; no timestamps are needed.
+A window's current reading is the latest observation among the readings with the window's latest reset time, not the
+highest utilization (T06-AC-1). A reading's observation is its event's own time when it has one, else its session log's
+mtime; two readings of one log are ordered by their position in it, and an equal observation across logs gives the
+higher utilization. usage.json keeps each window's observation as `observed`.
 
 usage.json also has `hard`: true when a window's own status is not "allowed" (rejected, or a 5-hour allowed_warning), false when every reason is soft (only the
 5-hour projection and the 7-day pace are soft holds priority may pass), absent with no hold.
@@ -29,6 +31,7 @@ It holds new sessions (running ones are never stopped) when:
   ahead of an even pace for the week. The reading is kept in usage.json either way.
 Prints one line: "open: ..." or "hold: <reason>"; exits 0 either way (1 only on an error).
 """
+import datetime
 import fcntl
 import glob
 import json
@@ -59,10 +62,22 @@ def profile_file(d):
         return ANTHROPIC
 
 
+def observation(t, mtime):
+    """When a reading was observed: its event's own time (the raw line's ISO timestamp, as harness.events gives it)
+    when it has one, else its session log's mtime (T06-AC-1). The mtime keeps its full precision."""
+    if isinstance(t, str):
+        try:
+            d = datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))
+            return (d if d.tzinfo is not None else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
+        except ValueError:
+            pass
+    return mtime
+
+
 def readings(root, now):
-    """{profile: {window: {"resetsAt", "utilization", "status"}}} from the sessions' usage events. Each reading is
-    attributed to the attempt whose `start` event is the latest at or before it in its log (the event's profile), else
-    to the session's profile file, else anthropic (S18-AC-10)."""
+    """{profile: {window: {"resetsAt", "utilization", "status", "observed"}}} from the sessions' usage events. Each
+    reading is attributed to the attempt whose `start` event is the latest at or before it in its log (the event's
+    profile), else to the session's profile file, else anthropic (S18-AC-10)."""
     out = {}
     pats = [os.path.join(root, "*", k, "*") for k in ("node", "issue", "pr", "pickup", "adopt")]
     for d in [d for p in pats for d in glob.glob(p)]:
@@ -73,33 +88,56 @@ def readings(root, now):
             evs = harness.events(d, write=False, types={"usage", "start"})
         except Exception:
             continue
-        prof = profile_file(d)
+        prof, seen = profile_file(d), {}
         for e in evs:
             if e.get("type") == "start":
                 prof = e.get("profile") or prof   # this attempt's profile, as the backend recorded it
             elif e.get("type") == "usage" and not e.get("info_bad"):
-                wins = out.setdefault(e.get("profile") or prof, {})
+                wins = seen.setdefault(e.get("profile") or prof, {})
+                obs = observation(e.get("t"), m)
                 for name, w in (e.get("windows") or {}).items():
-                    r = {"resetsAt": w.get("reset"), "utilization": w.get("utilization")}
-                    if w.get("has_status"):
-                        r["status"] = w.get("status")
-                    merge(wins, name, r)
+                    r = reading_of(w, obs)
+                    if r is not None:
+                        later(wins, name, r)
+        for p, wins in seen.items():   # this log's latest reading of each window goes into the merge across the logs
+            for name, r in wins.items():
+                merge(out.setdefault(p, {}), name, r)
     return out
 
 
-def merge(into, name, w):
-    """Keep the reading with the latest reset; within one reset, the highest utilization."""
+def reading_of(w, obs):
+    """A window's reading from its event: its reset and utilization as numbers, its status when the event gave one
+    (else allowed), observed at obs. None when the reset or the utilization is not a number."""
     try:
-        r, u = int(w["resetsAt"]), float(w["utilization"])
-    except (KeyError, TypeError, ValueError):
-        return
+        r = {"resetsAt": int(w.get("reset")), "utilization": float(w.get("utilization")), "observed": obs}
+    except (TypeError, ValueError, OverflowError):
+        return None
+    r["status"] = w.get("status") if w.get("has_status") else "allowed"
+    return r
+
+
+def later(into, name, r):
+    """Of two readings of one log, the one with the latest reset, then the later observation, is kept. A tie goes to
+    the reading that comes later in the log: its position orders two readings that share an observation (T06-AC-1)."""
     cur = into.get(name)
-    st = w.get("status", "allowed")
-    if cur is None or r > cur["resetsAt"]:
-        into[name] = {"resetsAt": r, "utilization": u, "status": st}
-    elif r == cur["resetsAt"] and (u > cur["utilization"] or st != "allowed"):
-        into[name] = {"resetsAt": r, "utilization": max(u, cur["utilization"]),
-                      "status": st if st != "allowed" else cur["status"]}
+    if cur is None or (r["resetsAt"], r["observed"]) >= (cur["resetsAt"], cur["observed"]):
+        into[name] = r
+
+
+def merge(into, name, r):
+    """Keep a window's current reading: the one with the latest reset, then the latest observation (T06-AC-1). An equal
+    observation keeps the higher utilization, and a non-allowed status holds a tie."""
+    cur = into.get(name)
+    if cur is None or rank(r) > rank(cur):
+        into[name] = r
+
+
+def rank(r):
+    """A reading's rank among a window's readings (see merge). An entry an older usage.json kept has no observation, and
+    any observation ranks above it."""
+    obs = r.get("observed")
+    return (r["resetsAt"], obs if isinstance(obs, (int, float)) else float("-inf"), r["utilization"],
+            r.get("status", "allowed") != "allowed")
 
 
 def entries(prev):
