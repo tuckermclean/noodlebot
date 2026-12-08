@@ -14,7 +14,7 @@ record `feedback/<N>.held` in the state folder) and their lines in the docstring
 comment was posted with), which ties a review to its inline comments; in `scheduler/forges/README.md`, that key's line
 and the `scheduler/feedback.py` rows of the call-site table; the new tests
 `scheduler/feedback-g13.test.sh`, `scheduler/loop-g13.test.sh` and `scheduler/loop-g13-rounds.test.sh` (each under the
-30 s file budget; a file split to stay under it is `scheduler/loop-g13-*.test.sh`), their lines in the `Makefile`'s `TESTS`, and any fixtures they add under `scheduler/testdata/g13/`.
+30 s file budget; a file split to stay under it is `scheduler/loop-g13-*.test.sh`), their lines in the `Makefile`'s `TESTS`, and any fixtures they add under `scheduler/testdata/g13/`, and the shared helper `scheduler/testdata/lib/loop-g13.sh` the loop-g13 tests use (this node's only).
 **Resolves:** #259
 
 ## Purpose
