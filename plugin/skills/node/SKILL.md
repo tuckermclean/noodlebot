@@ -34,6 +34,11 @@ Write `out/node/<ID>/brief.md` (`out/` is ignored by Git; if it is not, add it t
 - a coverage map: each criterion → the existing or ported test that covers it, or "new test", or "recorded run" (a build, a boot or a CI run);
 - the `AGENTS.md` traps and doctrines that apply, and everything the repository's porting rules add to a brief;
 - the repository's red-target command form.
+- the test-size rule for the tester: the tester writes the smallest test that pins each criterion, a unit-level case of the
+  function or script the criterion names first, an end-to-end case only where the criterion's *Verify* names one, and no
+  mutation sweep or mutant prototyping of a wording check (a pin's `Pin-Mutation` and a sweep the node spec's **Tests**
+  section asks for stay). A RED that needs more than one rework is not iterated: the tester returns `blocked` with the
+  failing output, what is in the way and a proposal, instead of iterating.
 
 Split a large node into **slices** of 3–8 related criteria. Order them so earlier slices build what later tests need.
 
@@ -58,7 +63,7 @@ The tester ports or keeps the existing tests first, then adds tests for the crit
 - tests that passed before still pass;
 - the subject is `test(<ID>): …` and the message has one `TDD-Red-Target:` trailer.
 
-`already_satisfied`: record it and drop those criteria. `blocked`: go to step 7.
+`already_satisfied`: record it and drop those criteria. `blocked` (a tester's report with the failing output and a proposal): dispatch a **new** tester given the report and the proposal, or go to step 7 when the spec or a frozen test is at fault.
 
 **Baseline**, where the repository's porting rules define one and the node's **Tests** section says it is practical: run the red target against the source's implementation as those rules say. Expect the ported tests and the criteria of inherited behaviour to pass, and the criteria a numbered change produces to fail. Keep the log as `out/node/<ID>/baseline.log`. A defect test that passes on the baseline does not test the defect: send it back to a new tester. An inherited test that fails there is a broken adjustment or a wrong assumption: investigate, and go to step 7 if the spec is at fault. Where the baseline is not practical, record the reason the node spec gives.
 

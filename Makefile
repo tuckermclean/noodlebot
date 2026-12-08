@@ -231,6 +231,7 @@ TESTS = \
 	plugin/skills/node/skill-g07.test.sh \
 	plugin/skills/node/skill-u05.test.sh \
 	plugin/skills/node/skill-a10.test.sh \
+	plugin/skills/node/skill-d27.test.sh \
 	plugin/skills/node/skill-g08.test.sh \
 	plugin/skills/node/skill-g10.test.sh \
 	plugin/skills/node/bounded-tests.test.sh \
