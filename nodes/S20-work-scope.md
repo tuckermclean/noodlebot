@@ -123,7 +123,9 @@ issue's nodes on the DeepSeek account, without waiting for T06, S19, S21, S22 or
   the nodes explicitly tied to the listed issues; a node added without a Resolves line waits until the owner widens the
   scope or adds one.
 - A unit's home issue is read from `origin/main`'s specs; a spec PR not yet merged has no node spec there, and its
-  update/feedback home comes from its branch, as report.py resolves it. A branch that names no issue is out of scope.
+  update/feedback home comes from its branch, as report.py resolves it. A branch that names no issue takes an
+  adoption's issue (`spec/adopt*`) or the home of the node waiting on the PR (`WAITING-PR`); with neither it is out of
+  scope.
 - The scope is per loop: two repositories with the same issue numbers scope independently, which is the intended
   reading of an issue number in each repository.
 - Holding work can starve an out-of-scope unit indefinitely; the owner widens or removes the setting, and the status
