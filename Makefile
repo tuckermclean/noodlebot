@@ -122,6 +122,7 @@ TESTS = \
 	scheduler/loop-g03-own.test.sh \
 	scheduler/loop-g03-question.test.sh \
 	scheduler/loop-g16.test.sh \
+	scheduler/loop-g17.test.sh \
 	scheduler/loop-g03-slot.test.sh \
 	scheduler/loop-g03-update.test.sh \
 	scheduler/loop-g03-nodeupdate.test.sh \
