@@ -47,6 +47,8 @@ Build a node with `/noodlebot:node <ID>`. This section is this repository's part
   `*.test.sh`. A new case waits for the condition it checks (no
   fixed sleep where a condition can be observed), uses the shared helpers in `scheduler/testdata/lib/`, and
   keeps its file under `TEST_FILE_BUDGET` (30 s); a new test file is added to the Makefile's `TESTS` list.
+  The end-to-end tests of this repository are the `scheduler/loop*.test.sh` files, which run the loop with the fake forge
+  and the fake `claude`.
 - **Porting rules:** none; noodlebot ports nothing.
 - **CI evidence:** `.github/workflows/test.yml` runs `make test` on the PR; the PR's CI run is the whole suite's evidence, so record its run URL. Behaviour
   that needs a live loop, real GitHub or real Claude sessions is shown by the end-to-end test with fakes;
