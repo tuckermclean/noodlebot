@@ -189,6 +189,7 @@ TESTS = \
 	scheduler/feedback-g06.test.sh \
 	scheduler/feedback-u05.test.sh \
 	scheduler/feedback-g13.test.sh \
+	scheduler/spec_update.test.sh \
 	scheduler/loop-g13.test.sh \
 	scheduler/loop-g13-question.test.sh \
 	scheduler/loop-g13-rounds.test.sh \
@@ -233,6 +234,7 @@ TESTS = \
 	plugin/skills/node/skill-u05.test.sh \
 	plugin/skills/node/skill-a10.test.sh \
 	plugin/skills/node/skill-d27.test.sh \
+	plugin/skills/triage/skill-g17.test.sh \
 	plugin/skills/node/skill-g08.test.sh \
 	plugin/skills/node/skill-g10.test.sh \
 	plugin/skills/node/bounded-tests.test.sh \
