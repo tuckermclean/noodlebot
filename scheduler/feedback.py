@@ -15,9 +15,9 @@ that is only a thumbs-up (👍, :+1:, +1), a conversation comment whose first li
 ANSWER.md or answered/*-ANSWER.md of the PR's unit: node/<ID>/ or pr/<N>/).
 --reviewer LOGIN (G13) adds the reviewer App's items to the owner's: a review by LOGIN (exactly, a bot) in state CHANGES_REQUESTED whose commit is the PR's head
 (column 3 of FILE), and the line comments posted with it (their `review` is its id, by LOGIN, not replies); nothing else of LOGIN's and no other bot's item.
---rounds-max M counts the sets handed over (`mark N`) holding only the reviewer's items in DIR/feedback/N.rounds (one line, the count); a set with an owner item sets
-it to 0 and removes DIR/feedback/N.held. A positive M caps: at M the reviewer's items are left out (no record advance) and N.held gets "head <sha>" and "rounds
-<count>"; M 0 or less, or no --rounds-max, means no cap; the loop passes SCHED_REVIEW_ROUNDS (default 3); the owner decides the 0 case (PR open question 1).
+A positive --rounds-max M counts the reviewer-only sets handed over (with --reviewer, at `mark N`) in DIR/feedback/N.rounds (one line, the count) and caps at M; 0 means no cap. A set with an owner item sets
+the count to 0 and removes DIR/feedback/N.held. A positive M caps: at M the reviewer's items are left out (no record advance) and N.held gets "head <sha>" and "rounds
+<count>"; M 0 or less, or no --rounds-max, means no cap; the loop passes SCHED_REVIEW_ROUNDS (default 3); the owner decides the 0 case; until then 0 means no cap.
 The record DIR/feedback/N holds the newest conversation, line and review ID handed to a session. A PR with
 feedback newer than it prints "<N> <branch>" on stdout and gets DIR/feedback/N.md (the FEEDBACK.md: PR, branch and
 per item kind, id, url, author, time, body, and for a line comment file, line, thread); `mark N` advances the record

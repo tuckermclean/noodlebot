@@ -14,7 +14,7 @@
 # reviewer App's login) feedback.py also gets --reviewer LOGIN, so the reviewer's REQUEST_CHANGES review at a bot PR's current
 # head and its inline comments start a feedback session too, and --rounds-max from SCHED_REVIEW_ROUNDS (default 3): a positive value caps:
 # after that many feedback sessions on a PR started by the reviewer alone (feedback/<N>.rounds), its later reviews wait for an owner item
-# (feedback/<N>.held); 0 or less means no cap, and the owner decides the 0 case (PR open question 1). Without the file nothing changes.
+# (feedback/<N>.held); 0 or less means no cap, and the owner decides the 0 case; until then 0 means no cap. Without the file nothing changes.
 #   tmux new -d -s sched ~/gitrepos/noodlebot/scheduler/loop.sh [owner/name]   (default tuckermclean/themonolith)
 # One loop per repository, each with its own lock, state and status issue.
 #   touch ~/STOP          (every loop exits within seconds; running sessions keep going)
