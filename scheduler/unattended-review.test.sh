@@ -138,5 +138,6 @@ sentx S16-AC-7 "a line starting with Frozen lines approved is never written, in 
 sentx S16-AC-7 "the review is one JSON object with all its keys" 'one JSON object' 'verdict' 'summary' 'findings' 'threads' 'frozen_lines_changed' 'owner_decision' '\bci\b'
 sentx S16-AC-7 "the session stops once draft has accepted the review" 'Stop once draft has accepted' 'say nothing more'
 sentx S16-AC-7 "request_changes when a blocker or major finding stands or a thread is outstanding" 'stands or an (earlier )?thread is outstanding' 'request_changes'
+sentx S16-AC-7 "a PR that changes only spec files counts 0 in the frozen count (the spec-only exception)" '\b(PR|pull request)\b' 'only' 'spec[- ](files?|only)' '\b(0|zero)\b' 'count|frozen_lines_changed' '!(not|never) count[a-z]*( as)? (0|zero)\b|is not (0|zero)\b|\bno PR\b'
 
 exit $fail
