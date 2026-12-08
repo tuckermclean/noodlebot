@@ -34,6 +34,14 @@ t5apitick=0; sync11() { t5apitick=$(t5ticks $t); listed11; }   # the tick count 
 t5ok $t "T05-AC-10: after the POST record for #11, the loop syncs the mark with no label (priority.json lists #11) within 15 s" wait_until 15 listed11
 t5ok $t "T05-AC-10: priority.json lists #11 as an API mark" wait_until 4 grep -qE '"by": *"api"' "$(t5state $t)/priority.json"
 t5ok $t "T05-AC-10 setup: the sync of the POST record is seen (priority.json lists #11)" wait_until 4 sync11
+# T07 (Changes 6): the API mark is seen from the next tick, as before, but its effect is now R01's waiting line, not a start.
+# t5wl_seen records the ticks begun at the moment R01's waiting line is first seen; a tick may begin between the write and the poll, so +1 is allowed.
+t5wl_seen() { t5own $t R01 | grep -qF "R01: priority start waits: the throttle holds (7-day window" && { t5wltick=$(t5ticks $t); return 0; }; return 1; }
+t5wltick=0
+t5ok $t "T05-AC-10 (T07) setup: R01's waiting line is written (within 6 s)" wait_until 6 t5wl_seen
+t5wl_le() { [ "$t5wltick" -ge 1 ] && [ "$t5wltick" -le "$1" ]; }   # seen at all, with at most <n> ticks begun
+t5ok $t "T05-AC-10 (T07), in ticks: R01's waiting line is written no later than the tick after the one whose end synced the POST record (sync seen in tick $t5apitick; line seen with $t5wltick ticks begun, one more allowed for a tick that began between the write and the poll)" t5wl_le $((t5apitick + 2))
+t5ok $t "T05-AC-10 (T07), in ticks, from the record: R01's waiting line is seen with at most $((t5req + 3)) ticks begun: the record written after tick $t5req began is synced at the end of tick $t5req or $((t5req + 1)), and the line is in the next tick (seen with $t5wltick ticks begun)" t5wl_le $((t5req + 3))
 wait_ticks 3 "$(t5state $t)"
 t5ok $t "T05-AC-10 (T07): an API mark is plain priority, which waits for the throttle: a ready node resolving #11 does not start within 3 ticks (no session of R01)" t5notran $t R01
 t5waitline() { t5own $t R01 | grep -qF "R01: priority start waits: the throttle holds (7-day window"; }
