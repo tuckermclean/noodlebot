@@ -261,6 +261,7 @@ TESTS = \
 	scheduler/loop-m06-hold.test.sh \
 	scheduler/loop-m06-resume.test.sh \
 	scheduler/loop-m06-prio.test.sh \
+	scheduler/loop-m06-housekeep.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 
