@@ -63,7 +63,15 @@ ID; never pick a number from `ids in use`).
 When `nodes.py` cannot tell (IDs unknown, no `next free:` line), the run ends without a PR; a later
 start tries again. A short kebab-case `name`; minimal `deps` (only what its gate truly needs; in a graph with ownership also the owners the placement rule above names);
 `track` by the repository's rule; a one-sentence `summary`; a full spec from the template; and add it
-to the deps of any node that must not pass without it. Size it honestly.
+to the deps of any node that must not pass without it.
+
+A criterion's *Verify* prefers a unit test of the deterministic function or script it changes. A node gets at most one
+end-to-end case (a test that runs the whole program with fakes, as the repository's `AGENTS.md` names its end-to-end
+tests), for the wiring, unless a criterion can only be seen end to end, and then the spec's **Tests** section says why.
+A wording or text check asserts the sentence, and a spec asks for no mutation sweep or mutant prototyping of it. A new
+node is sized M or smaller, and a node the triage would size L is split into nodes that each ship something usable.
+These rules apply to the nodes and criteria a triage adds or revises (a new node, an amendment, a feedback or update
+change); a merged, imported or pinned node's spec is not rewritten to them.
 
 Every node you create or amend gets the issue on a **Resolves:** line in its spec, right after the
 **Owns:** line: `**Resolves:** #<issue>` (append `, #<issue>` if the line exists). The session that

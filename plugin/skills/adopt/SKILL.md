@@ -272,6 +272,9 @@ Read the owner's answers to the first PR's questions (the replies on the adoptio
    the paths it will add files at; `owns` only for added paths that no node's glob and no `out_of_scope`
    glob matches; **Resolves:** #N for its issue. Never change the criteria of an imported node: the change
    is a new node of its own (only the header row's Unlocks of the nodes it depends on is kept in sync, as in section 7 step 2). An issue that needs the owner's decision goes to QUESTION.md with your recommendation.
+   The planned nodes and criteria you write follow the triage skill's test-size and node-size rules: a unit test first,
+   at most one end-to-end case, no mutation sweep of wording checks, size M or smaller (an L node split into nodes that each
+   ship something usable).
 3. Remove `adoption` from `docs/graph.yaml` (the whole key), so the graph shows the adoption is over.
 4. Run the same checks as in section 7 step 4 (`check-regime.py`, `check-coverage.py`, then, after committing, `check-spec-diff.py origin/<default branch> HEAD`).
 5. With everything committed, push `spec/adopt-plan` and open one PR with `Refs #N` for each issue (no closing keyword), then
