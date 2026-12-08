@@ -3,9 +3,19 @@
 
   usage.py --state-root DIR [--now EPOCH]
 
-All repositories' sessions run on one account, so they share one budget: this reads every
-DIR/<repo>/{node,issue,pr,adopt}/* sessions whose log changed in the last 7 days and merges what it finds into
-DIR/usage.json. Within a window usage only grows, so the current reading of a window is the highest
+The sessions of one inference profile share one budget: this reads every
+DIR/<repo>/{node,issue,pr,pickup,adopt}/* session whose log changed in the last 7 days and merges what it finds into
+DIR/usage.json. usage.json keeps one entry per profile under `profiles` (S18): each profile's windows, samples and
+holds are its own, so a persisted Claude window cannot hold a deepseek run and one profile's entry is never
+overwritten by another's. The top-level fields are the selected profile's view: with $SCHED_PROFILE=deepseek only the
+deepseek entry is read and written; with no setting (or anthropic) only the anthropic entry is, legacy unprofiled
+sessions included, and a configured alternative's entry is kept but never merged into it. A reading belongs to the
+attempt whose `start` event is the latest at or before it in its log (the event's profile), else to the session's
+`profile` file, else anthropic (S18-AC-5, S18-AC-9, S18-AC-10). The read-modify-write is serialized across repository
+loops by an exclusive lock on <state-root>/usage.lock, and usage.json is replaced atomically from a unique temporary
+file in the state root, so two writers lose neither profile's observations (S18-AC-15).
+
+Within a window usage only grows, so the current reading of a window is the highest
 utilization among the readings with the latest reset time; no timestamps are needed.
 
 usage.json also has `hard`: true when a window's own status is not "allowed" (rejected, or a 5-hour allowed_warning), false when every reason is soft (only the
@@ -19,10 +29,12 @@ It holds new sessions (running ones are never stopped) when:
   ahead of an even pace for the week. The reading is kept in usage.json either way.
 Prints one line: "open: ..." or "hold: <reason>"; exits 0 either way (1 only on an error).
 """
+import fcntl
 import glob
 import json
 import os
 import sys
+import tempfile
 import time
 
 sys.dont_write_bytecode = True
@@ -30,10 +42,27 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import harness   # the one interface to the agent harness (S08)
 
 FIVE_H, WEEK = 5 * 3600, 7 * 86400
+ANTHROPIC = "anthropic"   # the built-in profile: today's one account, every reading merging as before (S18)
+
+
+def selected():
+    """The inference profile this run selects: $SCHED_PROFILE, unset meaning the built-in anthropic (S18)."""
+    return os.environ.get("SCHED_PROFILE") or ANTHROPIC
+
+
+def profile_file(d):
+    """The session's recorded profile (run-session.sh writes it before the harness starts), else anthropic."""
+    try:
+        with open(os.path.join(d, "profile"), encoding="utf-8") as f:
+            return f.read().strip() or ANTHROPIC
+    except OSError:
+        return ANTHROPIC
 
 
 def readings(root, now):
-    """{window: {"resetsAt", "utilization", "status"}} from the sessions' usage events."""
+    """{profile: {window: {"resetsAt", "utilization", "status"}}} from the sessions' usage events. Each reading is
+    attributed to the attempt whose `start` event is the latest at or before it in its log (the event's profile), else
+    to the session's profile file, else anthropic (S18-AC-10)."""
     out = {}
     pats = [os.path.join(root, "*", k, "*") for k in ("node", "issue", "pr", "pickup", "adopt")]
     for d in [d for p in pats for d in glob.glob(p)]:
@@ -41,17 +70,20 @@ def readings(root, now):
             m = harness.log_stat(d).get("mtime")   # the raw log's age, not the events file's: the real clock
             if m is None or m < time.time() - WEEK:
                 continue
-            evs = harness.events(d, write=False, types={"usage"})
+            evs = harness.events(d, write=False, types={"usage", "start"})
         except Exception:
             continue
+        prof = profile_file(d)
         for e in evs:
-            if e.get("type") != "usage" or e.get("info_bad"):
-                continue
-            for name, w in (e.get("windows") or {}).items():
-                r = {"resetsAt": w.get("reset"), "utilization": w.get("utilization")}
-                if w.get("has_status"):
-                    r["status"] = w.get("status")
-                merge(out, name, r)
+            if e.get("type") == "start":
+                prof = e.get("profile") or prof   # this attempt's profile, as the backend recorded it
+            elif e.get("type") == "usage" and not e.get("info_bad"):
+                wins = out.setdefault(e.get("profile") or prof, {})
+                for name, w in (e.get("windows") or {}).items():
+                    r = {"resetsAt": w.get("reset"), "utilization": w.get("utilization")}
+                    if w.get("has_status"):
+                        r["status"] = w.get("status")
+                    merge(wins, name, r)
     return out
 
 
@@ -70,6 +102,76 @@ def merge(into, name, w):
                       "status": st if st != "allowed" else cur["status"]}
 
 
+def entries(prev):
+    """{profile: {"windows", "samples5h"}} from usage.json. An older file (no `profiles`) has today's single account's
+    top-level windows and samples as the anthropic entry's, so an upgrade keeps its readings; a malformed entry is
+    ignored for its profile while the others stand."""
+    out = {}
+    src = prev.get("profiles") if isinstance(prev, dict) else None
+    if isinstance(src, dict):
+        for name, en in src.items():
+            if isinstance(name, str) and isinstance(en, dict):
+                out[name] = {"windows": dict(en.get("windows")) if isinstance(en.get("windows"), dict) else {},
+                             "samples5h": [s for s in en.get("samples5h") or []
+                                           if isinstance(s, list) and len(s) >= 3]}
+    elif isinstance(prev, dict):
+        win = prev.get("windows") if isinstance(prev.get("windows"), dict) else {}
+        smp = [s for s in prev.get("samples5h") or [] if isinstance(s, list) and len(s) >= 3]
+        if win or smp:
+            out[ANTHROPIC] = {"windows": dict(win), "samples5h": smp}
+    return out
+
+
+def window_samples(win, samples, now):
+    """The 5-hour window's samples: those of its reset, plus its reading when it changed or is 5 minutes old; the last
+    five hours, at most 60."""
+    five = win.get("five_hour")
+    samples = sorted((s for s in samples if five and isinstance(s[0], (int, float)) and s[2] == five["resetsAt"]),
+                     key=lambda s: s[0])
+    if five and (not samples or samples[-1][1] != five["utilization"] or now - samples[-1][0] > 300):
+        samples.append([now, five["utilization"], five["resetsAt"]])
+    return [s for s in samples if s[0] >= now - FIVE_H][-60:]
+
+
+def view(ents, reading, prof, now):
+    """(windows, samples) of the selected profile's view. The selected profile's entry is the only one read and written:
+    with no setting (or anthropic) it is the anthropic entry, legacy unprofiled sessions included, and a configured
+    alternative's entry is kept but never merged into it (S18-AC-5, S18-AC-9)."""
+    en = ents.setdefault(prof, {"windows": {}, "samples5h": []})
+    for window, r in (reading.get(prof) or {}).items():
+        merge(en["windows"], window, r)
+    en["samples5h"] = window_samples(en["windows"], en["samples5h"], now)
+    return en["windows"], en["samples5h"]
+
+
+def lock(root):
+    """Take the exclusive lock on <state-root>/usage.lock: the ledger's read-modify-write is serialized across
+    repository loops (S18-AC-15). The caller closes the fd, releasing the lock after the replace."""
+    fd = os.open(os.path.join(root, "usage.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def replace(path, state):
+    """Replace usage.json atomically from a unique temporary file in its state root; the fixed usage.json.tmp is nobody's
+    (S18-AC-15). The temporary file is removed on an error, never left behind."""
+    root = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix="usage.json.", suffix=".tmp", dir=root)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=1)
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def main():
     a = sys.argv
     root = a[a.index("--state-root") + 1]
@@ -78,55 +180,54 @@ def main():
     margin7 = float(os.environ.get("USAGE_7D_MARGIN", "0.10"))
     pace7 = os.environ.get("USAGE_7D_PACE") == "1"
     path = os.path.join(root, "usage.json")
+    fd = lock(root)
     try:
-        prev = json.load(open(path))
-    except (OSError, ValueError):
-        prev = {}
-    win = dict(prev.get("windows") or {})
-    for name, w in readings(root, now).items():
-        merge(win, name, w)
-    # Samples of the 5-hour window, for the burn rate; only the current window's.
-    five = win.get("five_hour")
-    samples = [s for s in prev.get("samples5h") or [] if five and s[2] == five["resetsAt"]]
-    if five and (not samples or samples[-1][1] != five["utilization"] or now - samples[-1][0] > 300):
-        samples.append([now, five["utilization"], five["resetsAt"]])
-    samples = [s for s in samples if s[0] >= now - FIVE_H][-60:]
+        try:
+            with open(path, encoding="utf-8") as f:
+                prev = json.load(f)
+        except (OSError, ValueError):
+            prev = {}
+        prof = selected()
+        ents = entries(prev)
+        win, samples = view(ents, readings(root, now), prof, now)
 
-    hold, why, proj, hard = [], [], None, False
-    for name, w in win.items():
-        if name == "seven_day" and w["status"] == "allowed_warning":
-            continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
-        if w["resetsAt"] > now and w["status"] != "allowed":
-            hold.append("%s window %s" % (name.replace("_", "-"), w["status"]))
-            hard = True   # a window's own status is not allowed (rejected, or a 5-hour allowed_warning); only the 5-hour projection and 7-day pace are soft
-    if five and five["resetsAt"] > now:
-        u, left = five["utilization"], five["resetsAt"] - now
-        recent = [s for s in samples if s[0] >= now - 1800]
-        if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 300:
-            rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
-        else:
-            elapsed = max(FIVE_H - left, 600)
-            rate = u / elapsed
-        proj = min(u + max(rate, 0) * left, 9.99)
-        why.append("5-hour %.0f%%, projected %.0f%% at its reset" % (u * 100, proj * 100))
-        if proj >= lim5:
-            hold.append("5-hour window projected to reach %.0f%% before it resets (limit %.0f%%)" % (proj * 100, lim5 * 100))
-    seven = win.get("seven_day")
-    pace = None
-    if seven and seven["resetsAt"] > now:
-        pace = min(max(1 - (seven["resetsAt"] - now) / WEEK, 0), 1)
-        why.append("7-day %.0f%% at %.0f%% of the week" % (seven["utilization"] * 100, pace * 100))
-        if pace7 and seven["utilization"] > pace + margin7:
-            hold.append("7-day window %.0f%% used at %.0f%% of the week (more than %.0f%% ahead of pace)"
-                        % (seven["utilization"] * 100, pace * 100, margin7 * 100))
+        hold, why, proj, hard = [], [], None, False
+        for name, w in win.items():
+            if name == "seven_day" and w["status"] == "allowed_warning":
+                continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
+            if w["resetsAt"] > now and w["status"] != "allowed":
+                hold.append("%s window %s" % (name.replace("_", "-"), w["status"]))
+                hard = True   # a window's own status is not allowed (rejected, or a 5-hour allowed_warning); only the 5-hour projection and 7-day pace are soft
+        five = win.get("five_hour")
+        if five and five["resetsAt"] > now:
+            u, left = five["utilization"], five["resetsAt"] - now
+            recent = [s for s in samples if s[0] >= now - 1800]
+            if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 300:
+                rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
+            else:
+                elapsed = max(FIVE_H - left, 600)
+                rate = u / elapsed
+            proj = min(u + max(rate, 0) * left, 9.99)
+            why.append("5-hour %.0f%%, projected %.0f%% at its reset" % (u * 100, proj * 100))
+            if proj >= lim5:
+                hold.append("5-hour window projected to reach %.0f%% before it resets (limit %.0f%%)" % (proj * 100, lim5 * 100))
+        seven = win.get("seven_day")
+        pace = None
+        if seven and seven["resetsAt"] > now:
+            pace = min(max(1 - (seven["resetsAt"] - now) / WEEK, 0), 1)
+            why.append("7-day %.0f%% at %.0f%% of the week" % (seven["utilization"] * 100, pace * 100))
+            if pace7 and seven["utilization"] > pace + margin7:
+                hold.append("7-day window %.0f%% used at %.0f%% of the week (more than %.0f%% ahead of pace)"
+                            % (seven["utilization"] * 100, pace * 100, margin7 * 100))
 
-    state = {"updated": now, "windows": win, "samples5h": samples, "projected5h": proj, "weekElapsed": pace,
-             "hold": bool(hold), "reason": "; ".join(hold) if hold else "", "summary": "; ".join(why) or "no reading yet",
-             **({"hard": hard} if hold else {}),
-             "limits": {"five_hour": lim5, "seven_day_margin": margin7, "seven_day_pace": pace7}}
-    with open(path + ".tmp", "w") as f:
-        json.dump(state, f, indent=1)
-    os.replace(path + ".tmp", path)
+        state = {"updated": now, "windows": win, "samples5h": samples, "projected5h": proj, "weekElapsed": pace,
+                 "hold": bool(hold), "reason": "; ".join(hold) if hold else "", "summary": "; ".join(why) or "no reading yet",
+                 **({"hard": hard} if hold else {}),
+                 "profiles": ents,
+                 "limits": {"five_hour": lim5, "seven_day_margin": margin7, "seven_day_pace": pace7}}
+        replace(path, state)
+    finally:
+        os.close(fd)   # release the lock after the replace
     print(("hold: " + state["reason"]) if hold else ("open: " + state["summary"]))
     return 0
 

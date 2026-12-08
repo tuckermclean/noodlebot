@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S16, S07, S12, S13 | G15, U08 | M |
+| now | S16, S07, S12, S13, S20 | G15, U08 | M |
 
 **Owns:** in `scheduler/loop.sh`: the review step (reading `~/.config/noodlebot/reviewer-token` and
 `~/.config/noodlebot/reviewer-login`, reading n00dl3b0t's own App login from `~/.config/noodlebot/login` and passing
@@ -14,7 +14,8 @@ start, the unit `review/<N>`, its end, the attempt count and the no-verdict note
 lines in the header comment; in `scheduler/run-session.sh`, the read-only start (passing it to the harness, and
 exporting no `NOODLEBOT_FORGE*` variable to such a session); in `scheduler/turn.py`, the unit kind `review` and its place in the start order, and
 `review` among the unit folders whose live `session.pid` the machine budget (S13) counts, with their lines in the
-docstring; the end-to-end tests `scheduler/loop-s17.test.sh`, `scheduler/loop-s17-wait.test.sh` and
+docstring; the scope check of the review step (S20's `scope.py`) and its case in `scheduler/loop-s17.test.sh`; the
+end-to-end tests `scheduler/loop-s17.test.sh`, `scheduler/loop-s17-wait.test.sh` and
 `scheduler/loop-s17-fail.test.sh` (new, each under the 30 s file budget), their lines in the `Makefile`'s `TESTS`, a
 fixture `scheduler/testdata/lib/loop-s17.sh` if they share one, and the one line each that copies `reviewer.py` into the
 scratch `scheduler/` folder of an existing loop fixture where a frozen test needs it (added after the existing copy
@@ -47,6 +48,9 @@ does any unit's.
     hold (T01) keeps it waiting as it keeps any unit.
   - The head moving between the session's end and the post posts nothing, and the next pass reviews the new head.
   - Evidence: `state/<name>/review/<N>/<sha>/` holds the context, the session log, `review.json` and `record.json`.
+  - With `SCHED_SCOPE_ISSUES` set to another issue's number, a PR whose home issue (S20's mapping) is not in the list
+    gets no review session and nothing posted, and one status-log line says the scope holds it; a PR whose home issue
+    is in the list is reviewed as above. With the setting absent, both are reviewed.
 - `scheduler/loop-s17-wait.test.sh` (new): a draft PR, a head still within the settle time, CI still running at the
   head and a live session on the PR's unit (a node session on `node/<ID>-*`, a feedback session in `pr/<N>`) each
   start no review session and post nothing while they last, and a review follows once the wait ends. Two eligible PRs
@@ -96,6 +100,10 @@ does any unit's.
    *S17-AC-2.*
 6. **Restart.** The running-sessions scan also reads `review/*/session.pid`, so a restarted loop takes a live review
    session over and runs its end (the post, or the attempt count) when it ends, like any unit's. *S17-AC-6.*
+7. **The work scope.** With `SCHED_SCOPE_ISSUES` set (S20), the review step asks S20's `scope.py` whether a PR's home
+   issue is in the list before listing its review unit: a PR out of scope gets no review session and nothing posted,
+   and one status-log line per loop start says the scope holds reviews; a PR in scope is reviewed as before, and
+   without the setting every PR is reviewed as before. *S17-AC-7.*
 
 ## Gate
 - **S17-AC-1** — End to end with fakes, a PR at a new, settled, CI-finished head gets one review session in the unit `review/<N>` (in its session scope) and one review posted at that head with the reviewer's token, a second pass at the same head starts and posts nothing, a head that moves between the session and the post gets nothing posted, `review/<N>/<sha>/` holds the context, the session log, `review.json` and `record.json`, the PR is n00dl3b0t's, told by the login in `~/.config/noodlebot/login` passed as `--bot-login`, while a `dependabot[bot]` PR from a branch of the repository gets no review session, and the review session's recorded environment holds neither the reviewer's marker token nor n00dl3b0t's and no `NOODLEBOT_FORGE*` variable. *Verify:* `sh scheduler/loop-s17.test.sh`.
@@ -104,6 +112,7 @@ does any unit's.
 - **S17-AC-4** — A review session that gives no valid review is retried on the next pass, and after 2 failed attempts at one head exactly one no-verdict note is posted and no further session starts at that head, a new head starting the count again. *Verify:* `sh scheduler/loop-s17-fail.test.sh`.
 - **S17-AC-5** — With no reviewer token script or a failing one, nothing is reviewed or posted, `review.log` says `no reviewer App token; nothing reviewed` once per loop start and the loop's other units run as before; with the token script but no or an empty `reviewer-login` the same holds with `no reviewer App login; nothing reviewed`; with no or an empty `~/.config/noodlebot/login` the owner's PRs are still reviewed, n00dl3b0t's are not, and `review.log` says `no bot login; only the owner's PRs are reviewed` once per loop start; `$NOODLEBOT_DATA/state/review.stop` stops the reviewer alone. *Verify:* `sh scheduler/loop-s17-fail.test.sh` and `sh scheduler/loop-s17-wait.test.sh`.
 - **S17-AC-6** — A loop stopped and started again while a review session runs takes that session over: no second review session starts at that head, and once the session ends its review is posted exactly once. *Verify:* `sh scheduler/loop-s17-fail.test.sh`.
+- **S17-AC-7** — With `SCHED_SCOPE_ISSUES` set, the review step starts no review session and posts nothing for an open PR whose home issue (S20's mapping: a node PR's node home issue, a spec PR's triage issue, else the PR's own number) is not in the list, and says once per loop start that the scope holds reviews; a PR whose home issue is in the list is reviewed as before, and with the setting absent every PR is reviewed as before. *Verify:* `sh scheduler/loop-s17.test.sh`.
 
 ## Risks
 - Every loop on the machine reviews its own repository, so with several repositories several review sessions can be
