@@ -274,25 +274,21 @@ scope_decide() {
 	sdec[$ck]=$REPLY
 }
 
-# scope_resume <dir>: the decision for the unit whose limit-idle session lives in <dir>. A resumed node's home is the
-# issue its state records (its Build issue when origin/main has no spec for it): the session is already that node's
-# work, so it follows that issue's membership (scope.py home), not the fresh-start rule that a node with no Resolves
-# line is out.
+# scope_resume <dir>: the decision for the unit whose limit-idle session lives in <dir>. It follows the unit's
+# fresh-start rule: a node and a node PR decide through their node (scope.py decide --kind node/node-pr), so a node
+# with no Resolves line on origin/main is out even when its recorded Build issue is listed (S20-AC-2); a triage,
+# spec PR and adoption decide as their starts do.
 scope_resume() {
-	local d=$1 ck id home b
+	local d=$1 ck id b
 	ck="resume|$d|$scope_sigv"
 	if [ -n "${sdec[$ck]+x}" ]; then REPLY=${sdec[$ck]}; return 0; fi
 	case $d in
-	"$state"/node/*)
-		id=$(basename "$d")
-		home=$(python3 -I -S -B "$here/scope.py" home --kind node --node "$id" --clone "$clone" --state "$state" 2>>"$state/report.log") || home=
-		if [ -n "$home" ]; then scope_decide triage --issue "$home"; else REPLY=out; fi ;;
+	"$state"/node/*) scope_decide node --node "$(basename "$d")" ;;
 	"$state"/issue/*) scope_decide triage --issue "$(basename "$d")" ;;
 	"$state"/pr/*)
 		id=$(basename "$d")
 		if [ -e "$d/node" ]; then
-			home=$(python3 -I -S -B "$here/scope.py" home --kind node-pr --node "$(cat "$d/node")" --clone "$clone" --state "$state" 2>>"$state/report.log") || home=
-			if [ -n "$home" ]; then scope_decide triage --issue "$home"; else REPLY=out; fi
+			scope_decide node-pr --node "$(cat "$d/node")"
 		else
 			b=$(awk -v n="$id" '$1 == n { r = $2 } END { print r }' "$state/open-prs.tsv" 2>/dev/null) || b=
 			[ -n "$b" ] || b=$(sed -n 's/^Branch:[[:space:]]*//p' "$state/pr/$id/FEEDBACK.md" 2>/dev/null | head -n1) || b=
