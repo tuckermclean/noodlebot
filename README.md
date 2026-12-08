@@ -207,6 +207,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
 | `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in. |
 | `SCHED_PROFILE` | `anthropic` | The [inference profile](#inference-profiles) the sessions run under: its endpoint, credential and model aliases. Unset means the built-in `anthropic` profile. |
+| `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
 | `PICKUP`, `PICKUP_RUNS`, `PICKUP_CEILING` | `1`, `12`, `90%` | The small-model step that places owner comments the log can't: on or off, runs per 5-hour window, no run above this usage. |
 
@@ -248,6 +249,53 @@ Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh s
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
+
+## Work scope
+
+`SCHED_SCOPE_ISSUES` confines the loop to an allowlist of issues, for example
+`SCHED_SCOPE_ISSUES="12 40" scheduler/loops.sh start`. Only an unset variable means no scope. An empty or
+whitespace-only value, or one with no valid number, holds every start; a malformed token beside a valid number is
+ignored. The status log says which.
+
+A unit starts only when its home issue is listed:
+
+| Unit | Home issue |
+|---|---|
+| A triage | The issue it triages. |
+| A node, its PR, and their updates and feedback | The first issue on the spec's `**Resolves:**` line on the main branch. |
+| A spec PR, its updates and feedback | The issue `<N>` of its `spec/triage-<N>-*` branch; on another branch an update uses its node's, if it has one. |
+| An adoption | The adoption's issue. |
+
+A node whose spec has no `Resolves:` line is out of scope, even when its Build issue is listed, and so is a unit with
+no home issue. The pickup step sorts only comments on a listed issue's own thread, never those on the daily log.
+
+Unrelated work stays queued as it is: it does not start or resume, takes no turn and is not marked failed. The status
+log says once that the scope holds it, and the daily log and `scheduler/status.sh` show the scope. To release it,
+`scheduler/loops.sh stop`, then start with a wider list or without the variable.
+
+### Bootstrapping issue #319
+
+To have the loop develop only issue #319's nodes on a DeepSeek account:
+
+1. List only `tuckermclean/noodlebot` in `~/.config/noodlebot/repos` while the scope is set. An issue number is
+   repository-local, so another listed repository's issue 319 would also be in scope.
+2. Bound the DeepSeek account's spend at the provider (a prepaid balance or a billing limit). Until T06's admission
+   policy lands, nothing in noodlebot caps that spend.
+3. Put the key in `~/.config/noodlebot/deepseek-key` and write the profile `~/.config/noodlebot/profiles/deepseek`
+   (mode 0600; see [Inference profiles](#inference-profiles)):
+
+        AUTH=api-key
+        BASE_URL=https://api.deepseek.com/anthropic
+        TOKEN_FILE=/home/you/.config/noodlebot/deepseek-key
+        MODEL=deepseek-flash[1m]
+        MODEL_HAIKU=deepseek-flash[1m]
+        MODEL_SONNET=deepseek-flash[1m]
+        MODEL_OPUS=deepseek-flash[1m]
+        MODEL_SUBAGENT=deepseek-flash[1m]
+
+4. Stop any running loops (`scheduler/loops.sh stop`), then start:
+
+        SCHED_PROFILE=deepseek SCHED_SCOPE_ISSUES=319 scheduler/loops.sh start
 
 ## The reviewer App
 

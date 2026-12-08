@@ -58,6 +58,14 @@ lim = u.get("limits") or {}
 print("usage:   5-hour %s%s, 7-day %s; throttle %s" % (f("five_hour"), ", projected %.0f%%" % (p * 100) if p is not None else "", f("seven_day"),
       "HOLDING: " + u["reason"] if u.get("hold") else "open") +
       ((", weekly pace hold on (margin %.0f%%)" % (lim.get("seven_day_margin", 0.10) * 100) if lim["seven_day_pace"] else ", weekly pace hold off") if "seven_day_pace" in lim else ""))' "$(dirname "$state")/usage.json"
+# the work scope, as the loop recorded it at its start (no file: no scope)
+if [ -e "$state/scope" ]; then
+	sc=$(cat "$state/scope" 2>/dev/null)
+	case $sc in
+	'scope '*) read -r -a sc <<<"${sc#scope }"; echo "scope:   only$(printf ' #%s' "${sc[@]}") (SCHED_SCOPE_ISSUES)" ;;
+	*) echo "scope:   every start is held (SCHED_SCOPE_ISSUES)" ;;
+	esac
+fi
 echo "last change: $(tail -n 1 "$state/status.log" 2>/dev/null | cut -c1-150)"
 
 # The sessions: every node, issue or adoption unit whose session.pid names a live session process (an adoption unit is

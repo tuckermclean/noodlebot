@@ -130,6 +130,19 @@ def resolve(a):
     return None, False
 
 
+def listed(issues, home, build):
+    """Whether a unit with this home is in scope: a unit with no home and a node's Build issue never are."""
+    return bool(issues) and home is not None and not build and home in issues
+
+
+def decide(issues, kind, clone, state, issue=None, node="", branch=""):
+    """`decide` for a caller that imports this module: True when the unit is in scope; raises when git fails."""
+    if not issues:
+        return False
+    a = argparse.Namespace(kind=kind, clone=clone, state=state, issue=issue, node=node, branch=branch)
+    return listed(issues, *resolve(a))
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -163,9 +176,7 @@ def main():
         if home is not None:
             print(home)
         return 0
-    issues = parse_value(a.value)[0]
-    ok = bool(issues) and home is not None and not build and home in issues
-    print("in" if ok else "out")
+    print("in" if listed(parse_value(a.value)[0], home, build) else "out")
     return 0
 
 

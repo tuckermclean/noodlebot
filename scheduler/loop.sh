@@ -122,7 +122,8 @@
 # An out-of-scope unit
 # is not listed, takes no turn, is not started or resumed and writes no FAILED; a RELEASE marker on an out-of-scope
 # node is left in place. One status line per unit per streak says the scope holds it; a labelled issue issues.py next
-# skipped is named from state/issues.json.
+# skipped is named from state/issues.json. The loop records the parsed setting in state/scope ("scope <n> ..." or
+# "hold"; removed when unset) for report.py and status.sh; pickup.py reads the environment.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -244,6 +245,13 @@ if [ -n "${SCHED_SCOPE_ISSUES+x}" ]; then
 	else
 		scope_set=0   # "unset" (not reachable while the variable is set): no scope
 	fi
+fi
+# The effective setting, for report.py and status.sh (which run outside this environment): no file means no scope.
+if [ "$scope_set" = 1 ]; then
+	[ "$scope_state" = on ] || scope_out=hold
+	{ echo "$scope_out" >"$state/scope.tmp" && mv "$state/scope.tmp" "$state/scope"; } 2>/dev/null || say "could not write $state/scope"
+else
+	rm -f "$state/scope"
 fi
 
 # scope_sig: what a decision depends on: origin/main (a node's Resolves line, a spec's presence), the recorded Build
@@ -2247,6 +2255,7 @@ take_releases() {
 }
 
 tick_run() {
+	local f
 	fb_ok=0
 	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
 	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.

@@ -83,6 +83,8 @@ home issue one with no question waiting there, or several waiting and no matchin
 with no node or several waiting. Each is written to DIR/pickup/pending/<comment id>.json (id, url, issue, where "home" | "log",
 created_at, author, body, and the unsigned reply it would have posted) for pickup.py, which decides what it is and replies.
 Every other reply is as without the flag, and without it no pickup folder is written.
+With a work scope (S20: DIR/scope, written by the loop; "scope <n> ..." or "hold") the Usage section names it, a unit it holds
+(scope.py's mapping) has "waits for the work scope" as its start clause, and an answered one is not under "Waiting on you".
 On the first run it does not replay old comments or events. Any failure (a failed milestone post included,
 after the other work is done) exits non-zero; the loop logs it and carries on, and the next run picks up
 where this one stopped.
@@ -383,10 +385,59 @@ def behind(a, key=None, running=True, listed=True):
     return None
 
 
+def recorded_scope(state):
+    """The work scope the loop recorded in DIR/scope (S20): None with no file, else the listed issues ([] holds every start)."""
+    try:
+        with open(os.path.join(state, "scope"), errors="replace") as f:
+            words = f.readline().split()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        print("report.py: cannot read the work scope, every start is held: %s" % e, file=sys.stderr)
+        return []
+    return [int(w) for w in words[1:] if re.fullmatch(r"[0-9]+", w)] if words[:1] == ["scope"] else []
+
+
+def clone_of(a):
+    """--clone, else <root>/repos/<name> beside the state folder <root>/state/<name>."""
+    st = os.path.abspath(a.state)
+    return getattr(a, "clone", "") or os.path.join(os.path.dirname(os.path.dirname(st)), "repos", os.path.basename(st))
+
+
+def in_scope(a, task, issues):
+    """Whether the unit task is in the work scope of these issues (scope.py's mapping); one that cannot be told is not."""
+    if not issues:
+        return False
+    try:
+        import scope   # only with a scope
+        kw = {}
+        if task.startswith("#"):
+            kind, kw = "triage", {"issue": int(task[1:])}
+        elif task.startswith("adopt/"):
+            kind = "adopt"
+        elif task.startswith("PR #") and pr_node(a.state, task):
+            kind, kw = "node-pr", {"node": pr_node(a.state, task)}
+        elif task.startswith("PR #"):
+            kind, kw = "feedback" if pr_feedback(a.state, task) else "spec-pr", {"branch": pr_branch(a.state, task)}
+        else:
+            kind, kw = "node", {"node": task}
+        return scope.decide(issues, kind, clone_of(a), a.state, **kw)
+    except Exception as e:
+        print("report.py: cannot tell whether %s is in the work scope, it is held: %s" % (task, e), file=sys.stderr)
+        return False
+
+
+def scope_held(a, task):
+    issues = recorded_scope(a.state)
+    return issues is not None and not in_scope(a, task, issues)
+
+
 def start_clause(a, key, node=None, queued=False, answered=False):
     """When the unit starts, from usage.json (the throttle), the repository's waiting.json and turn.py place: what it waits
     for, never a promise it cannot keep. node: an ID whose start ready.py must name; queued: a triage waiting for its start;
-    answered: the unit's answer was just recorded (a node, or a triage #N)."""
+    answered: the unit's answer was just recorded (a node, or a triage #N). A unit the work scope holds waits for that."""
+    if scope_held(a, key):
+        return "waits for the work scope"
     if key.startswith("adopt/"):  # an adoption unit resumes at its turn in the loop
         return "it resumes at its turn"
     hold, reason = throttle(a.state)
@@ -614,10 +665,15 @@ def priority_line(a):
 
 def usage_lines(state, a=None):
     """The plan's usage from usage.py's file (shared by every repository's loop), or nothing."""
+    scoped, issues = [], recorded_scope(state)
+    if issues is not None:
+        scoped = ["- **Work scope:** `SCHED_SCOPE_ISSUES` " + (
+            "allows only %s; other units wait" % ", ".join("#%d" % n for n in issues) if issues
+            else "names no issue: every start is held")]
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
-        return []
+        return ["## Usage", ""] + scoped + [""] if scoped else []
     w = u.get("windows") or {}
     out = ["## Usage", ""]
     names = {"five_hour": "5-hour", "seven_day": "7-day"}
@@ -636,6 +692,7 @@ def usage_lines(state, a=None):
     pl = priority_line(a) if a is not None else None
     if pl:
         out.append(pl)
+    out += scoped
     lim = u.get("limits") or {}
     if "seven_day_pace" in lim:
         if lim["seven_day_pace"]:
@@ -728,6 +785,8 @@ def waiting_items(a, sts, prs, rs):
                 why = fh.readline().strip() or "no reason given"
             items.append("- **%s FAILED**: %s. To retry, delete `%s`.%s" % (n, why, path, unit_ref(a, n)))
         elif has(state, n, "QUESTION.md") and has(state, n, "ANSWER.md"):
+            if scope_held(a, n):
+                continue   # it waits for the work scope, not on the owner's answer
             items.append("- %s: %s.%s" % (n, start_clause(a, n, answered=True) if not n.startswith("PR #") else "answered",
                                          unit_ref(a, n)))
         elif has(state, n, "QUESTION.md") and not n.startswith("#") and is_merged(state, n):
