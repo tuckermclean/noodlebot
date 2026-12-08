@@ -321,3 +321,88 @@ s20_cleanup() {
 	return 0
 }
 extra_cleanup() { s20_cleanup; }
+
+# ---- the queue runs (scheduler/loop-s20-queue.test.sh) ----
+# s20stay <tag>: every session the run's fake harness starts stays alive after its script, so what runs at once can be
+# seen (the loop and s20_cleanup end them).
+s20stay() {
+	cat >>"$S20/$1/nb/scheduler/testdata/harness/fake.py" <<'PY'
+
+
+def start(worktree, state_dir, prompt, system_prompt, plugin):
+    real.start(worktree, state_dir, prompt, system_prompt, plugin)
+    while True:
+        time.sleep(0.2)
+PY
+}
+# s20hardhold <tag>: the throttle holds every start (usage.py says hold, usage.json hard true).
+s20hardhold() {
+	cat >"$S20/$1/nb/scheduler/usage.py" <<'PY'
+import json, os, sys
+a = sys.argv
+try:
+    with open(os.path.join(a[a.index("--state-root") + 1], "usage.json"), "w") as f:
+        json.dump({"hold": True, "hard": True, "reason": "test holds"}, f)
+except OSError:
+    pass
+print("hold: test holds")
+PY
+}
+# s20flaky <tag> <n> <unit>...: scope.py in the run's scheduler copy exits 1 for the first <n> `decide` calls of each
+# <unit> (its --node or --issue value), then runs the real scope.py (scope-real.py). Each failure is one line of
+# <tag>/scopefail/<unit>.failed. The loop of the run needs S20_FAIL_DIR=$S20/<tag>/scopefail. Imported (issues.py), it
+# is the real module.
+s20flaky() {
+	local tag=$1 n=$2 nb=$S20/$1/nb/scheduler u
+	shift 2
+	mkdir -p "$S20/$tag/scopefail"
+	for u in "$@"; do echo "$n" >"$S20/$tag/scopefail/$u"; : >"$S20/$tag/scopefail/$u.failed"; done
+	cp "$nb/scope.py" "$nb/scope-real.py"
+	cat >"$nb/scope.py" <<'PY'
+import importlib.util, os, sys
+sys.dont_write_bytecode = True
+_p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "scope-real.py")
+_s = importlib.util.spec_from_file_location("scope_real", _p)
+_m = importlib.util.module_from_spec(_s)
+_s.loader.exec_module(_m)
+globals().update({k: v for k, v in vars(_m).items() if not k.startswith("__")})
+if __name__ == "__main__":
+    a, d = sys.argv[1:], os.environ.get("S20_FAIL_DIR")
+    if d and a[:1] == ["decide"]:
+        for flag in ("--node", "--issue"):
+            unit = a[a.index(flag) + 1] if flag in a else ""
+            path = os.path.join(d, unit) if unit else ""
+            if path and os.path.isfile(path):
+                with open(path) as f:
+                    left = int(f.read())
+                if left > 0:
+                    with open(path, "w") as f:
+                        f.write("%d\n" % (left - 1))
+                    with open(path + ".failed", "a") as f:
+                        f.write("failed\n")
+                    print("scope.py: test: a transient failure", file=sys.stderr)
+                    sys.exit(1)
+    sys.exit(_m.main())
+PY
+}
+# s20move_between_ticks <tag> <node>...: once <tag>/arm exists, the loop's next wait between two ticks (`sleep` on its
+# PATH is wrapped; the wait sleeps SCHED_POLL=0.2) first moves origin's main to the branch `moved` of <tag>/work and
+# writes each <node>'s RELEASE marker, then <tag>/arm.done appears. So the next tick finds the markers and the change
+# at once: its clone's origin/main is the old one until that tick's own fetch.
+s20move_between_ticks() {
+	local tag=$1 d=$S20/$1 rgit rsleep
+	shift
+	rgit=$(command -v git) rsleep=$(command -v sleep)
+	cat >"$d/bin/sleep" <<SH
+#!/bin/sh
+if [ "\$1" = 0.2 ] && [ -e "$d/arm" ]; then
+	"$rgit" -C "$d/work" push -q "$d/forge/repo.git" moved:main || exit 1
+	for n in $*; do
+		mkdir -p "$d/data/state/$S20_RT/node/\$n" && date -u +%FT%TZ >"$d/data/state/$S20_RT/node/\$n/RELEASE"
+	done
+	mv "$d/arm" "$d/arm.done"
+fi
+exec "$rsleep" "\$@"
+SH
+	chmod +x "$d/bin/sleep"
+}

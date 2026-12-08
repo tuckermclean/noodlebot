@@ -141,7 +141,8 @@ else
 fi
 
 # One deadline for the things that must happen: a missing subject fails each later check at once.
-DL=$(($(date +%s) + 15))
+# A queued in-scope start takes its own tick (one start a tick, as without a scope), and ten loops make a tick slow.
+DL=$(($(date +%s) + 75))
 dl() { local left=$((DL - $(date +%s))); [ "$left" -ge 0 ] || left=0; wait_until "$left" "$@"; }
 
 # ---- S20-AC-3: the main run, SCHED_SCOPE_ISSUES=319 ----

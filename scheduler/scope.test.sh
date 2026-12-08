@@ -183,6 +183,21 @@ eq "S20-AC-1: a setting with no valid number holds every unit" out
 sc decide --value '#319' --kind triage --issue 319 --clone "$clone" --state "$state"
 eq "S20-AC-1: the '#' form decides like the plain number" in
 
+# --- S20-AC-3 (fail closed, not sticky): git itself failing is an error, not "no home"; a missing spec is not ---
+mkdir -p "$work/norepo"
+# errs <name>: the last sc call exited non-zero and printed no decision.
+errs() { if [ "$rc" -ne 0 ] && [ ! -s "$work/out" ]; then pass "$1"; else fail "$1"; fi; }
+sc home --kind node --node S01 --clone "$work/norepo" --state "$state"
+errs "S20-AC-3: home of a node exits non-zero when git fails (the clone is not a repository), not its recorded Build issue"
+sc decide --value 319 --kind node --node S01 --clone "$work/norepo" --state "$state"
+errs "S20-AC-3: decide for a node exits non-zero when git fails, not out"
+sc decide --value 319 --kind node-pr --node S02 --clone "$work/norepo" --state "$state"
+errs "S20-AC-3: decide for a node PR exits non-zero when git fails, not out"
+sc decide --value 319 --kind node --node Z99 --clone "$clone" --state "$state"
+eq "S20-AC-3: decide for a node with no spec on origin/main (git works) stays exit 0 and out" out
+sc home --kind node --node Z99 --clone "$clone" --state "$state"
+clean "S20-AC-3: home of a node with no spec on origin/main stays exit 0 and silent"
+
 # --- S20-AC-6: a review unit maps like its PR's unit ---
 sc home --kind review --pr 12 --branch node/S01-fix --clone "$clone" --state "$state"
 eq "S20-AC-6: a review of a node PR gets the node's home issue" 319
