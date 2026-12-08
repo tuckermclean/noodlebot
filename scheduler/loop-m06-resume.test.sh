@@ -14,6 +14,8 @@ unset TMUX USAGE_7D_MARGIN USAGE_7D_PACE NOODLEBOT_DATA NOODLEBOT_FORGE NOODLEBO
 	NOODLEBOT_VERSION SCHED_HARNESS SCHED_PROFILE SCHED_UNITS SCHED_SITE SCHED_THROTTLE SCHED_DISK_MIN_GB SCHED_HOUSEKEEP_EVERY \
 	SCHED_BUILD_TMP SCHED_MAX SCHED_MACHINE_MAX SCHED_SCOPE_ISSUES SCHED_START_GAP SCHED_STARVE
 m6=$(cd "$tmp" && pwd -P)/M06 && mkdir -p "$m6/c" "$m6/nb/scheduler" "$m6/nb/plugin" || exit 1
+# slice 3's background housekeeping run clears old buildah folders: keep it off the real /var/tmp
+mkdir -p "$m6/buildtmp" && export SCHED_BUILD_TMP=$m6/buildtmp || exit 1
 # The loops' scheduler: a copy of this checkout's scheduler files (not the tests), its usage reading always open.
 for f in "$src"/*; do case $f in *.test.sh) ;; *) [ -f "$f" ] && cp "$f" "$m6/nb/scheduler/" ;; esac; done
 for d in harnesses forges; do [ -d "$src/$d" ] && cp -R "$src/$d" "$m6/nb/scheduler/"; done
