@@ -347,6 +347,48 @@ if case $q1 in none | none:*) true ;; *) false ;; esac && case $q2 in none | non
 	pass "T06-AC-5: a metered profile with no finite SPEND_LIMIT_USD (unset, or inf) is ineligible"
 else fail "T06-AC-5: a metered profile with no finite limit was selected (unset [$q1], inf [$q2])"; fi
 
+echo "== T06-AC-5: --priority passes a soft hold and nothing else"
+# The session cap, the admission budget and an unusable ledger refuse a priority selection as they refuse a plain one.
+rPr=$tmp/rPr
+cap "$rPr" "$T" select --profiles maxs1 --claim "$(unit "$rPr" x node PR1)"
+pr1=$out
+cap "$rPr" "$T" select --profiles maxs1 --priority --claim "$(unit "$rPr" x node PR2)"
+if [ "$pr1" = maxs1 ] && isnone; then
+	pass "T06-AC-5: --priority does not pass the session cap: with one pending claim under MAX_SESSIONS=1 a priority selection is refused"
+else fail "T06-AC-5: a priority selection under a full MAX_SESSIONS (first [$pr1], priority [$out])"; fi
+cap "$rPr" "$T" release --profile maxs1 --claim "$(unit "$rPr" x node PR1)"
+cap "$rPr" "$T" select --profiles maxs1 --priority --claim "$(unit "$rPr" x node PR2)"
+if [ "$out" = maxs1 ]; then
+	pass "T06-AC-5: the same priority selection is admitted once the claim is released: the session cap refused it, not --priority"
+else fail "T06-AC-5: the priority selection was refused with the cap free (out [$out], err [$err])"; fi
+rPl=$tmp/rPl
+live "$(sess "$rPl" alpha node A1 maxs1)"
+cap "$rPl" "$T" select --profiles maxs1 --priority --claim "$(unit "$rPl" x node PL1)"
+if isnone && rec "$rPl/state/capacities.json" maxs1 running 1; then
+	pass "T06-AC-5: --priority does not pass the session cap of a live session either: one live session under MAX_SESSIONS=1 refuses it"
+else fail "T06-AC-5: a priority selection with a live session at the cap (out [$out], running $(rv "$rPl/state/capacities.json" maxs1 running))"; fi
+rPb=$tmp/rPb
+cap "$rPb" "$T" select --profiles metered --claim "$(unit "$rPb" x node PB1)"
+pb1=$out
+cap "$rPb" "$T" select --profiles metered --claim "$(unit "$rPb" x node PB2)"
+pb2=$out
+cap "$rPb" "$T" select --profiles metered --priority --claim "$(unit "$rPb" x node PB3)"
+if [ "$pb1" = metered ] && [ "$pb2" = metered ] && isnone && rec "$rPb/state/capacities.json" metered exposure_usd 0.8; then
+	pass "T06-AC-5: --priority does not pass the admission budget: with 0.80 reserved of 1.00 a priority selection (0.80 + 0.40) is refused"
+else fail "T06-AC-5: a priority selection past the admission budget (first [$pb1], second [$pb2], priority [$out], exposure $(rv "$rPb/state/capacities.json" metered exposure_usd))"; fi
+cap "$rPb" "$T" settle --profile metered --claim "$(unit "$rPb" x node PB1)" --basis reported --cost 2.00
+cap "$rPb" "$T" select --profiles metered --priority --claim "$(unit "$rPb" x node PB4)"
+if isnone; then
+	pass "T06-AC-5: --priority does not pass the admission budget once it is spent (settled 2.00 against 1.00)"
+else fail "T06-AC-5: a priority selection was admitted with the budget spent (out [$out])"; fi
+rPk=$tmp/rPk
+cap "$rPk" "$T" select --profiles plain --claim "$(unit "$rPk" x node PK0)"
+printf 'not json {\n' >"$rPk/state/capacities.json"
+cap "$rPk" "$T" select --profiles metered --priority --claim "$(unit "$rPk" x node PK1)"
+if isnone && [ "$(nerr metered)" = 1 ]; then
+	pass "T06-AC-5: --priority does not pass a corrupt ledger: a metered profile is refused, with one status line"
+else fail "T06-AC-5: a priority selection of a metered profile on a corrupt ledger (out [$out], status lines naming metered: $(nerr metered))"; fi
+
 echo "== T06-AC-6: MAX_SESSIONS across repositories"
 rM=$tmp/rM
 live "$(sess "$rM" alpha node A1 maxs2)"
@@ -419,6 +461,24 @@ refused=$(cat "$tmp/par.1" "$tmp/par.2" "$tmp/par.3" "$tmp/par.4" | grep -c '^no
 if [ "$won" = 1 ] && [ "$refused" = 3 ]; then
 	pass "T06-AC-6: four selections at once under MAX_SESSIONS=1: exactly one is admitted, the others are refused"
 else fail "T06-AC-6: concurrent selections admitted $won (want 1) and refused $refused (want 3)"; fi
+
+echo "== T06-AC-6: a release drops a metered claim's reservation, charges nothing and frees the budget"
+rRl=$tmp/rRl
+rlf=$rRl/state/capacities.json
+cap "$rRl" "$T" select --profiles cut --claim "$(unit "$rRl" x node RL1)"
+rl1=$out
+cap "$rRl" "$T" select --profiles cut --claim "$(unit "$rRl" x node RL2)"
+rl2=$out
+cap "$rRl" "$T" release --profile cut --claim "$(unit "$rRl" x node RL1)"
+rlrc=$rc
+if [ "$rl1" = cut ] && case $rl2 in none | none:*) true ;; *) false ;; esac && [ "$rlrc" = 0 ] && rec "$rlf" cut reserved_usd 0 &&
+	rec "$rlf" cut unknown_usd 0 && rec "$rlf" cut settled_usd 0 && rec "$rlf" cut exposure_usd 0; then
+	pass "T06-AC-6: a release of a metered claim leaves reserved 0, unknown 0 and settled 0: its reservation is dropped and nothing is charged"
+else fail "T06-AC-6: the release of a metered claim (rc $rlrc; reserved $(rv "$rlf" cut reserved_usd), unknown $(rv "$rlf" cut unknown_usd), settled $(rv "$rlf" cut settled_usd), exposure $(rv "$rlf" cut exposure_usd))"; fi
+cap "$rRl" "$T" select --profiles cut --claim "$(unit "$rRl" x node RL2)"
+if [ "$out" = cut ]; then
+	pass "T06-AC-6: the next selection after the release is admitted: the budget (0.50) fits one reservation (0.40) again, as it did not before"
+else fail "T06-AC-6: the release did not free the budget (out [$out], err [$err])"; fi
 
 echo "== T06-AC-10 and T06-AC-5: the spending ceiling"
 rS=$tmp/rS
@@ -501,6 +561,66 @@ if [ "$k1" = cut ] && isnone && kill -0 "$kpid" 2>/dev/null && rec "$rK/state/ca
 	pass "T06-AC-10: a running session's reservation counts at the next admission, and the running session is not cut off (still live, running 1)"
 else fail "T06-AC-10: the running session's exposure was not counted or it was cut off (first [$k1], second [$out], running $(rv "$rK/state/capacities.json" cut running))"; fi
 
+echo "== T06-AC-10: a session that ended with no result keeps its reservation as exposure; unknown charges count at admission"
+prof noresult "$AUTH" "$TF" METERED=1 SPEND_LIMIT_USD=0.70 SPEND_RESERVE_USD=0.40 SPEND_UNKNOWN_USD=0.10
+prof unkonly "$AUTH" "$TF" METERED=1 SPEND_LIMIT_USD=0.70 SPEND_RESERVE_USD=0.40 SPEND_UNKNOWN_USD=0.20
+rNr=$tmp/rNr
+nrf=$rNr/state/capacities.json
+cap "$rNr" "$T" select --profiles noresult --claim "$(unit "$rNr" x node NR1)"
+nr1=$out
+cap "$rNr" "$T" settle --profile noresult --claim "$(unit "$rNr" x node NR1)" --basis none
+cap "$rNr" "$T" select --profiles noresult --claim "$(unit "$rNr" x node NR2)"
+if [ "$nr1" = noresult ] && isnone && rec "$nrf" noresult unknown_usd 0.1 && rec "$nrf" noresult exposure_usd 0.5; then
+	pass "T06-AC-10: a session ended with no result keeps its reservation (0.40) beside its unknown charge (0.10): the next selection (0.50 + 0.40 against 0.70) is refused"
+else fail "T06-AC-10: a no-result session's reservation did not refuse the next selection (first [$nr1], second [$out], unknown $(rv "$nrf" noresult unknown_usd), exposure $(rv "$nrf" noresult exposure_usd))"; fi
+rNs=$tmp/rNs
+cap "$rNs" "$T" select --profiles noresult --claim "$(unit "$rNs" x node NS1)"
+cap "$rNs" "$T" settle --profile noresult --claim "$(unit "$rNs" x node NS1)" --basis reported --cost 0.05
+cap "$rNs" "$T" select --profiles noresult --claim "$(unit "$rNs" x node NS2)"
+if [ "$out" = noresult ]; then
+	pass "T06-AC-10: a settled result (0.05) instead releases its reservation: the same profile admits the next selection (0.05 + 0.40 within 0.70)"
+else fail "T06-AC-10: a settled result did not release its reservation (out [$out], err [$err])"; fi
+rNx=$tmp/rNx
+nxf=$rNx/state/capacities.json
+cap "$rNx" "$T" select --profiles unk --claim "$(unit "$rNx" x node NX1)"
+nxb=$(rv "$nxf" unk exposure_usd)
+cap "$rNx" "$T" settle --profile unk --claim "$(unit "$rNx" x node NX1)" --basis none
+if [ "$nxb" = 0.4 ] && rec "$nxf" unk exposure_usd ">=$nxb"; then
+	pass "T06-AC-10: the exposure after a session ended with no result is not lower than before it (0.40 before)"
+else fail "T06-AC-10: the exposure fell when a session ended with no result (before $nxb, after $(rv "$nxf" unk exposure_usd))"; fi
+if rec "$nxf" unk exposure_usd 0.65 && rec "$nxf" unk reserved_usd 0.4 && rec "$nxf" unk unknown_usd 0.25 && ident "$nxf" unk; then
+	pass "T06-AC-10: it keeps the whole reservation (0.40) as exposure and adds the unknown charge (0.25): 0.65"
+else fail "T06-AC-10: the exposure after a no-result session is not reservation + unknown charge (exposure $(rv "$nxf" unk exposure_usd), reserved $(rv "$nxf" unk reserved_usd), unknown $(rv "$nxf" unk unknown_usd))"; fi
+rUo=$tmp/rUo
+uof=$rUo/state/capacities.json
+cap "$rUo" "$T" select --profiles unkonly --claim "$(unit "$rUo" x node UO1)"
+uo1=$out
+cap "$rUo" "$T" settle --profile unkonly --claim "$(unit "$rUo" x node UO1)" --basis unknown --cost 0.01
+cap "$rUo" "$T" select --profiles unkonly --claim "$(unit "$rUo" x node UO2)"
+uo2=$out
+cap "$rUo" "$T" settle --profile unkonly --claim "$(unit "$rUo" x node UO2)" --basis unknown
+cap "$rUo" "$T" select --profiles unkonly --claim "$(unit "$rUo" x node UO3)"
+if [ "$uo1" = unkonly ] && [ "$uo2" = unkonly ] && isnone && rec "$uof" unkonly unknown_usd 0.4 && rec "$uof" unkonly settled_usd 0 &&
+	rec "$uof" unkonly reserved_usd 0 && rec "$uof" unkonly exposure_usd 0.4; then
+	pass "T06-AC-10: unknown charges alone can refuse: two unknown results (2 x 0.20, nothing settled or reserved) leave 0.40, and a third selection (0.40 + 0.40 against 0.70) is refused"
+else fail "T06-AC-10: unknown charges did not count at admission (first [$uo1], second [$uo2], third [$out], unknown $(rv "$uof" unkonly unknown_usd), exposure $(rv "$uof" unkonly exposure_usd))"; fi
+
+echo "== T06-AC-5: a metered result with no authoritative cost is charged as unknown, never settled as 0"
+rNc=$tmp/rNc
+ncf=$rNc/state/capacities.json
+cap "$rNc" "$T" select --profiles unk --claim "$(unit "$rNc" x node NC1)"
+cap "$rNc" "$T" settle --profile unk --claim "$(unit "$rNc" x node NC1)" --basis reported
+nc1=$rc
+if [ "$nc1" = 0 ] && rec "$ncf" unk unknown_usd 0.25 && rec "$ncf" unk settled_usd 0 && rec "$ncf" unk reserved_usd 0 && ident "$ncf" unk; then
+	pass "T06-AC-5: a reported result with no cost is not authoritative: it is charged SPEND_UNKNOWN_USD (0.25) as unknown, and settles nothing"
+else fail "T06-AC-5: settle --basis reported with no --cost (rc $nc1; unknown $(rv "$ncf" unk unknown_usd), settled $(rv "$ncf" unk settled_usd), reserved $(rv "$ncf" unk reserved_usd))"; fi
+cap "$rNc" "$T" select --profiles unk --claim "$(unit "$rNc" x node NC2)"
+cap "$rNc" "$T" settle --profile unk --claim "$(unit "$rNc" x node NC2)" --basis reported --cost -0.5
+nc2=$rc
+if [ "$nc2" = 0 ] && rec "$ncf" unk unknown_usd 0.5 && rec "$ncf" unk settled_usd 0 && rec "$ncf" unk reserved_usd 0; then
+	pass "T06-AC-5: a negative cost is not authoritative either: it is charged as unknown, and never lowers the settled spend"
+else fail "T06-AC-5: settle --basis reported --cost -0.5 (rc $nc2; unknown $(rv "$ncf" unk unknown_usd), settled $(rv "$ncf" unk settled_usd))"; fi
+
 echo "== T06-AC-12: fail closed on missing or corrupt accounting"
 rFu=$tmp/rFu
 cap "$rFu" "$T" select --profiles metered --claim "$(unit "$rFu" x node F1)"
@@ -551,6 +671,35 @@ cap "$rF3" "$T" select --profiles metered --claim "$(unit "$rF3" x node M1)"
 if isnone && [ "$(nerr metered)" = 1 ] && [ ! -e "$rF3/state/capacities.json" ]; then
 	pass "T06-AC-12: a ledger deleted after its marker was written is ineligible for a metered profile, with one status line, and is not recreated"
 else fail "T06-AC-12: a deleted ledger (out [$out], status lines naming metered: $(nerr metered), ledger back: $([ -e "$rF3/state/capacities.json" ] && echo yes || echo no))"; fi
+
+echo "== T06-AC-12: a ledger that is corrupt or missing after its marker is left as it is, and a metered profile starts nothing until it is readable"
+rF4=$tmp/rF4
+f4=$rF4/state/capacities.json
+cap "$rF4" "$T" select --profiles plain --claim "$(unit "$rF4" x node P0)"
+printf 'not json {\n' >"$f4"
+cp "$f4" "$tmp/ledger4.bad" 2>/dev/null
+cap "$rF4" "$T" select --profiles plain --claim "$(unit "$rF4" x node P1)"
+f4p=$out
+if [ "$f4p" = plain ] && cmp -s "$f4" "$tmp/ledger4.bad"; then
+	pass "T06-AC-12: a non-metered selection proceeds on a corrupt ledger and leaves it byte for byte as it was"
+else fail "T06-AC-12: a non-metered selection on a corrupt ledger (out [$f4p], ledger changed: $(cmp -s "$f4" "$tmp/ledger4.bad" || echo yes))"; fi
+cap "$rF4" "$T" select --profiles metered --claim "$(unit "$rF4" x node M1)"
+if isnone && [ "$(nerr metered)" = 1 ] && cmp -s "$f4" "$tmp/ledger4.bad"; then
+	pass "T06-AC-12: the metered profile is still refused after that selection, with one status line: the corrupt ledger was not replaced by an empty one"
+else fail "T06-AC-12: the metered profile after a non-metered selection on a corrupt ledger (out [$out], status lines naming metered: $(nerr metered), ledger changed: $(cmp -s "$f4" "$tmp/ledger4.bad" || echo yes))"; fi
+rF5=$tmp/rF5
+f5=$rF5/state/capacities.json
+cap "$rF5" "$T" select --profiles plain --claim "$(unit "$rF5" x node P0)"
+rm -f "$f5"
+cap "$rF5" "$T" select --profiles plain --claim "$(unit "$rF5" x node P1)"
+f5p=$out
+if [ "$f5p" = plain ] && [ ! -e "$f5" ]; then
+	pass "T06-AC-12: a non-metered selection proceeds while the ledger is missing after its marker, and does not recreate the ledger"
+else fail "T06-AC-12: a non-metered selection on a ledger deleted after its marker (out [$f5p], ledger back: $([ -e "$f5" ] && echo yes || echo no))"; fi
+cap "$rF5" "$T" select --profiles metered --claim "$(unit "$rF5" x node M1)"
+if isnone && [ "$(nerr metered)" = 1 ] && [ ! -e "$f5" ]; then
+	pass "T06-AC-12: the metered profile is still refused after that selection, with one status line, and the ledger stays missing"
+else fail "T06-AC-12: the metered profile after a non-metered selection with the ledger deleted (out [$out], status lines naming metered: $(nerr metered), ledger back: $([ -e "$f5" ] && echo yes || echo no))"; fi
 
 echo "== T06-AC-13: the admission budget and the provider's own cap"
 rPC=$tmp/rPC

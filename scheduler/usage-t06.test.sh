@@ -181,6 +181,19 @@ if [ $rc = 0 ] && [ "$(uget "$root" five_hour utilization)" = 0.05 ]; then
 	pass "T06-AC-1: the old log, read again with the newer one present, does not re-assert its 0.80"
 else fail "T06-AC-1: the old log, read again, re-asserted its high reading (five_hour utilization $(uget "$root" five_hour utilization), want 0.05): $out"; fi
 
+echo "== T06-AC-1: a re-read old log does not re-assert its high reading when the newer log is gone"
+root=$tmp/c9b; fresh "$root"
+ev "$root/o/node/OLD/session.jsonl" 0.80 $r5; at "$root/o/node/OLD/session.jsonl" $((T - 2400))
+run "$root" $now
+ev "$root/n/node/NEW/session.jsonl" 0.05 $r5; at "$root/n/node/NEW/session.jsonl" $((T - 600))
+run "$root" $now
+rm -f "$root/n/node/NEW/session.jsonl"
+run "$root" $now
+if [ $rc = 0 ] && [ "$(uget "$root" five_hour utilization)" = 0.05 ] && [ "$(rel "$(uget "$root" five_hour observed)")" = T-600 ] &&
+	printf '%s' "$out" | grep -q '^open:'; then
+	pass "T06-AC-1: with the newer log gone, the old log read again alone does not replace the kept 0.05 (observed T-600) with its 0.80"
+else fail "T06-AC-1: the old log, read again with the newer log gone, re-asserted its high reading (five_hour utilization $(uget "$root" five_hour utilization), observed $(rel "$(uget "$root" five_hour observed)"), want 0.05 at T-600): $out"; fi
+
 echo "== T06-AC-2: usage.json keeps each window's observed"
 root=$tmp/c10; fresh "$root"
 ev "$root/k/node/K1/session.jsonl" 0.05 $r5; at "$root/k/node/K1/session.jsonl" $((T - 600))
@@ -204,6 +217,27 @@ run "$root" $now
 if [ $rc = 0 ] && [ "$(rel "$(uget "$root" five_hour observed)")" = T-600 ] && [ "$(uget "$root" five_hour utilization)" = 0.05 ]; then
 	pass "T06-AC-2: usage.json keeps a window's observed after its log is gone, not the time of the run that found it gone"
 else fail "T06-AC-2: after its log is gone the window shows observed $(rel "$(uget "$root" five_hour observed)") and utilization $(uget "$root" five_hour utilization), want T-600 and 0.05: $out"; fi
+
+echo "== T06-AC-1: a window an older usage.json kept with no observation ranks below any reading"
+# usage.json as it was written before it kept each window's observed: the window has a reset, a utilization and a status.
+oldw='{"resetsAt": '$r5', "utilization": 0.80, "status": "allowed"}'
+root=$tmp/c13; fresh "$root"
+printf '{"updated": %s, "windows": {"five_hour": %s}, "samples5h": [], "profiles": {"anthropic": {"windows": {"five_hour": %s}, "samples5h": []}}}\n' \
+	"$T" "$oldw" "$oldw" >"$root/usage.json"
+ev "$root/n/node/NEW/session.jsonl" 0.05 $r5; at "$root/n/node/NEW/session.jsonl" $((T - 600))
+run "$root" $now
+if [ $rc = 0 ] && [ "$(uget "$root" five_hour utilization)" = 0.05 ] && [ "$(rel "$(uget "$root" five_hour observed)")" = T-600 ] &&
+	printf '%s' "$out" | grep -q '^open:'; then
+	pass "T06-AC-1: a window kept with no observed (an older usage.json) ranks below any reading: the log's 0.05 (observed T-600) replaces its 0.80"
+else fail "T06-AC-1: a window with no observed outranked a reading (five_hour utilization $(uget "$root" five_hour utilization), observed $(rel "$(uget "$root" five_hour observed)"), want 0.05 at T-600): $out"; fi
+root=$tmp/c13b; fresh "$root"
+printf '{"updated": %s, "windows": {"five_hour": %s}, "samples5h": []}\n' "$T" "$oldw" >"$root/usage.json"
+ev "$root/n/node/NEW/session.jsonl" 0.05 $r5; at "$root/n/node/NEW/session.jsonl" $((T - 600))
+run "$root" $now
+if [ $rc = 0 ] && [ "$(uget "$root" five_hour utilization)" = 0.05 ] && [ "$(rel "$(uget "$root" five_hour observed)")" = T-600 ] &&
+	printf '%s' "$out" | grep -q '^open:'; then
+	pass "T06-AC-1: so does a window of a usage.json from before the profiles (top-level windows, no observed): the log's 0.05 replaces its 0.80"
+else fail "T06-AC-1: a window of a pre-profile usage.json with no observed outranked a reading (five_hour utilization $(uget "$root" five_hour utilization), observed $(rel "$(uget "$root" five_hour observed)"), want 0.05 at T-600): $out"; fi
 
 echo "== T06-AC-11: the result event carries cost_basis (reported or unknown)"
 # result_of <state dir>: "<cost_basis>|<cost>" of the session's result event, as harness.py events --no-write gives it.
@@ -235,6 +269,22 @@ printf '%s\n' '{"type":"system","subtype":"init","session_id":"cb-2","timestamp"
 x=$(result_of "$d")
 case $x in reported\|None | unknown\|None) pass "T06-AC-11: a result with no cost carries a cost_basis of reported or unknown, and its cost is null ($x)" ;;
 *) fail "T06-AC-11: a result with no cost carries no cost_basis of reported or unknown (got $x)" ;; esac
+
+echo "== T06-AC-11: a numeric cost is reported and no cost is unknown, as the harness translates a result"
+d=$cbroot/x/node/X3; mkdir -p "$d"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"cb-3","timestamp":"2026-11-09T09:02:00Z"}' \
+	'{"type":"result","subtype":"success","timestamp":"2026-11-09T09:02:10Z","result":"done","total_cost_usd":0.5,"num_turns":2,"is_error":false}' >"$d/session.jsonl"
+x=$(result_of "$d")
+if [ "$x" = 'reported|0.5' ]; then
+	pass "T06-AC-11: a result with a numeric total_cost_usd (0.5) carries cost_basis reported and that cost ($x)"
+else fail "T06-AC-11: a result with a numeric cost does not carry cost_basis reported and its cost (got $x, want reported|0.5)"; fi
+d=$cbroot/x/node/X4; mkdir -p "$d"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"cb-4","timestamp":"2026-11-09T09:03:00Z"}' \
+	'{"type":"result","subtype":"error_max_turns","timestamp":"2026-11-09T09:03:10Z","result":"stopped","num_turns":40,"is_error":true}' >"$d/session.jsonl"
+x=$(result_of "$d")
+if [ "$x" = 'unknown|None' ]; then
+	pass "T06-AC-11: a result with no cost carries cost_basis unknown and a null cost ($x)"
+else fail "T06-AC-11: a result with no cost does not carry cost_basis unknown and a null cost (got $x, want unknown|None)"; fi
 
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all usage T06 checks"
