@@ -263,7 +263,9 @@ A unit starts only when its home issue is listed:
 |---|---|
 | A triage | The issue it triages. |
 | A node, its PR, and their updates and feedback | The first issue on the spec's `**Resolves:**` line on the main branch. |
-| A spec PR, its updates and feedback | The issue `<N>` of its `spec/triage-<N>-*` branch; on another branch an update uses its node's, if it has one. |
+| A spec PR on `spec/triage-<N>-*`, its updates and feedback | The issue `<N>`. |
+| The adoption's PRs (`spec/adopt`, `spec/adopt-*`), their updates and feedback | The adoption's issue. |
+| A spec PR whose branch names no issue, its updates and feedback | That of the node waiting on the PR; with no node waiting on it, it is out of scope. |
 | An adoption | The adoption's issue. |
 
 A node whose spec has no `Resolves:` line is out of scope, even when its Build issue is listed, and so is a unit with

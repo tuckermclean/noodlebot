@@ -13,11 +13,15 @@
         triage   --issue N                  the issue
         node     --node ID                  the first **Resolves:** issue on origin/main, else the recorded Build
                                             issue in state/node/ID/issue, else none
-        spec-pr  --branch BR [--node ID]    the spec/triage-<N>-* issue, else the node's home, else none
+        spec-pr  --branch BR [--node ID] [--pr N]
+                                            a spec PR (below)
         node-pr  --node ID                  the node's home
-        feedback --branch BR [--node ID]    a node feedback PR -> the node's home; a spec PR -> the branch's
+        feedback --branch BR [--node ID] [--pr N]
+                                            a node feedback PR (--node) -> the node's home; else a spec PR
         adopt                               state/adopt/scaffold/issue
-        review   --pr N --branch BR         a node/<ID>-* PR -> the node's, a spec/triage-<N>-* PR -> N, else none
+        review   --pr N --branch BR         a node/<ID>-* PR -> the node's, a spec/* PR as a spec PR, else none
+      A spec PR's home: the spec/triage-<N>-* issue; else for spec/adopt or spec/adopt-* the adoption's issue; else
+      the home of --node, or of the node whose state/node/<ID>/WAITING-PR holds the PR number --pr; else none.
 
   scope.py decide --value VALUE --kind KIND [same flags]
       prints "in" when the unit's home issue is one of VALUE's numbers, "out" otherwise. A node whose home is its
@@ -29,8 +33,7 @@ home and decide exit non-zero, printing nothing on stdout, when git itself fails
 
 The scope is read per loop and applies to that repository's issues. The mapping is U01's, as the loop's
 `unit_home`/`nhome_of` and report.py's `spec_info`/`home_issue` resolve it: a node's first **Resolves:** issue on
-origin/main, else its recorded Build issue (out of scope), and a spec PR's spec/triage-<N>-* issue, else its
-node's. issues.py, pickup.py and report.py import this module; it is stdlib only and writes no bytecode.
+origin/main, else its recorded Build issue (out of scope), and a spec PR's home as above. issues.py, pickup.py and report.py import this module; it is stdlib only and writes no bytecode.
 """
 import argparse, os, re, subprocess, sys
 
@@ -104,6 +107,35 @@ def spec_home(branch):
     return int(m.group(1)) if m else None
 
 
+def waiting_node(state, pr):
+    """The node (the first by ID) whose state/node/<ID>/WAITING-PR holds the PR number alone, or None."""
+    if pr is None:
+        return None
+    root = os.path.join(state, "node")
+    try:
+        nodes = sorted(os.listdir(root))
+    except FileNotFoundError:
+        return None
+    for node in nodes:
+        try:
+            with open(os.path.join(root, node, "WAITING-PR"), errors="replace") as f:
+                if f.read().strip() == str(pr):
+                    return node
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+    return None
+
+
+def spec_pr_home(a):
+    """(home or None, build) of a spec PR: its branch's issue, else the adoption's, else its node's."""
+    n = spec_home(a.branch)
+    if n is not None:
+        return n, False
+    if a.branch == "spec/adopt" or (a.branch or "").startswith("spec/adopt-"):
+        return recorded(a.state, "adopt", "scaffold", "issue"), False
+    return node_home(a.node or waiting_node(a.state, a.pr), a.clone, a.state)
+
+
 def resolve(a):
     """(home issue or None, build): the unit's U01 home; build says it is a node's recorded Build issue (always out)."""
     k = a.kind
@@ -114,19 +146,14 @@ def resolve(a):
     if k in ("node", "node-pr"):
         return node_home(a.node, a.clone, a.state)
     if k == "spec-pr":
-        n = spec_home(a.branch)
-        if n is not None:
-            return n, False
-        return node_home(a.node, a.clone, a.state) if a.node else (None, False)
+        return spec_pr_home(a)
     if k == "feedback":
-        if a.node:
-            return node_home(a.node, a.clone, a.state)
-        return spec_home(a.branch), False
+        return node_home(a.node, a.clone, a.state) if a.node else spec_pr_home(a)
     if k == "review":
         m = re.match(r"node/([A-Z][0-9][0-9])-", a.branch or "")
         if m:
             return node_home(m.group(1), a.clone, a.state)
-        return spec_home(a.branch), False
+        return spec_pr_home(a) if (a.branch or "").startswith("spec/") else (None, False)
     return None, False
 
 
@@ -135,11 +162,11 @@ def listed(issues, home, build):
     return bool(issues) and home is not None and not build and home in issues
 
 
-def decide(issues, kind, clone, state, issue=None, node="", branch=""):
+def decide(issues, kind, clone, state, issue=None, node="", branch="", pr=None):
     """`decide` for a caller that imports this module: True when the unit is in scope; raises when git fails."""
     if not issues:
         return False
-    a = argparse.Namespace(kind=kind, clone=clone, state=state, issue=issue, node=node, branch=branch)
+    a = argparse.Namespace(kind=kind, clone=clone, state=state, issue=issue, node=node, branch=branch, pr=pr)
     return listed(issues, *resolve(a))
 
 

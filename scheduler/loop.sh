@@ -255,11 +255,11 @@ else
 fi
 
 # scope_sig: what a decision depends on: origin/main (a node's Resolves line, a spec's presence), the recorded Build
-# issues, an adoption's issue and the open PR branches. A cached decision is reused while it is unchanged; scope.py
-# is one process per unit, so this keeps the tick's processes near the baseline.
+# issues and WAITING-PRs, an adoption's issue and the open PR branches. A cached decision is reused while it is
+# unchanged; scope.py is one process per unit, so this keeps the tick's processes near the baseline.
 scope_sig() {
 	local f line s=$scope_head
-	for f in "$state"/node/*/issue "$state"/adopt/scaffold/issue "$state"/pr/*/node; do
+	for f in "$state"/node/*/issue "$state"/node/*/WAITING-PR "$state"/adopt/scaffold/issue "$state"/pr/*/node; do
 		[ -e "$f" ] || continue
 		line=''; { IFS= read -r line <"$f"; } 2>/dev/null || :
 		s+="|$f=$line"
@@ -302,7 +302,7 @@ scope_resume() {
 		else
 			b=$(awk -v n="$id" '$1 == n { r = $2 } END { print r }' "$state/open-prs.tsv" 2>/dev/null) || b=
 			[ -n "$b" ] || b=$(sed -n 's/^Branch:[[:space:]]*//p' "$state/pr/$id/FEEDBACK.md" 2>/dev/null | head -n1) || b=
-			scope_decide spec-pr --branch "$b"
+			scope_decide spec-pr --branch "$b" --pr "$id"
 		fi ;;
 	"$state"/adopt/*) scope_decide adopt ;;
 	*) REPLY=out ;;
@@ -318,8 +318,8 @@ scope_spec() {
 	node) scope_decide node --node "$a" ;;
 	adopt) scope_decide adopt ;;
 	update)
-		if [ -n "$e" ]; then scope_decide node-pr --node "$e"; else scope_decide spec-pr --branch "$b"; fi ;;
-	fbspec) scope_decide feedback --branch "$b" ;;
+		if [ -n "$e" ]; then scope_decide node-pr --node "$e"; else scope_decide spec-pr --branch "$b" --pr "$a"; fi ;;
+	fbspec) scope_decide feedback --branch "$b" --pr "$a" ;;
 	fbnode) scope_decide feedback --node "$a" ;;
 	resume) scope_resume "$a" ;;
 	*) REPLY=out ;;
@@ -2267,7 +2267,7 @@ tick_run() {
 	# agents from it, so a stale checkout would offer them stale ones.
 	git -C "$clone" merge -q --ff-only origin/main 2>/dev/null || git -C "$clone" checkout -q --detach origin/main 2>/dev/null ||
 		note "the clone's checkout could not follow origin/main"
-	# The scope: a decision cached while its inputs (origin/main, the recorded issues, the open PR branches) are
+	# The scope: a decision cached while its inputs (origin/main, the recorded issues and PRs, the open PR branches) are
 	# unchanged is reused; a moved origin/main invalidates every cached decision.
 	if [ "$scope_set" = 1 ]; then
 		scope_head=$(git -C "$clone" rev-parse -q --verify origin/main 2>/dev/null) || scope_head=

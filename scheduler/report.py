@@ -418,7 +418,7 @@ def in_scope(a, task, issues):
         elif task.startswith("PR #") and pr_node(a.state, task):
             kind, kw = "node-pr", {"node": pr_node(a.state, task)}
         elif task.startswith("PR #"):
-            kind, kw = "feedback" if pr_feedback(a.state, task) else "spec-pr", {"branch": pr_branch(a.state, task)}
+            kind, kw = "feedback" if pr_feedback(a.state, task) else "spec-pr", {"branch": pr_branch(a.state, task), "pr": int(task[4:])}
         else:
             kind, kw = "node", {"node": task}
         return scope.decide(issues, kind, clone_of(a), a.state, **kw)
