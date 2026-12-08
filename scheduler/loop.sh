@@ -131,7 +131,10 @@
 # resumed); a RELEASE marker starts its node as under the throttle, and no priority start (T05) does. Running sessions go
 # on; the pickup step goes on.
 # Engaging and releasing are one status line each; a failed check is one line (not repeated while it fails) and holds
-# nothing. Without the file no disk.py runs and nothing is written.
+# nothing. Without the file no disk.py runs and nothing is written. With the file, each tick also starts disk.py housekeep
+# in the background (M06 change 4): never waited for, one at a time, stopped on the loop's exit; its summary, or its waiting
+# line (said again only when it changes), is one status line starting housekeeping:; a failed run is no status line (its
+# stderr goes to report.log) and holds nothing.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -2644,7 +2647,7 @@ pause() {
 # loop have other names, are removed at start-up and never read. fb_stop: kill the run (the wrapper and its timeout/python
 # only, never a session), reap it and clear its files.
 declare -A fbcarry=()   # PRs with new feedback from the last whole run, not yet handed over (PR -> branch)
-rm -rf "$state"/feedback-run.* "$state/feedback-carry" "$state"/priority-sync.*
+rm -rf "$state"/feedback-run.* "$state/feedback-carry" "$state"/priority-sync.* "$state"/housekeeping-run.*
 fb_launch() {
 	[ -z "$fb_pid" ] && [ "$fb_ok" = 1 ] && [ -n "$1" ] || return 0
 	fb_n=$((fb_n + 1)); fb_pre=$state/feedback-run.$$.$fb_n
@@ -2660,7 +2663,50 @@ fb_stop() {
 	kill $fb_pid $kids 2>/dev/null; wait "$fb_pid" 2>/dev/null; fb_pid=''
 	rm -f "$fb_pre".*
 }
-trap 'fb_stop; prio_stop' EXIT
+# The background housekeeping run (M06 change 4): hk_pid is the run in flight (its wrapper), hk_pre its files' prefix (per run:
+# $state/housekeeping-run.<loop pid>.<n>.*), hk_said the last waiting line said (a complete run's summary clears it).
+hk_pid='' hk_pre='' hk_n=0 hk_said=''
+# hk_complete: 1 when the latest run that housekeeping.json records is complete, else 0 (also when it cannot be read).
+hk_complete() {
+	python3 -I -S -c 'import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        print(1 if (json.load(f).get("latest") or {}).get("complete") is True else 0)
+except (OSError, ValueError, AttributeError):
+    print(0)' "$root/state/housekeeping.json" 2>/dev/null
+}
+# hk_launch: with ~/.config/noodlebot/housekeeping, one disk.py housekeep run in the background, unless the one this loop
+# started last is still in flight (the tick never waits for it). Its stdout goes to a temp file renamed to .out only when it
+# exits 0, so a failed or killed run leaves no .out: no status line, its stderr in report.log, and it holds nothing.
+# 9>&- as a session's start does: the run does not hold the loop's lock.
+hk_launch() {
+	[ -e "$HOME/.config/noodlebot/housekeeping" ] && [ -z "$hk_pid" ] || return 0
+	hk_n=$((hk_n + 1)); hk_pre=$state/housekeeping-run.$$.$hk_n
+	( python3 -I "$here/disk.py" housekeep --state-root "$root/state" </dev/null >"$hk_pre.tmp" 2>>"$state/report.log" &&
+		mv -f "$hk_pre.tmp" "$hk_pre.out" || rm -f "$hk_pre.tmp" ) 9>&- &
+	hk_pid=$!
+}
+# hk_reap: a run that has ended is reaped (its process is gone, so the wait does not block) and its output, when it printed one,
+# is one status line starting housekeeping: (disk.py's own prefix). A complete run's summary is said each time; an incomplete
+# run's waiting line only when it differs from the last one said.
+hk_reap() {
+	[ -n "$hk_pid" ] && ! kill -0 "$hk_pid" 2>/dev/null || return 0
+	wait "$hk_pid" 2>/dev/null; hk_pid=''
+	local line; line=$(sed -n '/./{p;q;}' "$hk_pre.out" 2>/dev/null)
+	if [ -n "$line" ]; then
+		if [ "$(hk_complete)" = 1 ]; then hk_said=''; say "$line"
+		elif [ "$line" != "$hk_said" ]; then hk_said=$line; say "$line"; fi
+	fi
+	rm -f "$hk_pre".*
+}
+# hk_stop: kill the run in flight (the wrapper and its python, never a session), reap it and clear its files
+hk_stop() {
+	[ -n "$hk_pid" ] || return 0
+	local kids; kids=$(pgrep -P "$hk_pid" 2>/dev/null)
+	kill $hk_pid $kids 2>/dev/null; wait "$hk_pid" 2>/dev/null; hk_pid=''
+	rm -f "$hk_pre".*
+}
+trap 'fb_stop; prio_stop; hk_stop' EXIT
 
 while :; do
 	requests
@@ -2676,11 +2722,12 @@ while :; do
 		publish; continue
 	fi
 	[ "$fb_ok" = 1 ] && fb_launch "$fforge"; fforge=''
+	hk_reap; hk_launch   # the housekeeping run (M06 change 4): a finished one is said, then the next one starts (not waited for)
 	publish
 	deploy   # after the tick body, so one tick never mixes the old loop with new helpers
 	if [ -n "$start_head" ] && [ "$(git -C "$nb" rev-parse -q --verify HEAD 2>/dev/null)" != "$start_head" ] &&
 		{ "$here/deploy.sh" --runtime-changed "$nb" "$start_head" 9>&-; [ $? != 1 ]; }; then
-		fb_stop; prio_stop; exec bash "$here/loop.sh" "$spec" 9>&-   # 9>&-: the new process takes the lock itself
+		fb_stop; prio_stop; hk_stop; exec bash "$here/loop.sh" "$spec" 9>&-   # 9>&-: the new process takes the lock itself
 	fi
 	pause
 done
