@@ -286,7 +286,10 @@ Run by the loop for one of the adoption's own open spec PRs (`spec/adopt`, `spec
 (a fast-forward). Create no other branch. Mirror the triage skill's update and feedback modes.
 Read the owner's answers to the first PR's questions (the replies on the adoption's issue, which the loop titles
 `Adopt <name>`; in a loop run, also the first PR unit's `answered/` folder): they bind this step.
-- **`--update <N>`**: the PR conflicts with main. `git fetch origin`, then merge `origin/<default branch>`
+- **`--update <N>`**: the PR conflicts with main. When the owner's setup file `spec-update-approved`
+  exists, the loop runs this mode only for a PR approved at its head with nothing outstanding: an APPROVED review at
+  the PR's head by the owner or by the reviewer App, with no later CHANGES_REQUESTED review there, and no pending
+  `FEEDBACK.md` or `QUESTION.md`, answered or not. `git fetch origin`, then merge `origin/<default branch>`
   into the branch: a merge commit, never a rebase, never a force push. Resolve a conflict that needs no
   judgment by keeping both sides (both graph rows, both areas' removals, and main's header row with the branch's change put back in); leave no conflict markers. A
   conflict that needs a judgment: `git merge --abort`, push nothing, comment on the PR with the files and why, end.
@@ -304,8 +307,14 @@ Read the owner's answers to the first PR's questions (the replies on the adoptio
   `Resolution review (<verdict>)`, a comment, never an approval. Nothing is pushed until it approves; on
   `request_changes` fix the findings as new commits and run one more new reviewer. A second rejection pushes nothing:
   comment the findings on the PR, `git reset --hard origin/<branch>` and end. Then push the branch and comment on the PR with what was merged.
-- **`--feedback <N>`**: read `FEEDBACK.md` in the state folder (each item has its kind, URL, author, body, and for a
-  line comment its file, line and thread). Change the PR's specs as it asks, as one new commit (never an
+- **`--feedback <N>`**: first, `git fetch origin` and merge `origin/<default branch>` into the branch as `--update` does
+  (a merge commit, never a rebase or a force push). Keep both sides where a conflict needs no judgment, and leave no
+  conflict markers. After the merge, renumber a clashing node ID as `--update` does, and run `--update`'s checks until
+  they pass. If the merge had conflicts, its resolution review runs before anything is pushed, as in `--update`. A conflict
+  that needs a judgment, or a second rejection by that review, drops the merge (`git merge --abort` before the merge is
+  committed, else `git reset --hard origin/<branch>`): the conflicting files go to QUESTION.md, written last, and the
+  feedback is applied without the merge. Then read `FEEDBACK.md` in the state folder (each item has its kind, URL,
+  author, body, and for a line comment its file, line and thread). Change the PR's specs as it asks, as one new commit (never an
   amend, a rebase or a force push), keeping the area's files owned once each; run the same checks as `--update` (`check-regime.py`, `check-coverage.py`, commit, then
   `python3 -I <plugin dir>/skills/node/check-spec-diff.py origin/<default branch> HEAD`, with `--allow AGENTS.md [--allow .noodlebot/roles.yaml]`
   before the refs for the `spec/adopt` PR) until they pass; a coverage problem outside the PR's area is a `QUESTION.md`, never an ownership change

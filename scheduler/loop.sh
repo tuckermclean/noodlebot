@@ -6,6 +6,8 @@
 # (/noodlebot:triage --update <N>, or /noodlebot:adopt --update <N> for a spec/adopt* PR; the same one slot as a triage); and one update session for each bot's
 # node/* PR that GitHub reports CONFLICTING (/noodlebot:node --update <N>; no slot, but it counts toward
 # SCHED_MAX, and its node's own session waits for it).
+# With ~/.config/noodlebot/spec-update-approved (G17, read each tick) a bot's spec/* PR is updated only when spec_update.py check says
+# update (approved at its head, nothing outstanding); a held spec PR with feedback gets its feedback session in the feedback step.
 # Each tick it also reads the last finished run of feedback.py (which runs in the background, one at a time): the owner's new comments and reviews on the bot's open PRs start one
 # feedback session for the PR's unit (/noodlebot:node --feedback <N> for a node or follow-up PR, in the node's
 # worktree; /noodlebot:triage --feedback <N> for a spec PR (/noodlebot:adopt --feedback <N> for a spec/adopt* PR), in the triage's slot), with the items in the unit's
@@ -1541,9 +1543,11 @@ sys.exit(0 if any(i in m and m[i] != nm for i, nm in b.items()) else 1)' "$state
 # PR its node ID) that needs an update (a spec PR: CONFLICTING, or a clash of IDs with main; a node PR:
 # CONFLICTING; UNKNOWN waits), has no FAILED and is not held by a finished update of the same main and head.
 # A node PR whose node has a running session, or whose update runs or asked a question not yet answered
-# (QUESTION.md without ANSWER.md), is left out.
+# (QUESTION.md without ANSWER.md), is left out. With ~/.config/noodlebot/spec-update-approved (G17) a spec PR is listed only when
+# spec_update.py check says update (approved at its head, nothing outstanding); a held spec PR with feedback gets its feedback
+# session in the feedback step.
 next_update() {
-	local n br oid bot mg mainc nid
+	local n br oid bot mg mainc nid sfb rlogin out
 	mainc=$(git -C "$clone" rev-parse -q --verify origin/main) || return 1
 	while read -r n br oid bot mg; do
 		[ "$bot" = true ] || continue
@@ -1551,6 +1555,16 @@ next_update() {
 		if [[ $br == spec/* ]]; then
 			[ "$(cat "$state/pr/$n/done" 2>/dev/null)" = "$mainc $oid" ] && continue
 			if [ "$mg" = CONFLICTING ] || { [ "$mg" = MERGEABLE ] && graph_clash "$br"; }; then
+				# G17: with spec-update-approved, only a PR that spec_update.py finds approved at its head, nothing outstanding, is listed
+				if [ -e "$HOME/.config/noodlebot/spec-update-approved" ]; then
+					sfb=(); rlogin=''
+					[ -z "${fbcarry[$n]:-}" ] || sfb+=(--feedback)   # new feedback not yet handed over (fbcarry)
+					{ IFS= read -r rlogin <"$HOME/.config/noodlebot/reviewer-login"; } 2>/dev/null
+					rlogin=${rlogin%"${rlogin##*[![:space:]]}"}   # trailing blanks and CR trimmed, as fb_review does
+					[ -z "$rlogin" ] || sfb+=(--reviewer "$rlogin")
+					out=$(python3 -I "$here/spec_update.py" --repo "$repo" --state "$state" --owner "$owner" "${sfb[@]}" \
+						check "$n" "$oid" 2>>"$state/report.log") && [ "$out" = update ] || continue
+				fi
 				echo "$n $br $mainc $oid"
 			fi
 		elif [[ $br == node/* ]] && [ "$mg" = CONFLICTING ]; then
