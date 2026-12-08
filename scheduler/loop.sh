@@ -128,7 +128,8 @@
 # throttle's decision) and, while it says hold (free space below SCHED_DISK_MIN_GB), starts are held as the throttle holds
 # them, whether or not the throttle is on: no node, triage, update, feedback, adoption or follow-up session starts; the
 # start queue grants a turn only to a resumed unit with a live session (an idle session at the usage limit is still
-# resumed); a RELEASE marker starts its node as under the throttle. Running sessions go on; the pickup step goes on.
+# resumed); a RELEASE marker starts its node as under the throttle, and no priority start (T05) does. Running sessions go
+# on; the pickup step goes on.
 # Engaging and releasing are one status line each; a failed check is one line (not repeated while it fails) and holds
 # nothing. Without the file no disk.py runs and nothing is written.
 # Every forge call goes through forge.py (G04), which
@@ -2400,6 +2401,8 @@ tick_run() {
 	starthold=0 hwhy='the disk hold'
 	if [ "$throttled" = 1 ]; then starthold=1 hwhy='the throttle'; elif [ "$dhold" = 1 ]; then starthold=1; fi
 	prio_sync "$saw"
+	# the soft hold's priority start (T05) is the throttle's: the disk hold has none, so no priority unit starts under it (M06-AC-4)
+	[ "$dhold" = 1 ] && pstart=0
 	local wlist=(); local -A wspec=() wdir=() fbnew=()   # the start queue's waiting units (want); PRs with new feedback
 	resume_idle "$saw"
 	# with the queue on, the start hold does not stop units waiting: it only stops the asking
