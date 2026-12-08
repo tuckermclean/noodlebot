@@ -116,7 +116,10 @@
 # valid number is ignored with one line. scope.py parses it once at the loop's start and owns the U01 home-issue
 # mapping; the setting stays in the loop's environment, and the loop passes --scope to issues.py only when it is set.
 # With a scope, the loop asks scope.py decide before a unit enters the waiting list, takes a turn, starts, uses a
-# RELEASE marker or starts as a priority, and before resume_idle resumes a limit-idle session. An out-of-scope unit
+# RELEASE marker or starts as a priority, and before resume_idle resumes a limit-idle session. A decision that fails
+# (scope.py or its git) holds the unit that time and is asked again. With a scope the tick takes the RELEASE markers
+# after its fetch, so a failed fetch leaves them in place. An in-scope unit is queued and started as without a scope.
+# An out-of-scope unit
 # is not listed, takes no turn, is not started or resumed and writes no FAILED; a RELEASE marker on an out-of-scope
 # node is left in place. One status line per unit per streak says the scope holds it; a labelled issue issues.py next
 # skipped is named from state/issues.json.
@@ -261,14 +264,15 @@ scope_sig() {
 
 # scope_decide <kind> [<scope.py decide flags>]: sets REPLY to in/out; a failure holds the unit (fail closed). Only
 # asked with the setting, and never in the hold state (the parse already holds every unit). A decision is cached
-# (sdec) while scope_sig is unchanged: the same unit is asked at its waiting list and again at its start.
+# (sdec) while scope_sig is unchanged: the same unit is asked at its waiting list and again at its start. A failed
+# decision is not cached: it holds the unit this time and is asked again.
 scope_decide() {
 	local kind=$1 ck out; shift
 	ck="$kind $*|$scope_sigv"
 	if [ -n "${sdec[$ck]+x}" ]; then REPLY=${sdec[$ck]}; return 0; fi
 	if [ "$scope_state" != on ]; then REPLY=out; sdec[$ck]=$REPLY; return 0; fi
 	if ! out=$(python3 -I -S -B "$here/scope.py" decide --value "$SCHED_SCOPE_ISSUES" --kind "$kind" --clone "$clone" --state "$state" "$@" 2>>"$state/report.log"); then
-		REPLY=out; sdec[$ck]=$REPLY; return 0
+		REPLY=out; return 0
 	fi
 	if [ "$out" = in ]; then REPLY=in; else REPLY=out; fi
 	sdec[$ck]=$REPLY
@@ -279,9 +283,7 @@ scope_decide() {
 # with no Resolves line on origin/main is out even when its recorded Build issue is listed (S20-AC-2); a triage,
 # spec PR and adoption decide as their starts do.
 scope_resume() {
-	local d=$1 ck id b
-	ck="resume|$d|$scope_sigv"
-	if [ -n "${sdec[$ck]+x}" ]; then REPLY=${sdec[$ck]}; return 0; fi
+	local d=$1 id b
 	case $d in
 	"$state"/node/*) scope_decide node --node "$(basename "$d")" ;;
 	"$state"/issue/*) scope_decide triage --issue "$(basename "$d")" ;;
@@ -297,7 +299,6 @@ scope_resume() {
 	"$state"/adopt/*) scope_decide adopt ;;
 	*) REPLY=out ;;
 	esac
-	sdec[$ck]=$REPLY
 }
 
 # scope_spec <want spec>: sets REPLY to in/out for a unit the loop names in a want/spec string.
@@ -330,8 +331,8 @@ scope_check() {
 	return 1
 }
 
-# scope_hb: with the work scope, the loop is alive while it asks for a turn, but a loaded tick, or a run of the
-# allowlisted units starting in one tick, can outlast turn.py's liveness window (three SCHED_TICKs). Refresh a stale
+# scope_hb: with the work scope, the loop is alive while it asks for a turn, but a loaded tick can outlast turn.py's
+# liveness window (three SCHED_TICKs). Refresh a stale
 # heartbeat so the machine's queue still sees this loop. A scope-only path: without the setting the heartbeat is
 # today's, one write at each tick's start.
 scope_hb() {
@@ -374,10 +375,11 @@ except (OSError, ValueError):
 for i in d.get("issues") or []:
     if isinstance(i, dict) and i.get("labelled") is True and isinstance(i.get("number"), int):
         print(i["number"])' "$state/issues.json" 2>/dev/null)
-	# An issue that left issues.json is gone: its streak starts anew if it returns. A tick that does not run
-	# issues.py next never reaches here, so scope_tidy leaves a triage streak it did not re-check alone.
+	# An issue that left issues.json is gone: its streak starts anew if it returns. One with a session (idle by the
+	# limit, held by resume_idle) is not gone, listed or not. A tick that does not run issues.py next never reaches
+	# here, so scope_tidy leaves a triage streak it did not re-check alone.
 	for k in "${!shold[@]}"; do
-		case $k in '#'*) case " $seen " in *" $k "*) ;; *) unset "shold[$k]" ;; esac ;; esac
+		case $k in '#'*) case " $seen " in *" $k "*) ;; *) [ -e "$state/issue/${k#?}/session.pid" ] || unset "shold[$k]" ;; esac ;; esac
 	done
 	return 0
 }
@@ -2131,18 +2133,6 @@ queue_round() {
 		key=${out%%$'\t'*} turn_note=${out#*$'\t'}
 		if start_turn "$key" "$saw"; then
 			mhold=0; turn_note=''; rm -f "${wdir[$key]}/waiting"
-			# With the work scope the waiting list is the allowlisted work alone: a slow tick must not stagger it
-			# one unit per tick. Drop the started unit from this tick's list, wait out one start gap (turn.py still
-			# refuses while its own gap has not passed: no early start goes through) and ask again.
-			if [ "$scope_set" = 1 ] && [ "${#wlist[@]}" -gt 1 ]; then
-				local -a nl2=(); local l2
-				for l2 in "${wlist[@]}"; do [ "${l2%% *}" = "$key" ] || nl2+=("$l2"); done
-				wlist=("${nl2[@]}")
-				sleep 1
-				out=$(printf '%s\n' "${wlist[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
-					{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
-				continue
-			fi
 			return
 		fi
 		turn_note=''
@@ -2244,12 +2234,9 @@ spec_scope() {
 	done
 }
 
-tick_run() {
-	fb_ok=0
-	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
-	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
-	# An out-of-scope node's marker is not consumed: it stays in place, is not acted on, and is said once per streak.
-	rels=()
+# take_releases: move the RELEASE markers into rels. An out-of-scope node's marker is not consumed: it stays in
+# place, is not acted on, and is said once per streak.
+take_releases() {
 	local f id
 	for f in "$state"/node/*/RELEASE; do
 		[ -e "$f" ] || continue
@@ -2257,6 +2244,15 @@ tick_run() {
 		scope_check "$id" "$id" "node|$id" || continue
 		rels+=("$id"); rm -f "$f"
 	done
+}
+
+tick_run() {
+	fb_ok=0
+	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
+	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
+	# With the work scope they are taken after the fetch, on the fetched origin/main (a failed fetch leaves them).
+	rels=()
+	[ "$scope_set" = 1 ] || take_releases
 	git -C "$clone" fetch -q origin || { note "git fetch failed; nothing started"; return; }
 	# Keep the clone's own checkout on origin/main: sessions in its worktrees also load skills and
 	# agents from it, so a stale checkout would offer them stale ones.
@@ -2268,6 +2264,7 @@ tick_run() {
 		scope_head=$(git -C "$clone" rev-parse -q --verify origin/main 2>/dev/null) || scope_head=
 		scope_new=$(scope_sig)
 		[ "$scope_new" = "$scope_sigv" ] || { scope_sigv=$scope_new; sdec=(); }
+		take_releases
 	fi
 	tick_forge=''   # set once the forge answered (or failed other than by its token): the report and feedback run then
 	local ferr=$state/forge.err vis=0

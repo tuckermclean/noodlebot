@@ -24,6 +24,9 @@
       Build issue (no **Resolves:** line) and a unit with no home are always out; VALUE with no valid number
       ("hold") is out for every unit.
 
+home and decide exit non-zero, printing nothing on stdout, when git itself fails; a node with no spec or no
+**Resolves:** line on origin/main is a normal answer.
+
 The scope is read per loop and applies to that repository's issues. The mapping is U01's, as the loop's
 `unit_home`/`nhome_of` and report.py's `spec_info`/`home_issue` resolve it: a node's first **Resolves:** issue on
 origin/main, else its recorded Build issue (out of scope), and a spec PR's spec/triage-<N>-* issue, else its
@@ -59,13 +62,12 @@ def parse_value(value):
 
 
 def git(clone, *args):
-    """stdout of a git command in the clone, or '' when it fails (an unreadable origin/main is no home, not an error)."""
-    try:
-        p = subprocess.run(["git", "-C", clone] + list(args), stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    return p.stdout if p.returncode == 0 else ""
+    """stdout of a git command in the clone; raises when git fails: an unreadable origin/main is an error, not no home."""
+    p = subprocess.run(["git", "-C", clone] + list(args), stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        raise RuntimeError("git %s failed (exit %d) in %s" % (args[0], p.returncode, clone))
+    return p.stdout
 
 
 def recorded(state, *parts):
