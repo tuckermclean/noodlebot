@@ -9,6 +9,10 @@
 #   release    a RELEASE on a node that the fetch of the tick that finds it takes out of scope is left in place.
 #   idle       an out-of-scope limit-idle triage that issues.json does not list as labelled (its label swapped, or not
 #              listed at all) gets one held line over several ticks.
+#   ours, theirs spec PRs on branches naming no issue (a node waits on each) and the adoption's PRs: their updates and
+#              feedback start when the nodes' and the adoption's issues are listed, and are held when not. In ours a held
+#              PR also starts once a listed node is recorded as waiting on it.
+#   prs        the same two kinds as limit-idle sessions: resumed when listed; a spec PR of an unlisted node left alone.
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/testdata/lib/loop-prelude.sh"
 exec </dev/null
@@ -55,6 +59,30 @@ for n in 317 318; do
 	ck "S20 (harness): idle: the triage #$n session is idle by the usage limit" s20idle idle issue "$n"
 done
 pid317=$(cat "$ID/issue/317/session.pid") pid318=$(cat "$ID/issue/318/session.pid")
+
+# ours, theirs: I09 and I10 wait on #51 and #53 (branches naming no issue); #52 and #54 are the adoption's (issue 322).
+# #51, #52 need an update, #53, #54 have feedback. #57 needs an update and has no waiting node yet.
+for t in ours theirs; do
+	s20new "$t"
+	s20repo "$t" "I09:319 I10:319 I12:319" "spec/misc spec/adopt spec/other spec/adopt-plan spec/late"
+	s20waitpr "$t" I09 51; s20waitpr "$t" I10 53; s20adoptissue "$t" 322
+	s20pr "$t" 51 spec/misc CONFLICTING; s20pr "$t" 52 spec/adopt CONFLICTING
+	s20pr "$t" 53 spec/other MERGEABLE; s20pr "$t" 54 spec/adopt-plan MERGEABLE
+	s20prfeedback "$t" 53 spec/other; s20prfeedback "$t" 54 spec/adopt-plan
+done
+s20pr ours 57 spec/late CONFLICTING
+# prs: limit-idle update sessions: #55 (I11 waits on it, listed), #56 (the adoption's, listed), #58 (I13, unlisted)
+s20new prs
+s20repo prs "I11:319 I13:318" "spec/idle spec/adopt-idle spec/unlisted"
+s20waitpr prs I11 55; s20waitpr prs I13 58; s20adoptissue prs 322
+s20pr prs 55 spec/idle MERGEABLE; s20pr prs 56 spec/adopt-idle MERGEABLE; s20pr prs 58 spec/unlisted MERGEABLE
+for n in 55:triage 56:adopt 58:triage; do
+	ck "S20 (harness): prs: the update session of PR #${n%:*} is idle by the usage limit" s20idlepr prs "${n%:*}" "${n#*:}"
+done
+pid58=$(cat "$(s20state prs)/pr/58/session.pid")
+s20loop ours "SCHED_SCOPE_ISSUES=319 322" SCHED_RAMP=0 SCHED_THROTTLE=0
+s20loop theirs SCHED_SCOPE_ISSUES=318 SCHED_RAMP=0 SCHED_THROTTLE=0
+s20loop prs "SCHED_SCOPE_ISSUES=319 322" SCHED_RAMP=0 SCHED_THROTTLE=0
 
 # slot and max: a longer tick than the others, so that turn.py counts the loop as live (three ticks) through a slow tick
 s20loop slot SCHED_SCOPE_ISSUES=319 SCHED_RAMP=1 SCHED_START_GAP=1 SCHED_THROTTLE=0 SCHED_TICK=3
@@ -109,5 +137,29 @@ ck "S20-AC-3: idle: one held line for the idle triage #318 over several ticks" \
 	test "$(s20heldn idle '#318([^0-9]|$)')" = 1
 ck "S20-AC-3: idle: one held line for the idle triage #317 over several ticks" \
 	test "$(s20heldn idle '#317([^0-9]|$)')" = 1
+
+held57() { [ "$(s20heldn ours 'PR #57([^0-9]|$)')" -ge 1 ]; }
+ck "S20 (harness): ours: PR #57, with no node waiting on it, is held" wait_until 20 held57
+s20waitpr ours I12 57
+# a deadline of their own: what must happen to the spec and adoption PRs
+DL=$(($(date +%s) + 25))
+ck "S20-AC-3: ours: the update of a spec PR whose waiting node is listed starts" dl s20started ours '/fake:triage --update 51$'
+ck "S20-AC-3: ours: the update of an adoption PR whose issue is listed starts" dl s20started ours '/fake:adopt --update 52$'
+ck "S20-AC-3: ours: the feedback of a spec PR whose waiting node is listed starts" dl s20started ours '/fake:triage --feedback 53$'
+ck "S20-AC-3: ours: the feedback of an adoption PR whose issue is listed starts" dl s20started ours '/fake:adopt --feedback 54$'
+ck "S20-AC-11: prs: the limit-idle session of a spec PR whose waiting node is listed is resumed" \
+	dl s20resumed prs "$(s20state prs)/pr/55"
+ck "S20-AC-11: prs: the limit-idle session of an adoption PR whose issue is listed is resumed" \
+	dl s20resumed prs "$(s20state prs)/pr/56"
+ck "S20-AC-3: ours: the update of PR #57 starts once the listed node I12 waits on it" dl s20started ours '/fake:triage --update 57$'
+
+ck "S20 (harness): theirs and prs ticked three more times" s20ticks 3 theirs prs
+ck "S20-AC-3 (control): theirs: no update or feedback of PRs #51 to #54 starts when their issues are not listed" \
+	test "$(s20nstarts theirs '(--update|--feedback) 5[1-4]$')" = 0
+for n in 51 52 53 54; do
+	ck "S20-AC-3 (control): theirs: one held line for PR #$n" test "$(s20heldn theirs "PR #$n([^0-9]|\$)")" = 1
+done
+ck "S20-AC-11 (control): prs: the idle session of a spec PR whose waiting node is not listed is left alone" \
+	s20untouched prs '--update 58$' 'PR#58' "$(s20state prs)/pr/58" "$pid58"
 
 loop_end

@@ -406,3 +406,32 @@ exec "$rsleep" "\$@"
 SH
 	chmod +x "$d/bin/sleep"
 }
+
+# ---- spec PRs whose branch names no issue, and the adoption's PRs (scheduler/loop-s20-queue.test.sh) ----
+# s20waitpr <tag> <node> <pr>: the node waits on spec PR <pr> (state/node/<node>/WAITING-PR).
+s20waitpr() { mkdir -p "$(s20state "$1")/node/$2" && echo "$3" >"$(s20state "$1")/node/$2/WAITING-PR"; }
+# s20adoptissue <tag> <n>: the adoption's recorded issue.
+s20adoptissue() { mkdir -p "$(s20state "$1")/adopt/scaffold" && echo "$2" >"$(s20state "$1")/adopt/scaffold/issue"; }
+# s20prfeedback <tag> <pr> <branch>: a spec PR's pending FEEDBACK.md (one item).
+s20prfeedback() {
+	local d
+	d=$(s20state "$1")/pr/$2
+	mkdir -p "$d"
+	printf 'PR: %s\nBranch: %s\nkind: conversation\nurl: https://example.invalid/pull/%s#c1\nbody: please fix it\n' \
+		"$2" "$3" "$2" >"$d/FEEDBACK.md"
+}
+# s20idlepr <tag> <pr> triage|adopt: s20idle for a spec PR's update session (state/pr/<pr>).
+s20idlepr() {
+	local tag=$1 n=$2 d=$S20/$1 sd wt
+	sd=$d/data/state/$S20_RT/pr/$n wt=$d/data/worktrees/$S20_RT/pr-$n
+	mkdir -p "$sd" "$wt" "$d/idle-pr-$n"
+	echo kept >"$sd/kept"
+	( exec env -u SCHED_PROFILE -u FAKE_HARNESS_CAPS SCHED_HARNESS=fake S08_DIR="$d/idle-pr-$n" S08_IDLE=1 \
+		FAKE_HARNESS_SCRIPT="$S20/limit.events" FAKE_HARNESS_RESUME_SCRIPT="$S20/resumed.events" \
+		FAKE_HARNESS_LOG="$d/harness.log" \
+		sh "$src/testdata/lib/fixture-start.sh" bash "$d/nb/scheduler/run-session.sh" "$wt" "$sd" "/fake:$3 --update $n" \
+		>>"$sd/session.jsonl" 2>>"$sd/session.stderr" ) &
+	echo "$!" >"$sd/session.pid"
+	pids+=("$!")
+	wait_until 15 s20idle_up "$sd"
+}

@@ -294,5 +294,57 @@ iss=$work/state-issues
 nextrun
 ok "S20-AC-4: with no --scope again, today's next still answers the older issue 10" test "$(cat "$work/iout")" = 10 -a "$irc" = 0
 
+# --- S20-AC-2 (owner approval 3): a spec PR whose branch names no issue, and the adoption's PRs ---
+# The interface: `home`/`decide` of kind spec-pr, feedback and review take the PR's number as --pr N (with --branch BR).
+# A spec/triage-<N>-* branch still names N. A spec/adopt or spec/adopt-* branch uses state/adopt/scaffold/issue. Any
+# other spec branch uses the home of the node waiting on the PR: the state/node/<ID>/WAITING-PR that holds N (the number
+# alone), resolved as that node's own home (its Build issue stays out). With neither, no home.
+ws=$work/state-wait
+mkdir -p "$ws/node/S01" "$ws/node/S02" "$ws/node/S03" "$ws/adopt/scaffold"
+printf '5\n' >"$ws/node/S01/WAITING-PR"
+printf '51\n' >"$ws/node/S02/WAITING-PR"
+printf '53\n' >"$ws/node/S03/WAITING-PR"
+printf '700\n' >"$ws/node/S03/issue"
+printf '322\n' >"$ws/adopt/scaffold/issue"
+# pr <home|decide> <kind> <branch> <pr> [more flags]
+pr() { c=$1 k=$2 b=$3 n=$4; shift 4; sc "$c" --kind "$k" --branch "$b" --pr "$n" --clone "$clone" --state "$ws" "$@"; }
+for k in spec-pr feedback review; do
+	pr home "$k" spec/misc 51
+	eq "S20-AC-2: $k: a branch naming no issue gets the home of the node whose WAITING-PR holds the PR number" 320
+	pr decide "$k" spec/misc 51 --value 320
+	eq "S20-AC-2: $k: it is in scope when the waiting node's issue is listed" in
+	pr decide "$k" spec/misc 51 --value 319
+	eq "S20-AC-2 (control): $k: it is out of scope when the waiting node's issue is not listed" out
+	pr home "$k" spec/misc 99
+	eq "S20-AC-2 (control): $k: with no node waiting on the PR it has no home" ''
+	for br in spec/adopt spec/adopt-plan; do
+		pr home "$k" "$br" 60
+		eq "S20-AC-2: $k: a $br PR's home is the adoption's issue" 322
+		pr decide "$k" "$br" 60 --value 322
+		eq "S20-AC-2: $k: a $br PR is in scope when the adoption's issue is listed" in
+		pr decide "$k" "$br" 60 --value 319
+		eq "S20-AC-2 (control): $k: a $br PR is out of scope when the adoption's issue is not listed" out
+	done
+	pr home "$k" spec/triage-319-x 51
+	eq "S20-AC-2 (control): $k: a spec/triage-<N>-* branch keeps its own issue, whichever node waits on the PR" 319
+done
+pr home spec-pr spec/misc 5
+eq "S20-AC-2: PR #5 is the node waiting on 5, not the one waiting on 51" 319
+pr home spec-pr spec/misc 1
+eq "S20-AC-2 (control): a PR number that is only part of a recorded one matches no node" ''
+pr home spec-pr spec/adopt 51
+eq "S20-AC-2: an adoption PR uses the adoption's issue, not a node's" 322
+pr home spec-pr spec/misc 53
+eq "S20-AC-2: a waiting node with no Resolves line gives its Build issue as home" 700
+pr decide spec-pr spec/misc 53 --value 700
+eq "S20-AC-2 (control): and that Build home is out of scope even when listed" out
+pr home spec-pr spec/adoption-x 60
+eq "S20-AC-2 (control): spec/adoption-x is not an adoption branch" ''
+sc decide --value 319 --kind spec-pr --branch spec/misc --pr 51 --clone "$work/norepo" --state "$ws"
+errs "S20-AC-3: decide for a spec PR with a waiting node exits non-zero when git fails, not out"
+rm "$ws/adopt/scaffold/issue"
+pr home spec-pr spec/adopt 60
+eq "S20-AC-2 (control): an adoption PR with no recorded adoption issue has no home" ''
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all scope checks"

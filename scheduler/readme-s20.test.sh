@@ -45,19 +45,19 @@ has sec.one 'adopt' "S20-AC-9: the section covers an adoption"
 has sec.one 'Build( [A-Za-z<>]+)? issue' "S20-AC-9: the section says what a node's Build issue means for the scope"
 has sec.one 'queued' "S20-AC-9: the section says unrelated work stays queued"
 
-# A spec PR on any other branch: the loop names such a unit by its branch alone, so it has no home issue. One sentence or
-# table cell of the section says all of it: the other branch, no home issue, out of scope.
-tr '|.' '\n\n' <"$w/sec.one" >"$w/sec.parts"
-other='(another|any other|other) branch|branch other than|other than (a |an |its )?`?spec/triage-'
-if grep -iE -- "$other" "$w/sec.parts" | grep -iE 'no home|has none|have none' | grep -qiE 'out of (the )?(work )?scope'; then
-	pass "S20-AC-9: a spec PR on a branch other than spec/triage-<N>-* has no home issue and is out of scope"
+# A spec PR on a branch naming no issue has the home of the node waiting on it, and the adoption's PRs have the
+# adoption's issue (owner approval 3). One row of the section's table says each.
+grep '^|' "$w/sec.txt" >"$w/sec.rows"
+other='(another|any other|other) branch|branch other than|other than (a |an |its )?`?spec/triage-|names? no issue'
+if grep -iE -- "$other" "$w/sec.rows" | grep -iE 'node[^|.]{0,60}wait|wait[^|.]{0,60}node' | grep -qiE 'out of (the )?(work )?scope'; then
+	pass "S20-AC-9: the table says a spec PR on another branch has the issue of the node waiting on it, else is out of scope"
 else
-	fail "S20-AC-9: the section does not say a spec PR on a branch other than spec/triage-<N>-* has no home issue and is out of scope"
+	fail "S20-AC-9: the table does not say a spec PR on another branch has the issue of the node waiting on it, else is out of scope"
 fi
-if [ -s "$w/sec.txt" ] && ! grep -iE 'branch|spec PR' "$w/sec.parts" | grep -qiE "(use|take|get|inherit|fall[s]? back (to|on))s? (its |the |that )?node('|’)?s"; then
-	pass "S20-AC-9: the section does not give such a spec PR's update its node's issue"
+if grep -F 'spec/adopt' "$w/sec.rows" | grep -qiE "adoption(('|’)s)? issue"; then
+	pass "S20-AC-9: the table says the adoption's PRs (spec/adopt, spec/adopt-*) have the adoption's issue"
 else
-	fail "S20-AC-9: the section claims a spec PR's update on another branch uses its node's issue"
+	fail "S20-AC-9: the table does not say the adoption's PRs (spec/adopt, spec/adopt-*) have the adoption's issue"
 fi
 
 echo "== S20-AC-9/S20-AC-10: Bootstrapping issue #319"

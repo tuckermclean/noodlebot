@@ -157,4 +157,29 @@ merged_spec T08 79
 run
 ok "S20-AC-7: a hold setting: the queued triage waits for the work scope" test "$(ucount 45 "The triage is queued: $held\\.")" = 1
 ok "S20-AC-7: a hold setting: the spec-merged node waits for the work scope" test "$(ucount 48 "spec PR #79 merged; $held")" = 1
+
+echo "== S20-AC-7 (owner approval 3): a spec PR on a branch naming no issue, and the adoption's PRs"
+# 11 (spec/misc) and 13 (a feedback unit, its branch only in FEEDBACK.md) have a waiting node resolving #41 (T02); 12's
+# (T06) resolves #46; 14 has none; 15 is spec/adopt-plan, the adoption's issue.
+mk prs 'scope 41'
+usagejson "$root/state/usage.json"
+for n in T02:11 T06:12 T09:13; do unit "${n%:*}"; echo "${n#*:}" >"$st/node/${n%:*}/WAITING-PR"; done
+echo 'scope 41 50' >"$st/scope"
+printf '%s bbb true MERGEABLE\n' '11 spec/misc' '12 spec/other' '14 spec/none' '15 spec/adopt-plan' >"$st/open-prs.tsv"
+mkdir -p "$st/pr/11" "$st/pr/12" "$st/pr/13" "$st/pr/14" "$st/pr/15" "$st/adopt/scaffold"
+printf 'PR: 13\nBranch: spec/fb\nkind: conversation\nbody: x\n' >"$st/pr/13/FEEDBACK.md"
+echo 41 >"$st/adopt/scaffold/issue"
+cp -R "$root" "$tmp/c-prsnone"
+rm "$tmp/c-prsnone/state/repo/scope"
+prsame() {
+	got=$(clause "$1"); keep=$st; st=$tmp/c-prsnone/state/repo; want=$(clause "$1"); st=$keep
+	if [ -n "$got" ] && [ "$got" = "$want" ]; then pass "S20-AC-7: $2: the clause of $1 is as with no scope"; else fail "S20-AC-7: $2: the clause of $1 is '$got', with no scope '$want'"; fi
+}
+prsame 'PR #11' "a spec PR whose waiting node's issue is listed"
+prsame 'PR #13' "a feedback unit whose waiting node's issue is listed"
+prsame 'PR #15' "an adoption PR whose adoption issue is listed"
+held_is 'PR #12' "a spec PR whose waiting node's issue is not listed"
+held_is 'PR #14' "a spec PR with no node waiting on it"
+echo 44 >"$st/adopt/scaffold/issue"
+held_is 'PR #15' "an adoption PR whose adoption issue is not listed"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
