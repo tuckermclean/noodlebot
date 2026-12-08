@@ -193,6 +193,7 @@ TESTS = \
 	scheduler/loop-g13-rounds.test.sh \
 	scheduler/loop-g13-default.test.sh \
 	scheduler/loop-g13-hold.test.sh \
+	scheduler/loop-g13-settings.test.sh \
 	scheduler/loop-g06-limit.test.sh \
 	scheduler/loop-s06-review.test.sh \
 	scheduler/loop-s02.test.sh \

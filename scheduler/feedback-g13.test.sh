@@ -237,5 +237,37 @@ ok "G13-AC-2: PR 71 does not list the inline comment of that older review (7011)
 ok "G13-AC-2: PR 71 does not list the COMMENTED review at the head (7002)" sh -c '! grep -qxF "id: 7002" "$1"' x "$mE"
 ok "G13-AC-2: PR 71 does not list the inline comment of that COMMENTED review (7012)" sh -c '! grep -qxF "id: 7012" "$1"' x "$mE"
 
+# --- AC-4 at --rounds-max 0 (owner decision on PR 326): 0 caps like any M; only a missing --rounds-max means no cap. PR 63.
+prs=$G/prsF.tsv; : >"$prs"
+sF=$G/stateF
+newstate "$sF"
+rcF() { fbx "$sF" --reviewer "$LOGIN" --rounds-max 0 "$@"; }
+roundsF() { c=; { read -r c <"$sF/feedback/$1.rounds"; } 2>/dev/null; echo "${c:-0}"; }
+reclF() { grep -qxF -e "$2" "$sF/feedback/$1" 2>/dev/null; }
+listedF() { out=$(rcF 2>"$G/errF"); rcf=$?; [ "$rcf" = 0 ] && [ "$(printf '%s\n' "$out" | grep -c "^$1 ")" = 1 ] && [ -s "$sF/feedback/$1.md" ]; }
+notlistedF() { out=$(rcF 2>"$G/errF"); rcf=$?; [ "$rcf" = 0 ] && [ -z "$out" ] && [ ! -e "$sF/feedback/$1.md" ]; }
+addpr 63 true h63a
+gen review 63 6301 CHANGES_REQUESTED h63a "$REV" 'first round'
+gen line 63 6311 "$REV" a.py 5 6301 0 'first round inline'
+ok "G13-AC-4: at --rounds-max 0 the reviewer's first REQUEST_CHANGES is not listed (nothing printed, no FEEDBACK.md)" notlistedF 63
+ok "G13-AC-4: at --rounds-max 0 the record does not advance past it" sh -c '! grep -qxF "review 6301" "$1" 2>/dev/null && ! grep -qxF "line 6311" "$1" 2>/dev/null' x "$sF/feedback/63"
+ok "G13-AC-4: at --rounds-max 0 feedback/63.held names the head" reclF 63.held "head h63a"
+ok "G13-AC-4: at --rounds-max 0 feedback/63.held names the count 0" reclF 63.held "rounds 0"
+ok "G13-AC-4: at --rounds-max 0 it is still held and not listed on the next listing" notlistedF 63
+rcF mark 63 2>/dev/null
+ok "G13-AC-4: at --rounds-max 0 a mark after the held run leaves the count at 0" test "$(roundsF 63)" = 0
+gen conv 63 6320 "$OWN" 'OWNER-WORDS now do it'
+ok "G13-AC-4: at --rounds-max 0 an owner comment lists the PR" listedF 63
+ok "G13-AC-4: at --rounds-max 0 ... FEEDBACK.md holds the owner's comment" grep -qxF "id: 6320" "$sF/feedback/63.md"
+ok "G13-AC-4: at --rounds-max 0 ... and the reviewer's review at the head" grep -qxF "id: 6301" "$sF/feedback/63.md"
+ok "G13-AC-4: at --rounds-max 0 ... and its inline comment" grep -qxF "id: 6311" "$sF/feedback/63.md"
+rcF mark 63 2>/dev/null
+ok "G13-AC-4: at --rounds-max 0 after mark of a set with an owner item the count is 0" test "$(roundsF 63)" = 0
+ok "G13-AC-4: at --rounds-max 0 ... and the hold is gone" test ! -e "$sF/feedback/63.held"
+ok "G13-AC-4: at --rounds-max 0 ... and the record advanced past the reviewer's review" reclF 63 "review 6301"
+# a negative --rounds-max is a usage error (argparse, status 2); the loop never passes one
+fbx "$sF" --reviewer "$LOGIN" --rounds-max -1 >/dev/null 2>"$G/errF"; rcneg=$?
+ok "G13-AC-4: a negative --rounds-max is a usage error (status 2)" test "$rcneg" = 2
+
 if [ "$fails" -gt 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
