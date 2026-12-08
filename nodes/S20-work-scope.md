@@ -8,7 +8,8 @@
 `scheduler/scope.test.sh` (new); in `scheduler/loop.sh`, the scope gate in every start path (a node, follow-up,
 triage, update, feedback or adoption session, S06's `resume_idle`, a release and a priority start), the scope line in
 the status log and the header comment, and their cases in `scheduler/loop-s20.test.sh` (new) and
-`scheduler/loop-s20-pickup.test.sh` (new),
+`scheduler/loop-s20-pickup.test.sh` (new) and
+`scheduler/loop-s20-queue.test.sh` (new),
 whose fixture `scheduler/testdata/lib/loop-s20.sh` is new; in `scheduler/issues.py`, the scope filter of `next` and
 its cases in `scheduler/scope.test.sh`; in `scheduler/pickup.py`, the scope filter of the items and their cases in
 `scheduler/loop-s20-pickup.test.sh`; in `scheduler/report.py`, the status table's scope line and a scope-held unit's
