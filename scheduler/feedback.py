@@ -208,7 +208,8 @@ def feedback_md(n, branch, items):
 
 
 def mark(state, n, rounds_max=None):
-    """Advance the record to DIR/feedback/N.next, the IDs written together with N.md (not parsed from its bodies)."""
+    """Advance the record to DIR/feedback/N.next, the IDs written together with N.md (not parsed from its bodies).
+    The rounds count comes first, then the record: a failure leaves a duplicate, never a loss."""
     rec = read_record(state, n)
     kind = ""
     try:
@@ -221,7 +222,6 @@ def mark(state, n, rounds_max=None):
                     kind = v.strip()
     except OSError:
         return
-    write_record(state, n, rec)
     if rounds_max is not None and kind in ("reviewer", "owner"):
         rpath = os.path.join(state, "feedback", "%d.rounds" % n)
         if kind == "reviewer":
@@ -232,6 +232,7 @@ def mark(state, n, rounds_max=None):
                 os.remove(os.path.join(state, "feedback", "%d.held" % n))
             except OSError:
                 pass
+    write_record(state, n, rec)
 
 
 def add(state, prs_file, n, item_file):
