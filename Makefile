@@ -28,6 +28,13 @@ TESTS = \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
 	scheduler/models.test.sh \
+	scheduler/loop-s23-none.test.sh \
+	scheduler/loop-s23-hold.test.sh \
+	scheduler/loop-s23-kinds.test.sh \
+	scheduler/loop-s23-prkinds.test.sh \
+	scheduler/loop-s23-pickup.test.sh \
+	scheduler/loop-s23-unmapped.test.sh \
+	scheduler/loop-s23-unreadable.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
