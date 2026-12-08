@@ -29,6 +29,11 @@ TESTS = \
 	scheduler/scope.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
+	scheduler/loop-s20-pickup.test.sh \
+	scheduler/loop-s20-bootstrap.test.sh \
+	scheduler/report-s20.test.sh \
+	scheduler/status-s20.test.sh \
+	scheduler/readme-s20.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/priority.test.sh \
 	scheduler/usage.test.sh \
