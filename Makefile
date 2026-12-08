@@ -40,6 +40,8 @@ TESTS = \
 	scheduler/priority-t07.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/loop-t04.test.sh \
+	scheduler/loop-t07.test.sh \
+	scheduler/loop-t07-order.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
 	scheduler/loop-t05-adopt.test.sh \
