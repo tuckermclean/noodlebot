@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S08 | S19, S20, S21, S22, T06 | L |
+| now | S08 | S19, S20, S21, S22, S23, T06 | L |
 
 **Owns:** in `scheduler/harnesses/claude_code.py`, the inference profile (the profile file, the selected credential, the
 endpoint, the model aliases and the subagent override `CLAUDE_CODE_SUBAGENT_MODEL` in the child's environment, the
