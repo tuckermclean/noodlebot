@@ -124,6 +124,13 @@
 # node is left in place. One status line per unit per streak says the scope holds it; a labelled issue issues.py next
 # skipped is named from state/issues.json. The loop records the parsed setting in state/scope ("scope <n> ..." or
 # "hold"; removed when unset) for report.py and status.sh; pickup.py reads the environment.
+# The disk hold (M06): with ~/.config/noodlebot/housekeeping, each tick runs disk.py check (under timeout, before the
+# throttle's decision) and, while it says hold (free space below SCHED_DISK_MIN_GB), starts are held as the throttle holds
+# them, whether or not the throttle is on: no node, triage, update, feedback, adoption or follow-up session starts; the
+# start queue grants a turn only to a resumed unit with a live session (an idle session at the usage limit is still
+# resumed); a RELEASE marker starts its node as under the throttle. Running sessions go on; the pickup step goes on.
+# Engaging and releasing are one status line each; a failed check is one line (not repeated while it fails) and holds
+# nothing. Without the file no disk.py runs and nothing is written.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -2101,11 +2108,22 @@ machine_hold() {
 	mhold=1; say "$1; machine budget: $c; the waiting units are held"
 }
 
+# hold_live <dir>: the unit's own state folder holds a live session (its session.pid names a live process of that unit), as an
+# idle session at the usage limit does; the disk hold lists only such resumed units (queue_round).
+hold_live() {
+	local d=$1 p id
+	[ -n "$d" ] || return 1
+	p=$(cat "$d/session.pid" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] || return 1
+	case $d in "$state"/adopt/*) id=$d ;; *) id=$(basename "$d") ;; esac
+	alive "$p" "$id"
+}
+
 # queue_round <saw>: list the waiting units for turn.py (also while the throttle holds); with the throttle
 # open, ask for a turn and start that unit; a failed start gives the turn back and the next unit is asked for.
-# A failing turn.py is logged and starts nothing.
+# A failing turn.py is logged and starts nothing. While the disk hold holds, only the resumed units with a live session
+# are listed (so ask grants only those); the other waiting units keep their records and their waiting times.
 queue_round() {
-	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l narrowed='' nxt
+	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l narrowed='' nxt hk hkind
 	local -a rest
 	local -A ptried=()
 	scope_hb   # the queue is asked at the end of a possibly slow tick: the loop is alive
@@ -2123,15 +2141,26 @@ queue_round() {
 		[ "$inext_failed" = 1 ] && [[ $f == */issue/* ]] && continue
 		[ -e "$f" ] && [[ " ${keep[*]} " != *" $(dirname "$f") "* ]] && rm -f "$f"
 	done
-	# the throttle open and a priority unit waiting: the turn is asked for that unit alone (the first in priority.json's order)
-	if [ "$throttled" != 1 ] && [ "${#pwant[@]}" -gt 0 ]; then
+	# the start hold off and a priority unit waiting: the turn is asked for that unit alone (the first in priority.json's order)
+	if [ "$starthold" != 1 ] && [ "${#pwant[@]}" -gt 0 ]; then
 		pnext
 		for l in "${wlist[@]}"; do [ "${l%% *}" = "$nxt" ] && lines=("$l") && narrowed=$nxt; done
+	fi
+	# the disk hold: only the resumed units whose own folder holds a live session are listed (an idle session at the usage
+	# limit, which the hold still resumes); ask can then grant only such a unit
+	if [ "$dhold" = 1 ]; then
+		lines=()
+		for l in "${wlist[@]}"; do
+			read -r hk hkind _ <<<"$l"
+			[ "$hkind" = resumed ] && hold_live "${wdir[$hk]:-}" && lines+=("$l")
+		done
 	fi
 	out=$(printf '%s\n' "${lines[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
 		{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
 	listed=1
 	if [ "$throttled" = 1 ]; then [ "$pstart" = 1 ] && prio_round "$saw"; return 0; fi
+	# the disk hold with no resumed unit that has a live session: nothing is asked
+	if [ "$dhold" = 1 ] && [ "${#lines[@]}" = 0 ]; then return 0; fi
 	local max=$(( ${#wlist[@]} + 1 ))
 	while [ $((tries += 1)) -le "$max" ]; do
 		scope_hb
@@ -2191,7 +2220,7 @@ print(" ".join((c + " " + t).split()))' "$f" 2>/dev/null) && [ -n "$out" ]; then
 }
 
 # live: "<pid> <key>" for every running session (a node ID, or an issue number for a triage).
-open='' merged='' tick_forge='' live=() throttled=0 listed=0 fb_failed=0 fb_pid='' fb_pre='' fb_n=0 fb_ok=0 open_limit=500 rels=()
+open='' merged='' tick_forge='' live=() throttled=0 dhold=0 dfail=0 starthold=0 hwhy='the disk hold' listed=0 fb_failed=0 fb_pid='' fb_pre='' fb_n=0 fb_ok=0 open_limit=500 rels=()
 # tick: one pass (tick_run). A pass that ends before queue_round listed its units (a failed fetch, token, gh
 # or ready.py, or SCHED_RAMP=0) must not leave an old list in the order, holding the other loops: it goes.
 # A pass that ran prio_sync and returned before its prio_pull (no graph on origin/main, ready.py failed) syncs here,
@@ -2255,7 +2284,7 @@ take_releases() {
 }
 
 tick_run() {
-	local f
+	local f dout dline drc
 	fb_ok=0
 	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
 	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
@@ -2332,6 +2361,26 @@ tick_run() {
 	pr_gone "$saw"
 	cleanup_merged
 	local cap=${SCHED_MAX:-0} usage
+	# The disk hold (M06): with ~/.config/noodlebot/housekeeping the tick reads the free disk (disk.py check, before the
+	# throttle's decision); while it says hold, starts are held as the throttle holds them (starthold, below). Engaging and
+	# releasing are one status line each; a failed check is one line, not repeated while it fails, and holds nothing.
+	if [ -e "$HOME/.config/noodlebot/housekeeping" ]; then
+		dout=$(timeout 45 python3 -I "$here/disk.py" check --state-root "$root/state" 2>&1 9>&-); drc=$?
+		dline=$(printf '%s\n' "$dout" | sed -n '/./{p;q;}')
+		if [ "$drc" = 0 ] && [[ $dline == hold:* ]]; then
+			[ "$dhold" = 1 ] || say "$saw; disk hold engaged, no new sessions: ${dline#hold: }"
+			dhold=1 dfail=0
+		elif [ "$drc" = 0 ] && [[ $dline == open:* ]]; then
+			[ "$dhold" = 0 ] || say "$saw; disk hold released: ${dline#open: }"
+			dhold=0 dfail=0
+		else
+			[ "$dfail" = 1 ] || say "$saw; disk check failed, holds nothing: ${dline:-no output, exit $drc}"
+			dhold=0 dfail=1
+		fi
+	else
+		[ "$dhold" = 0 ] || say "$saw; disk hold released: the housekeeping file is gone"
+		dhold=0 dfail=0
+	fi
 	# The throttle: usage.py reads the plan's windows from every repository's sessions (one account,
 	# one budget). While it says hold, no new session starts; running ones are never stopped. The loop passes
 	# USAGE_7D_PACE=1 (the weekly pace hold on) unless its environment sets it; any value other than 1, 0
@@ -2347,11 +2396,14 @@ tick_run() {
 			say "$saw; throttle released: ${usage#open: }"; throttled=0
 		fi
 	fi
+	# the start hold: the throttle's or the disk hold's (hwhy names the one that holds, in the lines that start a released node)
+	starthold=0 hwhy='the disk hold'
+	if [ "$throttled" = 1 ]; then starthold=1 hwhy='the throttle'; elif [ "$dhold" = 1 ]; then starthold=1; fi
 	prio_sync "$saw"
 	local wlist=(); local -A wspec=() wdir=() fbnew=()   # the start queue's waiting units (want); PRs with new feedback
 	resume_idle "$saw"
-	# with the queue on, the throttle does not stop units waiting: it only stops the asking
-	full() { { [ "$throttled" = 1 ] && [ "$ramp" != 1 ]; } || { [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; }; }
+	# with the queue on, the start hold does not stop units waiting: it only stops the asking
+	full() { { [ "$starthold" = 1 ] && [ "$ramp" != 1 ]; } || { [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; }; }
 
 	# Issues the owner labelled `noodlebot`: one triage at a time, alongside the nodes.
 	local n inext_failed=0
@@ -2360,7 +2412,7 @@ tick_run() {
 	adopt_step "$saw"
 	if [ "$adopt_on" = 1 ]; then
 		asay triage "$saw; triage waits: the adoption of this repository is not finished (docs/graph.yaml on origin/main is missing or has adoption)"
-	elif asay_clear triage; { [ -z "$triaging" ] && ! full; } || [ "$throttled" = 1 ]; then
+	elif asay_clear triage; { [ -z "$triaging" ] && ! full; } || [ "$starthold" = 1 ]; then
 		local nopri=(); [ "$ramp" = 1 ] || nopri=(--no-priority)   # no start queue: priority changes nothing (a leftover priority.json too)
 		local scopeargs=(); [ "$scope_set" = 0 ] || scopeargs=(--scope "$SCHED_SCOPE_ISSUES")   # unset never reaches scope code
 		if n=$(python3 -I -S "$here/issues.py" next --repo "$repo" --state "$state" --owner "$owner" "${nopri[@]}" "${scopeargs[@]}" 2>>"$state/report.log"); then
@@ -2476,26 +2528,26 @@ tick_run() {
 		[ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]] && continue
 		node_updating "$id" && continue   # an update of its PR runs
 		if full; then
-			# the throttle's hold is lifted for a released node; SCHED_MAX is not
-			if [ "$throttled" = 1 ] && [ -n "${isrel[$id]:-}" ]; then
+			# the start hold (the throttle's or the disk hold's) is lifted for a released node; SCHED_MAX is not
+			if [ "$starthold" = 1 ] && [ -n "${isrel[$id]:-}" ]; then
 				handled[$id]=1
 				if [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then
 					say "$saw; $id: RELEASE found, but SCHED_MAX ($cap) sessions are running; not started"
 				elif start_node "$id" "$name" "$saw" "$kind"; then
-					say "$saw; $id: released past the throttle"
+					say "$saw; $id: released past $hwhy"
 				else
 					say "$saw; $id: RELEASE found, but it did not start (see above)"
 				fi
 				continue
 			fi
 			# a priority node waits for SCHED_MAX (a soft hold, or the throttle open): said once; the others after it do not start
-			if [ -n "${pprio[$id]:-}" ] && { [ "$throttled" != 1 ] || [ "$pstart" = 1 ]; } && [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then
+			if [ -n "${pprio[$id]:-}" ] && { [ "$starthold" != 1 ] || [ "$pstart" = 1 ]; } && [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then
 				prio_wait "$id" "$id" "SCHED_MAX ($cap) sessions are running"; continue
 			fi
-			[ "$throttled" = 1 ] && continue
+			[ "$starthold" = 1 ] && continue
 			break
 		fi
-		if [ "$ramp" = 1 ] && [ "$throttled" = 1 ] && { [ -n "${isrel[$id]:-}" ] || { [ "$pstart" = 1 ] && [ -n "${pprio[$id]:-}" ]; }; }; then
+		if [ "$ramp" = 1 ] && [ "$starthold" = 1 ] && { [ -n "${isrel[$id]:-}" ] || { [ "$pstart" = 1 ] && [ -n "${pprio[$id]:-}" ]; }; }; then
 			# a released node, or a priority node under a soft hold, skips the start queue: its start is recorded (turn.py took), then it starts
 			# (the release's lines and marker as before; the priority node's own lines name priority)
 			rl=''; [ -z "${isrel[$id]:-}" ] || { rl=1; handled[$id]=1; }
@@ -2516,7 +2568,7 @@ tick_run() {
 				if [ -n "$rl" ]; then say "$saw; $id: RELEASE found, but turn.py took failed ($(echo "$out" | tr '\n' ' ')); not started, it keeps waiting"
 				else say "$saw; $id: priority start: turn.py took failed ($(echo "$out" | tr '\n' ' ')); nothing started, it keeps waiting"; fi
 			elif start_node "$id" "$name" "$saw" "$kind"; then
-				if [ -n "$rl" ]; then say "$saw; $id: released past the throttle"; else say "$saw; $id: priority start despite $preason"; fi
+				if [ -n "$rl" ]; then say "$saw; $id: released past $hwhy"; else say "$saw; $id: priority start despite $preason"; fi
 				rm -f "$state/node/$id/waiting"; mhold=0; unset "relheld[$id]" "pwait[$id]"
 			else
 				python3 -I "$here/turn.py" giveback "$id" --root "$root" --repo "$rtname" >/dev/null 2>&1 || { took_failed=1; note "$saw; turn.py giveback failed; nothing more started"; }
@@ -2549,6 +2601,7 @@ tick_run() {
 	scope_tidy   # a unit the scope held that no gate consulted this tick is gone: its streak starts anew if it returns
 
 	local held=''; [ "$throttled" = 1 ] && held="; throttle holding new sessions"
+	[ "$dhold" = 1 ] && held="$held; disk hold holding new sessions"
 	if [ "${#live[@]}" = 0 ]; then note "$saw; nothing ready$held"
 	else
 		local l=() e k
