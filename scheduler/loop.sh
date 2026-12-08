@@ -250,7 +250,7 @@ scope_sig() {
 	local f line s=$scope_head
 	for f in "$state"/node/*/issue "$state"/adopt/scaffold/issue "$state"/pr/*/node; do
 		[ -e "$f" ] || continue
-		line=''; IFS= read -r line <"$f" 2>/dev/null || :
+		line=''; { IFS= read -r line <"$f"; } 2>/dev/null || :
 		s+="|$f=$line"
 	done
 	if [ -e "$state/open-prs.tsv" ]; then
