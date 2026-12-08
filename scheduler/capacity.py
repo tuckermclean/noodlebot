@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""The per-profile capacity record: eligibility, selection and its claims, the spending reservations, and refresh (T06 S2).
+
+  capacity.py [--now EPOCH] select --profiles A,B,... --claim KEY [--priority]
+  capacity.py [--now EPOCH] release --profile P --claim KEY
+  capacity.py [--now EPOCH] settle --profile P --claim KEY --basis reported|unknown|none [--cost USD]
+  capacity.py [--now EPOCH] hold --profile P --kind cooldown|balance [--until EPOCH]
+  capacity.py [--now EPOCH] provider --profile P [--cap USD] [--balance USD]
+  capacity.py [--now EPOCH] refresh --profile P
+
+The record is $NOODLEBOT_DATA/state/capacities.json, {"profiles": {NAME: {...}}}, replaced atomically under an exclusive
+lock on state/capacities.lock. state/capacities.initialized is written when the ledger is first created. A ledger that is
+unreadable or corrupt, or missing after that marker, makes a metered profile ineligible with one status line; a true
+first use (neither file) initializes it; a non-metered profile proceeds. A profile's settings are its S18 profile file,
+read by the backend's own reader.
+
+A profile is eligible while its credential is readable, no window is rejected and no balance hold is set, no cooldown
+runs, no soft hold (the 5-hour projection, the 7-day pace) is set unless --priority, it is under MAX_SESSIONS (live
+sessions plus pending claims), and, when METERED=1, the ledger is readable, SPEND_LIMIT_USD is finite, no provider cap or
+balance is below it, and exposure plus the new reservation fits within it. A selection claims the profile under KEY and,
+when metered, reserves SPEND_RESERVE_USD; release drops the claim; settle releases it and charges the result, and a session
+that ended with no result keeps its reservation as exposure and is charged SPEND_UNKNOWN_USD. The admission budget bounds
+admission only: a running session is never cut off. Status lines go to stderr, one per line, each naming its profile.
+The output of select is the chosen profile's name, or "none: " and the reasons.
+"""
+import argparse
+import fcntl
+import glob
+import importlib.util
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import time
+import types
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import usage   # the readings, their merge and the holds usage.py makes of them (T06-AC-1, T06-AC-2)
+
+LEDGER, MARKER, LOCK = "capacities.json", "capacities.initialized", "capacities.lock"
+KINDS = ("node", "issue", "pr", "adopt")   # the unit folders whose session.pid is a session (turn.py's rule)
+GAP = 60.0   # SCHED_START_GAP when it is unset: the seconds a claim with no session stays pending
+TOL = 1e-9   # slack on the admission sum, so that an exact fit is admitted
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+_backend = []   # the backend's profile reader, loaded once
+
+
+class Bad(Exception):
+    """A profile whose settings cannot be used: the message is the reason it is refused."""
+
+
+def finite(v):
+    """v as a finite float (a number or a numeral, as a profile file gives it), else None."""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def number(v):
+    """v as a finite float when it is a JSON number, else None: a value the ledger holds is a number or it is corrupt."""
+    return finite(v) if isinstance(v, (int, float)) else None
+
+
+def say(text):
+    """A status line on stderr; the loop appends it to the profile's status log."""
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
+def folder(path):
+    return os.path.normpath(os.path.abspath(path))
+
+
+def start_gap():
+    """SCHED_START_GAP in seconds: how long a claim with no session yet counts as pending (T06-AC-6)."""
+    g = finite(os.environ.get("SCHED_START_GAP"))
+    return GAP if g is None or g < 0 else g
+
+
+def backend_profiles():
+    """The Claude Code backend's S18 profile reader (harnesses/claude_code.py), loaded by its path as harness.py loads its
+    backends. The profile files are that backend's; the fake backend keeps none."""
+    if not _backend:
+        spec = importlib.util.spec_from_file_location("capacity_profiles",
+                                                      os.path.join(HERE, "harnesses", "claude_code.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _backend.append(mod)
+    return _backend[0]
+
+
+def flag(prof, key):
+    v = prof.get(key, "") or "0"
+    if v not in ("0", "1"):
+        raise Bad("%s must be 0 or 1 (got %r)" % (key, v))
+    return v == "1"
+
+
+def max_sessions(prof):
+    v = prof.get("MAX_SESSIONS", "")
+    if v == "":
+        return None
+    if not v.isdigit():
+        raise Bad("MAX_SESSIONS must be a whole number (got %r)" % v)
+    return int(v)
+
+
+def amount(prof, key, default):
+    """A profile's non-negative finite number, the default when the key is unset (USD or seconds)."""
+    v = prof.get(key, "")
+    if v == "":
+        return default
+    x = finite(v)
+    if x is None or x < 0:
+        raise Bad("%s must be a finite number, zero or more (got %r)" % (key, v))
+    return x
+
+
+def settings(name):
+    """A profile's settings: {"cred": its credential's path or None (AUTH=none), "metered", "max" (MAX_SESSIONS or None),
+    "limit" (SPEND_LIMIT_USD when finite, else None), "reserve" and "unknown" (SPEND_RESERVE_USD, SPEND_UNKNOWN_USD) and
+    "cooldown" (COOLDOWN, seconds). Bad, with the reason, when the file cannot be read or a key takes no such value."""
+    if not NAME.match(name):
+        raise Bad("invalid profile name %r" % name)
+    cc = backend_profiles()
+    try:
+        prof = cc._settings(name)
+        cred = cc._credential_path(name, prof, prof.get("AUTH", ""))
+    except cc.ProfileError as e:
+        raise Bad(str(e))
+    return {"cred": cred, "metered": flag(prof, "METERED"), "max": max_sessions(prof),
+            "limit": finite(prof.get("SPEND_LIMIT_USD")), "reserve": amount(prof, "SPEND_RESERVE_USD", 1.0),
+            "unknown": amount(prof, "SPEND_UNKNOWN_USD", 1.0), "cooldown": amount(prof, "COOLDOWN", 300.0)}
+
+
+def readable(path):
+    """A credential's file is readable (its content is never read here); no credential (AUTH=none) is readable."""
+    return path is None or (os.path.isfile(path) and os.access(path, os.R_OK))
+
+
+def values(en):
+    """One profile's ledger entry, checked, with its amounts and times as numbers. ValueError when a value is not of the
+    record's shape, which makes the whole ledger corrupt (T06-AC-12): a reservation or an amount that is not a number
+    must never be read as zero."""
+    def amt(key, default=None):
+        v = en.get(key)
+        if v is None:
+            return default
+        x = number(v)
+        if x is None:
+            raise ValueError(key)
+        return x
+    wins = en.get("windows", {})
+    if not isinstance(wins, dict):
+        raise ValueError("windows")
+    for w in wins.values():
+        if not isinstance(w, dict) or number(w.get("resetsAt")) is None or number(w.get("utilization")) is None:
+            raise ValueError("window")
+        if "observed" in w and number(w["observed"]) is None:
+            raise ValueError("observed")
+    claims = en.get("claims", {})
+    if not isinstance(claims, dict):
+        raise ValueError("claims")
+    for cl in claims.values():
+        if not isinstance(cl, dict) or number(cl.get("time")) is None or number(cl.get("reserve")) is None \
+                or cl["reserve"] < 0:
+            raise ValueError("claim")
+    ended = en.get("ended", [])
+    if not isinstance(ended, list) or any(not isinstance(e, dict) or number(e.get("reserve")) is None
+                                          or e["reserve"] < 0 for e in ended):
+        raise ValueError("ended")
+    hold = en.get("balance_hold", False)
+    if not isinstance(hold, bool):
+        raise ValueError("balance_hold")
+    samples = en.get("samples5h", [])
+    if not isinstance(samples, list):
+        raise ValueError("samples5h")
+    return {"settled_usd": amt("settled_usd", 0.0), "unknown_usd": amt("unknown_usd", 0.0),
+            "cooldown_until": amt("cooldown_until"), "provider_cap_usd": amt("provider_cap_usd"),
+            "balance_usd": amt("balance_usd"), "balance_hold": hold, "windows": wins, "claims": claims,
+            "ended": ended,
+            "samples": [s for s in samples if isinstance(s, list) and len(s) >= 3
+                        and all(number(x) is not None for x in s[:3])]}
+
+
+def load(state):
+    """(the ledger, its status): ok; new (neither the ledger nor its marker: a first use); lost (the marker without the
+    ledger: deleted after it was written); bad (unreadable or corrupt). Any status but ok comes with an empty record."""
+    empty = {"profiles": {}}
+    path = os.path.join(state, LEDGER)
+    if not os.path.lexists(path):
+        return empty, ("lost" if os.path.lexists(os.path.join(state, MARKER)) else "new")
+    try:
+        with open(path, encoding="utf-8") as f:
+            led = json.load(f)
+        if not isinstance(led["profiles"], dict):
+            raise ValueError("profiles")
+        for en in led["profiles"].values():
+            values(en)
+        return led, "ok"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return empty, "bad"
+
+
+def write(state, led):
+    """The ledger replaced atomically from a temporary file in its folder (OSError when that cannot be done)."""
+    fd, tmp = tempfile.mkstemp(prefix="capacities.", suffix=".tmp", dir=state)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(led, f, indent=1, sort_keys=True)
+        os.replace(tmp, os.path.join(state, LEDGER))
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def mark(state):
+    with open(os.path.join(state, MARKER), "w", encoding="utf-8"):
+        pass
+
+
+def lock(state):
+    """The exclusive lock on state/capacities.lock: its descriptor, or None when it cannot be taken (the record is then
+    read only: a metered profile starts nothing, a non-metered one proceeds without a record)."""
+    try:
+        fd = os.open(os.path.join(state, LOCK), os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def accounting(state, fd):
+    """(the ledger, whether it can be written under the lock, why a metered profile cannot start on it or None). A first
+    use creates the ledger, then its marker, under the lock (T06-AC-12)."""
+    led, st = load(state)
+    if st == "new" and fd is not None:
+        try:
+            led = {"profiles": {}}
+            write(state, led)
+            mark(state)
+            st = "ok"
+        except OSError:
+            st = "uncreated"
+    if st == "ok" and fd is not None and not os.path.lexists(os.path.join(state, MARKER)):
+        try:
+            mark(state)   # the ledger without its marker (a marker write that failed earlier): written now
+        except OSError:
+            pass
+    why = {"new": "is not initialized (its state folder cannot be locked)", "uncreated": "cannot be created",
+           "lost": "is missing after its initialization marker was written", "bad": "is unreadable or corrupt"}.get(st)
+    if st == "ok" and fd is None:
+        why = "cannot be written (its state folder cannot be locked)"
+    return led, st == "ok" and fd is not None, why
+
+
+def live_pid(pidfile):
+    """True when the pid in a session.pid names a live process whose command line has run-session.sh (turn.py's rule)."""
+    try:
+        with open(pidfile, encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        if pid <= 1:
+            return False
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            return b"run-session.sh" in f.read()
+    except (OSError, ValueError, OverflowError):
+        return False
+
+
+def live_count(state, name, claims):
+    """The live sessions of a profile, each counted once: a unit folder's live session.pid whose profile file names it,
+    and each claim whose session has started (a probe's or a pickup run's folder is none of the unit kinds)."""
+    found = set()
+    for kind in KINDS:
+        for pidf in glob.glob(os.path.join(glob.escape(state), "*", kind, "*", "session.pid")):
+            if usage.profile_file(os.path.dirname(pidf)) == name and live_pid(pidf):
+                found.add(folder(os.path.dirname(pidf)))
+    found.update(folder(k) for k in claims if live_pid(os.path.join(k, "session.pid")))
+    return len(found)
+
+
+def pending(claims, key, now, gap):
+    """The claims that hold a start slot: not the one being made, no live session yet, and made less than the start gap
+    ago (T06-AC-6)."""
+    return sum(1 for k, cl in claims.items()
+               if k != key and now - cl["time"] < gap and not live_pid(os.path.join(k, "session.pid")))
+
+
+def view(name, c, key=None, priority=False):
+    """(the record fields of profile NAME at c's time, the reasons it cannot be selected now, the reservation a selection
+    of it makes). key: the claim being made, which is not counted against itself (a unit holds one reservation).
+    priority passes the soft holds and nothing else (T06-AC-5)."""
+    v = values(c.led["profiles"].get(name) or {})
+    try:
+        s, perr = settings(name), None
+    except Bad as e:
+        s, perr = None, str(e)
+    wins = {w: dict(r) for w, r in v["windows"].items()}
+    for w, r in (c.readings.get(name) or {}).items():
+        # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
+        if number(r["resetsAt"]) is not None and number(r["utilization"]) is not None:
+            usage.merge(wins, w, r)
+    samples = usage.window_samples(wins, v["samples"], c.now)
+    hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
+    if v["balance_hold"]:
+        hard.append("balance hold")
+    cool = v["cooldown_until"]
+    cool_on = cool is not None and cool > c.now
+    claims = v["claims"]
+    running = live_count(c.state, name, claims)
+    waiting = pending(claims, key, c.now, c.gap)
+    reserved = sum(cl["reserve"] for k, cl in claims.items() if k != key) + sum(e["reserve"] for e in v["ended"])
+    expo = v["settled_usd"] + v["unknown_usd"] + reserved
+    cred = s is not None and readable(s["cred"])
+    metered = s is not None and s["metered"]
+    refuse = []
+    if s is None:
+        refuse.append(perr)
+    elif not cred:
+        refuse.append("credential missing or unreadable")
+    refuse += hard
+    if soft and not priority:
+        refuse += soft
+    if cool_on:
+        refuse.append("cooldown until %d" % cool)
+    if s is not None and s["max"] is not None and running + waiting >= s["max"]:
+        refuse.append("session cap %d reached: %d running, %d pending" % (s["max"], running, waiting))
+    if metered:
+        limit = s["limit"]
+        if c.acct is not None:
+            refuse.append("capacities.json %s" % c.acct)
+        elif limit is None:
+            refuse.append("no finite SPEND_LIMIT_USD")
+        else:
+            for what, cap in (("provider cap", v["provider_cap_usd"]), ("balance", v["balance_usd"])):
+                if cap is not None and cap < limit:
+                    refuse.append("%s %.2f is below the admission budget %.2f" % (what, cap, limit))
+            if expo + s["reserve"] > limit + TOL:
+                refuse.append("admission budget %.2f: exposure %.2f plus reserve %.2f" % (limit, expo, s["reserve"]))
+    fields = {"windows": wins, "samples5h": samples, "hard": bool(hard), "soft": soft,
+              "available": cred and not hard and not cool_on, "cooldown_until": cool, "running": running,
+              "max_sessions": s["max"] if s else None, "metered": metered, "settled_usd": v["settled_usd"],
+              "reserved_usd": reserved, "unknown_usd": v["unknown_usd"], "exposure_usd": expo,
+              "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
+              "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"]}
+    return fields, refuse, (s["reserve"] if metered else 0.0)
+
+
+def refresh(c, names):
+    """Each named profile's record as of c's time, into the ledger in memory; the caller writes it."""
+    for name in names:
+        c.led["profiles"].setdefault(name, {}).update(view(name, c)[0])
+
+
+def select(a, c, writable, state):
+    """The first eligible profile of --profiles claims the selection under --claim and is the output; else "none: " and
+    each refused profile's reasons (T06-AC-4 to -6, -10, -12)."""
+    names = [n for n in a.profiles.split(",") if n]
+    refused, chosen = [], None
+    for name in names:
+        fields, why, reserve = view(name, c, a.claim, a.priority)
+        if fields["metered"] and c.acct is not None:
+            say("capacity: %s: not eligible, capacities.json %s; it starts nothing until it is readable" % (name, c.acct))
+        if why:
+            refused.append("%s: %s" % (name, "; ".join(why)))
+            continue
+        if not writable:   # a non-metered profile proceeds without the record
+            chosen = name
+            break
+        c.led["profiles"].setdefault(name, {}).setdefault("claims", {})[a.claim] = {"time": c.now, "reserve": reserve}
+        refresh(c, names)
+        try:
+            write(state, c.led)
+        except OSError:
+            c.led["profiles"][name]["claims"].pop(a.claim, None)
+            if fields["metered"]:
+                refresh(c, names)
+                say("capacity: %s: not eligible, capacities.json cannot be written; it starts nothing until it can be"
+                    % name)
+                refused.append("%s: capacities.json cannot be written" % name)
+                continue
+        chosen = name
+        break
+    if chosen is None and writable:
+        refresh(c, names)
+        try:
+            write(state, c.led)
+        except OSError:
+            pass
+    if chosen is not None:
+        return chosen
+    return "none: " + ("; ".join(refused) if refused else "no profile given")
+
+
+def cooldown_of(name):
+    try:
+        return settings(name)["cooldown"]
+    except Bad:
+        return 300.0
+
+
+def settle(en, a, c):
+    """A session's outcome (T06-AC-5, -10, -11). A result releases the claim's reservation; a reported cost that is a
+    finite number is spent, and any other basis is charged SPEND_UNKNOWN_USD as unknown, never as zero. A session that
+    ended with no result keeps its reservation as exposure (it is never released, not even by a later selection of the
+    same unit) and is charged SPEND_UNKNOWN_USD. A profile that is not metered has no spend record: only its claim goes."""
+    claim = en.get("claims", {}).pop(a.claim, None)
+    try:
+        s = settings(a.profile)
+    except Bad:
+        s = None   # settings that cannot be read: charged as a metered profile's unknown (fails closed)
+    if s is not None and not s["metered"]:
+        return
+    v = values(en)
+    if a.basis == "none":
+        if claim is not None:
+            en.setdefault("ended", []).append({"claim": a.claim, "time": c.now, "reserve": claim["reserve"]})
+        en["unknown_usd"] = v["unknown_usd"] + (s["unknown"] if s else 1.0)
+        return
+    cost = finite(a.cost) if a.basis == "reported" else None
+    if cost is not None and cost >= 0:
+        en["settled_usd"] = v["settled_usd"] + cost
+    else:
+        en["unknown_usd"] = v["unknown_usd"] + (s["unknown"] if s else 1.0)
+
+
+def change(a, c, writable, state):
+    """release, settle, hold, provider or refresh: one profile's record changes and is written (T06-AC-4, -10, -13 to -15).
+    Exit 0, or 1 when nothing could be recorded."""
+    if not writable:
+        say("capacity: %s: capacities.json %s; nothing is recorded" % (a.profile, c.acct))
+        return 1
+    en = c.led["profiles"].setdefault(a.profile, {})
+    if a.command == "release":
+        en.get("claims", {}).pop(a.claim, None)
+    elif a.command == "settle":
+        settle(en, a, c)
+    elif a.command == "hold":
+        if a.kind == "balance":
+            en["balance_hold"] = True
+        else:
+            en["cooldown_until"] = a.until if a.until is not None else c.now + cooldown_of(a.profile)
+    elif a.command == "provider":
+        if a.cap is not None:
+            en["provider_cap_usd"] = a.cap
+        if a.balance is not None:
+            en["balance_usd"] = a.balance
+    elif a.command == "refresh":
+        en["balance_hold"] = False
+        en["cooldown_until"] = None
+    fields, why, _ = view(a.profile, c)
+    en.update(fields)
+    try:
+        write(state, c.led)
+    except OSError as e:
+        say("capacity: %s: capacities.json cannot be written (%s)" % (a.profile, e.strerror or e))
+        return 1
+    if a.command == "refresh":
+        say("capacity: %s refreshed, balance hold and cooldown cleared; %s"
+            % (a.profile, "still refused: " + "; ".join(why) if why else "eligible again"))
+    return 0
+
+
+def run(a, now, state):
+    """(the output line or None, the exit status) of one command, under the lock."""
+    try:
+        os.makedirs(state, exist_ok=True)
+    except OSError:
+        pass   # a state folder that cannot be made: nothing is locked or written, and a metered profile starts nothing
+    readings = usage.readings(state, now)
+    fd = lock(state)
+    try:
+        led, writable, acct = accounting(state, fd)
+        c = types.SimpleNamespace(
+            now=now, state=state, led=led, acct=acct, readings=readings, gap=start_gap(),
+            lim5=float(os.environ.get("USAGE_5H_LIMIT", "0.90")),
+            margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
+            pace7=os.environ.get("USAGE_7D_PACE") == "1")
+        if a.command == "select":
+            return select(a, c, writable, state), 0
+        return None, change(a, c, writable, state)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def finite_arg(s):
+    x = finite(s)
+    if x is None:
+        raise argparse.ArgumentTypeError("not a finite number: %r" % s)
+    return x
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="capacity.py")
+    ap.add_argument("--now", type=finite_arg, help="the time the decisions are made at (default: the clock's)")
+    sub = ap.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("select", help="the first eligible profile, claimed under --claim")
+    s.add_argument("--profiles", required=True, help="the profiles in the order to try")
+    s.add_argument("--claim", required=True, help="the unit's folder: the claim's key")
+    s.add_argument("--priority", action="store_true", help="a soft hold does not refuse")
+    r = sub.add_parser("release", help="drop a claim and its reservation (a failed turn or start)")
+    r.add_argument("--profile", required=True)
+    r.add_argument("--claim", required=True)
+    t = sub.add_parser("settle", help="a session's result: its cost is spent, or it is charged as unknown")
+    t.add_argument("--profile", required=True)
+    t.add_argument("--claim", required=True)
+    t.add_argument("--basis", required=True, choices=("reported", "unknown", "none"))
+    t.add_argument("--cost", help="the result's cost in USD (reported only)")
+    h = sub.add_parser("hold", help="a provider-error cooldown, or a balance hold")
+    h.add_argument("--profile", required=True)
+    h.add_argument("--kind", required=True, choices=("cooldown", "balance"))
+    h.add_argument("--until", type=finite_arg, help="the cooldown's end in epoch seconds (default: now + COOLDOWN)")
+    pv = sub.add_parser("provider", help="the provider's own cap and balance, recorded beside the admission budget")
+    pv.add_argument("--profile", required=True)
+    pv.add_argument("--cap", type=finite_arg)
+    pv.add_argument("--balance", type=finite_arg)
+    f = sub.add_parser("refresh", help="clear a balance hold and a cooldown")
+    f.add_argument("--profile", required=True)
+    a = ap.parse_args()
+    now = a.now if a.now is not None else time.time()
+    data = os.path.abspath(os.environ.get("NOODLEBOT_DATA") or os.path.join(os.path.expanduser("~"), ".local/share/noodlebot"))
+    try:
+        out, rc = run(a, now, os.path.join(data, "state"))
+    except Exception as e:   # the reason on stderr and exit 1: a crash starts nothing, as a refusal does
+        print("capacity.py: %s" % e, file=sys.stderr)
+        return 1
+    if out is not None:
+        print(out)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

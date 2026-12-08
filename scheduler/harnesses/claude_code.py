@@ -435,8 +435,10 @@ def _translate(line, profile=None, offset=None):
         cost_ok = _num(cost)
         turns_ok = isinstance(turns, int) and _num(turns) and turns >= 0
         text = r.strip() if isinstance(r, str) and r.strip() else None
+        # T06-AC-11: the stream's cost is the authoritative one when it gives a finite number; a result without one has an
+        # unknown basis, which the capacity record charges at SPEND_UNKNOWN_USD and never settles
         out.append({"t": t, "type": "result", "subtype": st, "text": text, "cost": cost if cost_ok else None,
-                    "turns": turns if turns_ok else None,
+                    "cost_basis": "reported" if cost_ok else "unknown", "turns": turns if turns_ok else None,
                     "limit": LIMIT_RE.search(str(r or "") + " " + str(st or "")) is not None})
     return out or [{"t": t, "type": "other"}]
 

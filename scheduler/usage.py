@@ -182,6 +182,48 @@ def view(ents, reading, prof, now):
     return en["windows"], en["samples5h"]
 
 
+def projection(five, samples, now):
+    """The 5-hour window's utilization at its reset: its utilization plus the burn rate of its samples in the last 30
+    minutes, or of the whole window so far when there are too few (capped at 9.99)."""
+    u, left = five["utilization"], five["resetsAt"] - now
+    recent = [s for s in samples if s[0] >= now - 1800]
+    if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 300:
+        rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
+    else:
+        elapsed = max(FIVE_H - left, 600)
+        rate = u / elapsed
+    return min(u + max(rate, 0) * left, 9.99)
+
+
+def holds(win, samples, now, lim5, margin7, pace7):
+    """The holds on one profile's windows at now, as usage.py and capacity.py both read them (T06-AC-2): (hard, soft,
+    why, proj, pace). hard: a window's own status is not "allowed" (rejected, or a 5-hour allowed_warning; a 7-day
+    allowed_warning is no hold), which refuses priority starts too. soft: the 5-hour projection past lim5, and with
+    pace7 the 7-day window more than the margin ahead of an even pace; priority starts may pass these. why: the summary
+    lines; proj and pace: the 5-hour projection and the week's elapsed share, None when that window is not current."""
+    hard, soft, why, proj, pace = [], [], [], None, None
+    for name, w in win.items():
+        if name == "seven_day" and w["status"] == "allowed_warning":
+            continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
+        if w["resetsAt"] > now and w["status"] != "allowed":
+            hard.append("%s window %s" % (name.replace("_", "-"), w["status"]))
+    five = win.get("five_hour")
+    if five and five["resetsAt"] > now:
+        u = five["utilization"]
+        proj = projection(five, samples, now)
+        why.append("5-hour %.0f%%, projected %.0f%% at its reset" % (u * 100, proj * 100))
+        if proj >= lim5:
+            soft.append("5-hour window projected to reach %.0f%% before it resets (limit %.0f%%)" % (proj * 100, lim5 * 100))
+    seven = win.get("seven_day")
+    if seven and seven["resetsAt"] > now:
+        pace = min(max(1 - (seven["resetsAt"] - now) / WEEK, 0), 1)
+        why.append("7-day %.0f%% at %.0f%% of the week" % (seven["utilization"] * 100, pace * 100))
+        if pace7 and seven["utilization"] > pace + margin7:
+            soft.append("7-day window %.0f%% used at %.0f%% of the week (more than %.0f%% ahead of pace)"
+                        % (seven["utilization"] * 100, pace * 100, margin7 * 100))
+    return hard, soft, why, proj, pace
+
+
 def lock(root):
     """Take the exclusive lock on <state-root>/usage.lock: the ledger's read-modify-write is serialized across
     repository loops (S18-AC-15). The caller closes the fd, releasing the lock after the replace."""
@@ -229,38 +271,12 @@ def main():
         ents = entries(prev)
         win, samples = view(ents, readings(root, now), prof, now)
 
-        hold, why, proj, hard = [], [], None, False
-        for name, w in win.items():
-            if name == "seven_day" and w["status"] == "allowed_warning":
-                continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
-            if w["resetsAt"] > now and w["status"] != "allowed":
-                hold.append("%s window %s" % (name.replace("_", "-"), w["status"]))
-                hard = True   # a window's own status is not allowed (rejected, or a 5-hour allowed_warning); only the 5-hour projection and 7-day pace are soft
-        five = win.get("five_hour")
-        if five and five["resetsAt"] > now:
-            u, left = five["utilization"], five["resetsAt"] - now
-            recent = [s for s in samples if s[0] >= now - 1800]
-            if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 300:
-                rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
-            else:
-                elapsed = max(FIVE_H - left, 600)
-                rate = u / elapsed
-            proj = min(u + max(rate, 0) * left, 9.99)
-            why.append("5-hour %.0f%%, projected %.0f%% at its reset" % (u * 100, proj * 100))
-            if proj >= lim5:
-                hold.append("5-hour window projected to reach %.0f%% before it resets (limit %.0f%%)" % (proj * 100, lim5 * 100))
-        seven = win.get("seven_day")
-        pace = None
-        if seven and seven["resetsAt"] > now:
-            pace = min(max(1 - (seven["resetsAt"] - now) / WEEK, 0), 1)
-            why.append("7-day %.0f%% at %.0f%% of the week" % (seven["utilization"] * 100, pace * 100))
-            if pace7 and seven["utilization"] > pace + margin7:
-                hold.append("7-day window %.0f%% used at %.0f%% of the week (more than %.0f%% ahead of pace)"
-                            % (seven["utilization"] * 100, pace * 100, margin7 * 100))
+        hard, soft, why, proj, pace = holds(win, samples, now, lim5, margin7, pace7)
+        hold = hard + soft
 
         state = {"updated": now, "windows": win, "samples5h": samples, "projected5h": proj, "weekElapsed": pace,
                  "hold": bool(hold), "reason": "; ".join(hold) if hold else "", "summary": "; ".join(why) or "no reading yet",
-                 **({"hard": hard} if hold else {}),
+                 **({"hard": bool(hard)} if hold else {}),
                  "profiles": ents,
                  "limits": {"five_hour": lim5, "seven_day_margin": margin7, "seven_day_pace": pace7}}
         replace(path, state)
