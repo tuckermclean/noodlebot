@@ -1401,7 +1401,7 @@ fbsay() { [ "${fb_said[$1]:-}" = "${2#*; }" ] || { say "$2"; fb_said[$1]=${2#*; 
 # anything is handed over, and node/<ID>/detached is removed once the node's worktree is back on the branch.
 # fbnew (set by tick_run) says which PRs have new feedback this tick.
 start_feedback() {
-	local t=$1 key=$2 n=$3 br=$4 saw=$5 d wt name skill cmd released list u ni pn=''
+	local t=$1 key=$2 n=$3 br=$4 saw=$5 d wt name skill cmd released list u ni pn='' ans blk ansed aline
 	if [ "$t" = node ]; then
 		scope_check "$key" "$key" "fbnode|$key|$n|$br" || return 1
 		d=$state/node/$key wt=$wtroot/$key name=$key skill=node
@@ -1492,12 +1492,24 @@ start_feedback() {
 	[ "$t" = node ] && [[ $br == node/$key-followup-* ]] && ! fu_branch "$d" >/dev/null && echo "$br" >"$d/FOLLOWUP"
 	ni=$(grep -c '^kind: ' "$d/FEEDBACK.md")
 	while read -r u; do list+="${list:+\n}- $(sedesc "$u")"; done < <(sed -n 's/^url: //p' "$d/FEEDBACK.md")
+	# a spec PR's start that released the owner's answer carries it: the template's @ANSWER@ line becomes a block written from
+	# ANSWER.md's lines by read, not by sed, so & | \ and @N@ in the answer stay as written; otherwise the line is deleted
+	ans=$(printf '%s\n' "$released" | sed -n "s/^released the owner's answer (\(.*\))\$/\1/p")
+	blk=$d/answer.block
+	ansed=(-e '/^@ANSWER@$/d')
+	if [ "$t" = spec ] && [ -n "$ans" ]; then
+		{ printf '%s\n' "The owner answered this run's earlier question, $d/answered/$ans-QUESTION.md. The owner's answer, every line of it as written, is the answer to apply in this run:" &&
+			while IFS= read -r aline || [ -n "$aline" ]; do printf '%s\n' "$aline"; done <"$d/answered/$ans-ANSWER.md"; } >"$blk" &&
+			ansed=(-e "/^@ANSWER@\$/{r $blk" -e 'd}') ||
+			{ rm -f "$blk"; fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
+	fi
 	site_sed
 	answers_sed "$br"
-	sed "${ssed[@]}" "${ased[@]}" -e "s|^@ITEMS@\$|${list:-- (none)}|" -e "s|@N@|$n|g" -e "s|@REPO@|$repo|g" -e "s|@DIR@|$(sedesc "$d")|g" -e "s|@WT@|$(sedesc "$wt")|g" \
+	sed "${ssed[@]}" "${ased[@]}" "${ansed[@]}" -e "s|^@ITEMS@\$|${list:-- (none)}|" -e "s|@N@|$n|g" -e "s|@REPO@|$repo|g" -e "s|@DIR@|$(sedesc "$d")|g" -e "s|@WT@|$(sedesc "$wt")|g" \
 		-e "s|@BR@|$(sedesc "$br")|g" -e "s|@FB@|$(sedesc "$d/FEEDBACK.md")|g" -e "s|@CMD@|$(sedesc "$cmd")|g" -e "s|@LOOP@|$here/loop.sh|g" \
 		-e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/unattended-feedback.md" >"$d/unattended.md" ||
-		{ fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
+		{ rm -f "$blk"; fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
+	rm -f "$blk"
 	unset "fb_said[$name]"
 	launch "$wt" "$d" "$cmd"
 	echo feedback >"$d/session.kind"
