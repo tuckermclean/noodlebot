@@ -133,6 +133,46 @@ world h; four h; s09decide h 501 note
 pk h run SCHED_SCOPE_ISSUES= >"$S20/h.out"
 ok "S20-AC-5: an empty setting: no run and no reply to any item" eval 'norun h && untouched h 13 501 && untouched h 14 502'
 
+# in-scope comments (thread 13) that the model decides onto an out-of-scope unit (A01, its question open) and an
+# out-of-scope bot PR (#29, node D04): refused, nothing written to either, the deterministic reply
+world g; pend g 501 13 home; pend g 505 13 home
+cp "$(s09st g)/pickup/pending/501.json" "$S20/g.501"; cp "$(s09st g)/pickup/pending/505.json" "$S20/g.505"
+tool script "$S09/g.small" '[{"item": 501, "action": "answer", "unit": "A01", "reason": "r"}, {"item": 505, "action": "feedback", "pr": 29, "reason": "r"}]'
+pk g run "$SC" >"$S20/g.out"
+gst=$(s09st g)
+refused() { grep -E "refused .*#c$1:" "$S20/$2.err" 2>/dev/null | grep -q 'out of the work scope'; }
+detreply() { is_ "$(tool samereply "$S20/g.$1" "$(fk g)" 13 "item $1.")" True; }
+ok "S20-AC-5: setup: one small-model call decided both in-scope comments" is_ "$(s09small g)" 1
+ok "S20-AC-5: an answer decided for an out-of-scope unit is refused as out of the work scope" refused 501 g
+ok "S20-AC-5: nothing is written to that unit (no ANSWER.md, no reaction)" eval '[ ! -e "$gst/node/A01/ANSWER.md" ] && [ "$(tool nreact "$(fk g)")" = 0 ]'
+ok "S20-AC-5: that comment gets the deterministic refusal reply" detreply 501
+ok "S20-AC-5: feedback decided for an out-of-scope bot PR is refused as out of the work scope" refused 505 g
+ok "S20-AC-5: nothing is written to that PR's unit (no FEEDBACK.md)" eval '[ ! -e "$gst/node/D04/FEEDBACK.md" ]'
+ok "S20-AC-5: that comment gets the deterministic refusal reply too" detreply 505
+ok "S20-AC-5: the two refusals are the thread's only replies" is_ "$(tool nbot "$(fk g)" 13)" 2
+
+# a run whose items go out of scope before its apply: the run folder as `run` leaves it before applying
+# (real comments on the thread: carrying out an answer reacts to its comment)
+world x; X1=$(s09comment x 13 "an answer"); X2=$(s09comment x 13 "a request"); pend x "$X1" 13 home; pend x "$X2" 13 home
+tool script "$S09/x.small" '[{"item": '"$X1"', "action": "answer", "unit": "H09", "reason": "r"}, {"item": '"$X2"', "action": "request", "title": "A late request", "reason": "r"}]'
+xst=$(s09st x); xr=$xst/pickup/20260602T100000Z
+mkdir -p "$xr"
+python3 -I -c 'import json, sys; json.dump([json.load(open(p)) for p in sys.argv[2:]], open(sys.argv[1], "w"))' \
+	"$xr/items.json" "$xst/pickup/pending/$X1.json" "$xst/pickup/pending/$X2.json"
+echo prompt >"$xr/prompt.md"
+env SCHED_HARNESS=fake FAKE_HARNESS_LOG="$S08/x.log" FAKE_HARNESS_SMALL_SCRIPT="$S09/x.small" \
+	python3 -I "$nb08/scheduler/harness.py" small-start "$xr" "$xr/prompt.md" </dev/null >"$xr/session.jsonl" 2>"$xr/session.stderr"
+# applyx <VAR=value>: `apply --run` of that folder (pk passes one command word, so it is spelled out)
+applyx() { env NOODLEBOT_DATA="$tmp/d-x" SCHED_HARNESS=fake "$1" python3 -I "$nb08/scheduler/pickup.py" --repo "fake:$(fk x)" --state "$xst" --owner owner \
+	--clone "$tmp/d-x/repos/x" --worktrees "$tmp/d-x/worktrees/x" --version 9.9 --signature SIG-9 apply --run "$xr" >>"$S20/x.out" 2>>"$S20/x.err"; }
+ok "S20-AC-5: the apply after the scope narrowed succeeds" applyx 'SCHED_SCOPE_ISSUES=14'
+ok "S20-AC-5: an item now out of scope is not carried out (no answer recorded, no issue opened)" eval \
+	'[ ! -e "$xst/node/H09/ANSWER.md" ] && [ -z "$(tool titled "$(fk x)" "A late request")" ] && [ "$(tool nreact "$(fk x)")" = 0 ]'
+ok "S20-AC-5: and is not replied to, and stays pending, not handled" eval 'untouched x 13 "$X1" && untouched x 13 "$X2"'
+ok "S20-AC-5: setup: the same run applied with the item in scope again succeeds" applyx "$SC"
+ok "S20-AC-5: setup: and then carries both out (so the run folder was a good one)" eval \
+	'[ -s "$xst/node/H09/ANSWER.md" ] && [ -n "$(tool titled "$(fk x)" "A late request")" ] && handled x "$X1" && handled x "$X2"'
+
 # ---- the loop ----
 # NOODLEBOT_NOW: the day of s09seed, so that the loop's report does not roll the log issue over (a comment on a closed
 # log issue gets report.py's own reply, not pickup's).

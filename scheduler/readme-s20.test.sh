@@ -45,6 +45,21 @@ has sec.one 'adopt' "S20-AC-9: the section covers an adoption"
 has sec.one 'Build( [A-Za-z<>]+)? issue' "S20-AC-9: the section says what a node's Build issue means for the scope"
 has sec.one 'queued' "S20-AC-9: the section says unrelated work stays queued"
 
+# A spec PR on any other branch: the loop names such a unit by its branch alone, so it has no home issue. One sentence or
+# table cell of the section says all of it: the other branch, no home issue, out of scope.
+tr '|.' '\n\n' <"$w/sec.one" >"$w/sec.parts"
+other='(another|any other|other) branch|branch other than|other than (a |an |its )?`?spec/triage-'
+if grep -iE -- "$other" "$w/sec.parts" | grep -iE 'no home|has none|have none' | grep -qiE 'out of (the )?(work )?scope'; then
+	pass "S20-AC-9: a spec PR on a branch other than spec/triage-<N>-* has no home issue and is out of scope"
+else
+	fail "S20-AC-9: the section does not say a spec PR on a branch other than spec/triage-<N>-* has no home issue and is out of scope"
+fi
+if [ -s "$w/sec.txt" ] && ! grep -iE 'branch|spec PR' "$w/sec.parts" | grep -qiE "(use|take|get|inherit|fall[s]? back (to|on))s? (its |the |that )?node('|’)?s"; then
+	pass "S20-AC-9: the section does not give such a spec PR's update its node's issue"
+else
+	fail "S20-AC-9: the section claims a spec PR's update on another branch uses its node's issue"
+fi
+
 echo "== S20-AC-9/S20-AC-10: Bootstrapping issue #319"
 if [ -s "$w/boot.txt" ]; then pass "S20-AC-9: the section has a \"Bootstrapping issue #319\" subsection"; else fail "S20-AC-9: no \"### Bootstrapping issue #319\" subsection in the Work scope section"; fi
 line 'SCHED_PROFILE=deepseek SCHED_SCOPE_ISSUES=319 scheduler/loops.sh start' "S20-AC-9: the exact launch command, on a line of its own"
