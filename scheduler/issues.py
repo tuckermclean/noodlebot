@@ -21,7 +21,6 @@ import argparse, json, os, sys, tempfile, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import forge   # the one interface to the code forge (G04)
-import scope   # the work scope: SCHED_SCOPE_ISSUES (S20)
 
 LABEL, DONE = "noodlebot", "noodlebot-triaged"
 
@@ -81,9 +80,15 @@ def main():
     a = p.parse_args()
     owner = a.owner or a.repo.split("/")[0]
     if a.cmd == "next":
+        allow = None
+        if a.scope is not None:
+            try:
+                import scope   # only when --scope is passed: an unset setting never needs it, so a copy without scope.py still runs
+            except ImportError as e:
+                raise RuntimeError("--scope needs scope.py next to issues.py (%s)" % e)
+            allow = scope.parse_value(a.scope)[0]
         f = forge.open(a.repo)
         issues = f.issue_list(label=LABEL, state="open", oldest_first=True)
-        allow = scope.parse_value(a.scope)[0] if a.scope is not None else None
         # allow: None = the option is absent (today's path, no scope consulted); [] = hold every candidate
         first, seen, ok = None, [], set()   # ok: the issues waiting for a triage, in scope
         for i in issues:
