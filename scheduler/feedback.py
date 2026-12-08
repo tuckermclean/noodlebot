@@ -13,11 +13,11 @@ comment, a CHANGES_REQUESTED review, a COMMENTED review with a body; not an appr
 that is only a thumbs-up (👍, :+1:, +1), a conversation comment whose first line is
 "Frozen lines approved at <7-40 hex>" (U05), anyone else's item or an owner comment recorded as an answer (its URL in
 ANSWER.md or answered/*-ANSWER.md of the PR's unit: node/<ID>/ or pr/<N>/).
---reviewer LOGIN (G13) adds the reviewer App's items to the owner's: a review by LOGIN (exactly, a bot) in state
-CHANGES_REQUESTED whose commit is the PR's head (column 3 of FILE), and the line comments posted with it (their `review` is its id,
-by LOGIN, not replies); nothing else of LOGIN's and no other bot's item. --rounds-max M counts the sets handed over (`mark N`) that
-hold only the reviewer's items in DIR/feedback/N.rounds (one line, the count); a set holding an owner item sets it to 0 and removes
-DIR/feedback/N.held. At M the reviewer's items are left out (no record advance) and N.held gets "head <sha>" and "rounds <count>".
+--reviewer LOGIN (G13) adds the reviewer App's items to the owner's: a review by LOGIN (exactly, a bot) in state CHANGES_REQUESTED whose commit is the PR's head
+(column 3 of FILE), and the line comments posted with it (their `review` is its id, by LOGIN, not replies); nothing else of LOGIN's and no other bot's item.
+--rounds-max M counts the sets handed over (`mark N`) holding only the reviewer's items in DIR/feedback/N.rounds (one line, the count); a set with an owner item sets
+it to 0 and removes DIR/feedback/N.held. A positive M caps: at M the reviewer's items are left out (no record advance) and N.held gets "head <sha>" and "rounds
+<count>"; M 0 or less, or no --rounds-max, means no cap; the loop passes SCHED_REVIEW_ROUNDS (default 3); the owner decides the 0 case (PR open question 1).
 The record DIR/feedback/N holds the newest conversation, line and review ID handed to a session. A PR with
 feedback newer than it prints "<N> <branch>" on stdout and gets DIR/feedback/N.md (the FEEDBACK.md: PR, branch and
 per item kind, id, url, author, time, body, and for a line comment file, line, thread); `mark N` advances the record

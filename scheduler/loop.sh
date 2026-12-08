@@ -12,9 +12,9 @@
 # FEEDBACK.md. Feedback sessions count toward SCHED_MAX.
 # Reviewer feedback (G13): with the file ~/.config/noodlebot/reviewer-login (read at each feedback.py run; its first line is the
 # reviewer App's login) feedback.py also gets --reviewer LOGIN, so the reviewer's REQUEST_CHANGES review at a bot PR's current
-# head and its inline comments start a feedback session too, and --rounds-max from SCHED_REVIEW_ROUNDS (default 3): after that
-# many feedback sessions on a PR started by the reviewer alone (feedback/<N>.rounds), its later reviews wait for an owner item
-# (feedback/<N>.held). Without the file nothing changes.
+# head and its inline comments start a feedback session too, and --rounds-max from SCHED_REVIEW_ROUNDS (default 3): a positive value caps:
+# after that many feedback sessions on a PR started by the reviewer alone (feedback/<N>.rounds), its later reviews wait for an owner item
+# (feedback/<N>.held); 0 or less means no cap, and the owner decides the 0 case (PR open question 1). Without the file nothing changes.
 #   tmux new -d -s sched ~/gitrepos/noodlebot/scheduler/loop.sh [owner/name]   (default tuckermclean/themonolith)
 # One loop per repository, each with its own lock, state and status issue.
 #   touch ~/STOP          (every loop exits within seconds; running sessions keep going)
@@ -55,7 +55,7 @@
 #                            visibility (public, private or unknown: the repository's, asked at start and again while unknown),
 #                            site.log (stderr of the status-site publish step);
 #                            answered/ keeps released questions, spec PRs and finished FEEDBACK.md;
-#                            feedback/ (feedback.py's record per PR: N, N.md, N.next); FEEDBACK.md in a unit's folder holds the
+#                            feedback/ (feedback.py's record per PR: N, N.md, N.next; N.rounds, the count of reviewer-only sets since the last owner set; N.held, the hold at the rounds cap); FEEDBACK.md in a unit's folder holds the
 #                            feedback handed to its session and not yet answered; session.kind says "feedback" for such a session;
 #                            node/<ID>/detached names the branch the loop detached its idle worktree from for an update (start_node and a node's feedback put it back);
 #                            issue/<N>/ (a triage) and pr/<N>/ (an update of a spec PR or a node PR, or a spec-PR feedback: also from, done,
