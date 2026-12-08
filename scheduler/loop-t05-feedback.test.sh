@@ -10,7 +10,7 @@ exec </dev/null
 
 for t in fba fbb; do
 	t5new $t "F01:11"
-	[ $t = fba ] && t5issue $t 11 noodlebot-priority || t5issue $t 11 ""
+	[ $t = fba ] && t5issue $t 11 noodlebot-priority-no-throttle || t5issue $t 11 ""
 	t5branch $t F01
 	t5file $t node/F01/FEEDBACK.md "PR: 50"
 	printf '50 node/F01-u-F01 oid50 true MERGEABLE\n' >"$T5/$t/forge/open.tsv"
@@ -19,14 +19,14 @@ done
 for t in fba fbb; do t5loop $t; done
 
 # a priority start line of the unit, whatever it calls the unit
-t5anyprio() { grep -q 'priority start despite' "$(t5log "$1")" 2>/dev/null; }
+t5anyprio() { grep -q 'no-throttle start despite' "$(t5log "$1")" 2>/dev/null; }
 
 for t in fba fbb; do
 	t5ok $t "T05-AC-5 setup ($t): the throttle engages" wait_until 15 grep -q "throttle engaged" "$(t5log $t)"
 done
 
 t5ok fba "T05-AC-5: a feedback session of a node PR whose node resolves a priority issue starts while the throttle holds (fb50)" wait_until 15 t5ran fba fb50
-t5ok fba "T05-AC-5: its start is in the status log with a priority start line" wait_until 15 t5anyprio fba
+t5ok fba "T05-AC-5: its start is in the status log with a no-throttle start line" wait_until 15 t5anyprio fba
 
 for t in fbb fba; do wait_ticks 3 "$(t5state $t)"; done
 t5ok fbb "T05-AC-5: the same feedback session with no priority does not start within 3 ticks" t5notran fbb fb50

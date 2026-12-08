@@ -14,7 +14,7 @@ exec </dev/null
 
 for t in rsa rsb rsc; do
 	t5new $t "N01:0"
-	[ $t = rsc ] && t5issue $t 11 "" || t5issue $t 11 noodlebot-priority 2026-11-30T09:00:00Z
+	[ $t = rsc ] && t5issue $t 11 "" || t5issue $t 11 noodlebot-priority-no-throttle 2026-11-30T09:00:00Z
 	t5soft7 $t
 	sd=$(t5state $t)/pr/7; mkdir -p "$sd" "$T5/$t/data/worktrees/$t/pr-7"
 	reset=$(($(date +%s) - 300))
@@ -30,14 +30,14 @@ for t in rsa rsb rsc; do
 done
 for t in rsa rsb rsc; do t5loop $t; done
 
-t5anyprio() { grep -q 'priority start despite' "$(t5log "$1")" 2>/dev/null; }
+t5anyprio() { grep -q 'no-throttle start despite' "$(t5log "$1")" 2>/dev/null; }
 t5resumed() { grep -q 'resuming session' "$(t5log "$1")" 2>/dev/null; }
 for t in rsa rsb rsc; do
 	t5ok $t "T05 setup ($t): the throttle engages" wait_until 15 grep -q "throttle engaged" "$(t5log $t)"
 done
 t5ok rsa "T05 (resume, rsa): the idle session of a spec PR whose branch names priority issue #11 (open-prs.tsv) is resumed while the throttle holds" wait_until 15 t5resumed rsa
-t5ok rsa "T05 (resume, rsa): the status log has a priority start line" wait_until 15 t5anyprio rsa
-t5ok rsb "T05 (resume, rsb): the same with the branch from FEEDBACK.md only: it is resumed, with a priority start line" wait_until 15 sh -c "grep -q 'resuming session' '$(t5log rsb)' && grep -q 'priority start despite' '$(t5log rsb)'"
+t5ok rsa "T05 (resume, rsa): the status log has a no-throttle start line" wait_until 15 t5anyprio rsa
+t5ok rsb "T05 (resume, rsb): the same with the branch from FEEDBACK.md only: it is resumed, with a no-throttle start line" wait_until 15 sh -c "grep -q 'resuming session' '$(t5log rsb)' && grep -q 'no-throttle start despite' '$(t5log rsb)'"
 wait_ticks 3 "$(t5state rsc)"
 t5ok rsc "T05 (resume, control): the same session with no priority is not resumed within 3 ticks" sh -c "! grep -q 'resuming session' '$(t5log rsc)'"
 t5ok rsc "T05 (resume, control): and the status log has no priority start line" t5noprio rsc
