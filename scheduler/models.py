@@ -45,13 +45,14 @@ def load_profile(name):
     except (OSError, ValueError) as e:
         raise Unreadable("profile %s: cannot read %s: %s" % (name, path, getattr(e, "strerror", None) or e))
     settings = {}
-    for line in text.splitlines():
+    for n, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         k, sep, v = line.partition("=")
         if not sep:
-            raise Unreadable("profile %s: %s is not a KEY=value line: %r" % (name, path, line))
+            # the line's text is never printed (SPEC principle 4): a key pasted into a profile must not reach a log
+            raise Unreadable("profile %s: %s line %d is not a KEY=value line" % (name, path, n))
         k = k.strip()
         if k in PROFILE_KEYS:
             settings[k] = v.strip()
