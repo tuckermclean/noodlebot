@@ -28,6 +28,14 @@ printf 'fake-fs 100000000 50000000 1048576 50%% %s\n' "$2"
 exit 0
 EOF2
 chmod +x "$T5/dp/bin/df"
+# slice 3's background housekeeping run prunes and lists images: a fake podman (every call recorded), never the real one
+sed "s|@C@|$T5/dp|" >"$T5/dp/bin/podman" <<'EOF2'
+#!/bin/sh
+echo "$*" >>"@C@/podman.log"
+case "$*" in "images --format json"*) echo '[]' ;; esac
+exit 0
+EOF2
+chmod +x "$T5/dp/bin/podman"
 # slice 3's background housekeeping run clears old buildah folders: keep it off the real /var/tmp
 mkdir -p "$T5/dp/buildtmp" && export SCHED_BUILD_TMP=$T5/dp/buildtmp || exit 1
 t5loop dp HOME="$h" SCHED_DISK_MIN_GB=5
