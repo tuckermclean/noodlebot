@@ -205,5 +205,36 @@ if [ $rc = 0 ] && [ "$(rel "$(uget "$root" five_hour observed)")" = T-600 ] && [
 	pass "T06-AC-2: usage.json keeps a window's observed after its log is gone, not the time of the run that found it gone"
 else fail "T06-AC-2: after its log is gone the window shows observed $(rel "$(uget "$root" five_hour observed)") and utilization $(uget "$root" five_hour utilization), want T-600 and 0.05: $out"; fi
 
+echo "== T06-AC-11: the result event carries cost_basis (reported or unknown)"
+# result_of <state dir>: "<cost_basis>|<cost>" of the session's result event, as harness.py events --no-write gives it.
+result_of() {
+	python3 -I "$src/harness.py" events --no-write "$1" 2>/dev/null | python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(e, dict) and e.get("type") == "result":
+        print("%s|%s" % (e.get("cost_basis"), e.get("cost")))
+        break
+else:
+    print("no result")
+'
+}
+cbroot=$tmp/cb; fresh "$cbroot"
+d=$cbroot/x/node/X1; mkdir -p "$d"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"cb-1","timestamp":"2026-11-09T09:00:00Z"}' \
+	'{"type":"result","subtype":"success","timestamp":"2026-11-09T09:00:10Z","result":"done","total_cost_usd":0.5,"num_turns":2,"is_error":false}' >"$d/session.jsonl"
+x=$(result_of "$d")
+case $x in reported\|0.5 | unknown\|0.5) pass "T06-AC-11: a result with a numeric cost carries a cost_basis of reported or unknown ($x)" ;;
+*) fail "T06-AC-11: the result event carries no cost_basis of reported or unknown (got $x)" ;; esac
+d=$cbroot/x/node/X2; mkdir -p "$d"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"cb-2","timestamp":"2026-11-09T09:01:00Z"}' \
+	'{"type":"result","subtype":"error_max_turns","timestamp":"2026-11-09T09:01:10Z","result":"stopped","num_turns":40,"is_error":true}' >"$d/session.jsonl"
+x=$(result_of "$d")
+case $x in reported\|None | unknown\|None) pass "T06-AC-11: a result with no cost carries a cost_basis of reported or unknown, and its cost is null ($x)" ;;
+*) fail "T06-AC-11: a result with no cost carries no cost_basis of reported or unknown (got $x)" ;; esac
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all usage T06 checks"

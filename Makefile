@@ -38,6 +38,7 @@ TESTS = \
 	scheduler/priority.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/usage-t06.test.sh \
+	scheduler/capacity.test.sh \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
