@@ -249,5 +249,19 @@ s24_sen "S24-AC-7: without the file the tester, the slice reviewer, the whole-no
 	"$nofile" "$neither" 'frontmatter' 'is used|are used|applies|apply|stands|stay|remain' 'parameter|model|effort' 'tester|reviewer|dispatch' \
 	'tester' 'slice reviewer' 'whole.node reviewer' 'resolution review'
 
+# --- Phrase checks (added after the third slice review, at 840192f): the roles of the no-file attempts, the retry rule, the budget
+# and the slice's SHAs are pinned as phrases of the node skill ---
+s24_sen "S24-AC-1: with no policy file attempts 1-3 use the agent definition's model and attempt 4 uses the strongest model (the two are not swapped)" "$nsk" \
+	"$nofile" 'attempts 1( to |[^a-z0-9]+)3 use the agent definition.s model' 'attempt 4 uses? the strongest model'
+s24_sen "S24-AC-5: a rung is never retried on another (a different) model, and no sentence says it is retried on the same model" "$nsk" \
+	'rung' 'never retried on (another|a different) model' '!retried on the same model'
+s24_sen "S24-AC-2: the budget is the number of rungs of implementer.ladder, with no 'plus one' or other addition" "$nsk" \
+	'budget|attempts' 'implementer' 'ladder' 'number of rungs|length|rungs' 'policy file|model policy' \
+	'number of rungs of implementer.ladder' '!plus one|[+] *1|one more'
+s24_sen "S24-AC-4: every attempt gets the SHA of every failed diff of the slice (the phrase, with the slice, not the attempt before)" "$nsk" \
+	'(every|each|all|any) (implementer )?attempts?' '(every|all) (earlier|previous|prior)|(earlier|previous|prior) findings' 'finding' 'sha' 'failed diff' \
+	'(not|never) (only|just|merely)|not the last|rather than (only )?(the )?last' 'slice' \
+	'sha of every failed diff of the slice'
+
 if [ "$fails" -gt 0 ]; then echo "$fails of $total checks failed"; exit 1; fi
 echo "all $total checks passed"
