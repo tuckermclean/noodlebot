@@ -207,7 +207,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_RAMP`, `SCHED_START_GAP` | `1`, the tick | The start queue: new sessions start one per gap across all loops (triages, updates and resumes first). `SCHED_RAMP=0` starts every ready unit at once. |
 | `SCHED_STARVE` | `21600` | A unit waiting longer than this (seconds) goes first. |
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
-| `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in. |
+| `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in: `claude-code` (the default, Claude Code on its own login) or `codex` (Codex on the owner's ChatGPT login, checked by `codex login status`, never an OpenAI API key). Under `codex`, role-dispatching sessions (node builds, updates and feedback) do not run yet: the loop starts none of them, and triage and adoption sessions run. |
 | `SCHED_PROFILE` | `anthropic` | The [inference profile](#inference-profiles) the sessions run under: its endpoint, credential and model aliases. Unset means the built-in `anthropic` profile. |
 | `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
@@ -589,7 +589,7 @@ volume filesystem that supports the overlay storage driver (not NFS). The image 
 | `scheduler/report.py`, `nbctl.py`, `api.py` | The daily log, the terminal client, the API. `status.sh` is the older terminal view, replaced by `nbctl.py status`. |
 | `scheduler/unattended*.md`, `pickup.md`, `limit-resume.md` | The prompts the sessions get. |
 | `scheduler/forge.py`, `forges/` | The forge interface and its GitHub backend (the fake forge for tests is in `scheduler/testdata/forge/`) ([`forges/README.md`](scheduler/forges/README.md)). |
-| `scheduler/harness.py`, `harnesses/` | The agent-harness interface and its Claude Code backend ([`harnesses/README.md`](scheduler/harnesses/README.md)). |
+| `scheduler/harness.py`, `harnesses/` | The agent-harness interface and its backends: Claude Code, and Codex (S25: on the ChatGPT login; not yet run for real, and without role-dispatching sessions) ([`harnesses/README.md`](scheduler/harnesses/README.md)). |
 | `plugin/` | The skills every session loads (`/noodlebot:node <ID>`, `/noodlebot:triage <issue>`, `/noodlebot:adopt`) and their agents. With Claude Code: `claude --plugin-dir ~/gitrepos/noodlebot/plugin`. |
 | `container/` | The image, `compose.yaml`, `k8s/`. |
 | `site/` | The status site's front end. |

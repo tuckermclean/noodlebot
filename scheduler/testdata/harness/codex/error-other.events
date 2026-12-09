@@ -1,0 +1,4 @@
+{"t": null, "type": "start", "session": "0197a1b2-c3d4-7e5f-8a6b-000000000006", "profile": "codex"}
+{"t": null, "type": "other"}
+{"t": null, "type": "result", "subtype": "error", "text": "stream disconnected before completion: error sending request for url", "cost": null, "turns": null, "limit": false}
+{"t": null, "type": "result", "subtype": "error", "text": "stream disconnected before completion: error sending request for url", "cost": null, "turns": null, "limit": false}

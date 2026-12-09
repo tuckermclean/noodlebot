@@ -48,6 +48,14 @@ if [ -n "$role" ] && [ -e "$pf" ]; then
 	export NOODLEBOT_MODELS=$mcopy NOODLEBOT_MODEL_ROLE=$role
 fi
 printf '%s\n' "$prof" >"$dir/profile"
+# S25 D6: the harness that runs this session (claude-code, codex or fake) is recorded in <state-dir>/harness before it
+# starts: for a start, and for a resume whose folder records none (no file, or an empty one). A resume keeps the harness
+# its folder records, so that the conversation goes on through the backend that started it, whatever SCHED_HARNESS is now.
+# The state folder's events, log-stat and resume read the session through that backend (no file: claude-code).
+hname=$(python3 -I "$here/harness.py" name) || { echo 2 >"$dir/session.rc"; exit 2; }
+if [ -z "$sid" ] || [ ! -s "$dir/harness" ]; then
+	printf '%s\n' "$hname" >"$dir/harness"
+fi
 # the unit's profiles record: one "<time> <profile>" line per attempt, appended before the harness starts, so that a
 # later read pairs each start event of the raw log with its attempt's profile, live or rebuilt (S18-AC-4, S18-AC-10).
 # profiles.pos holds the raw log's size at each attempt's start, one line per attempt, so that a start line is paired

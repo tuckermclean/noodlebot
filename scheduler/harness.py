@@ -1,24 +1,34 @@
 """scheduler/harness.py: the one interface through which the scheduler reaches the agent harness (S08).
 
-The backend is chosen by $SCHED_HARNESS (unset or "claude-code": harnesses/claude_code.py; "fake": the fake harness of
-testdata/harness/fake.py; any other name: a message on stderr and exit 2). Each operation of a backend is re-exported
-here as a function and as a CLI subcommand (name with "_" written "-"); the contract is in the header of fake.py and
-the operations are described in harnesses/README.md.
+The backend is chosen by $SCHED_HARNESS (unset or "claude-code": harnesses/claude_code.py; "codex": harnesses/codex.py;
+"fake": the fake harness of testdata/harness/fake.py; any other name: a message on stderr and exit 2). Each operation of
+a backend is re-exported here as a function and as a CLI subcommand (name with "_" written "-"); the contract is in the
+header of fake.py and the operations are described in harnesses/README.md. Before a start, a resume or a small start
+(the exec forms too), the PROVIDER_VARS of every backend are removed from this process's environment (S25 D5): no child
+inherits one of them, and a backend sets its own.
+
+The session's backend is recorded in its state folder (S25 D6): run-session.sh writes `harness.py name` to
+<state-dir>/harness before a start, and before a resume whose folder records none (a resume keeps the file it has), and
+small-start writes it before its run. The operations given a state folder (events, log-stat, resume, exec-resume) use the
+backend that file names; with no such file, or a name that is no backend, that is claude-code. record uses the selected
+backend for a start (as small-start does) and the folder's backend for a resume (append), the one its exec-resume ran.
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
-  harness.py resume <worktree> <state-dir> <session-id> <prompt>
+  harness.py resume <worktree> <state-dir> <session-id> <prompt>        (the state folder's backend)
   harness.py exec-start|exec-resume <pidfile> <the arguments of start|resume>   (run-session.sh's pipeline, stage 1)
   harness.py record <state-dir> fresh|append [<pidfile>]                             (run-session.sh's pipeline, stage 2)
   harness.py small-start <state-dir> <prompt-file>     (S09: one small-model, no-tools, one-turn session; exit code = its)
   harness.py small                                     (exit 0 and the small model's name when the backend has it; 1: not)
+  harness.py roles                                     (exit 0 when the backend dispatches role agents; 1: not)
+  harness.py name                                      (the selected backend's NAME: claude-code, codex or fake)
   harness.py skill-command <skill> <args> [shipped]
   harness.py matches <unit> <cmdline>
   harness.py match-pattern <unit>                      (matches as a grep -E pattern; exit 1: the backend has none)
-  harness.py preflight
+  harness.py preflight                                 (exit 2 when the backend refuses the selected profile, else 1)
   harness.py profile                                   (the resolved inference profile name: SCHED_PROFILE or anthropic)
-  harness.py events [--no-write] <state-dir>           (--no-write: translate in memory, create no file)
+  harness.py events [--no-write] <state-dir>           (the state folder's backend; --no-write: translate in memory, no file)
   harness.py capabilities
-  harness.py log-stat <state-dir>                      (the raw log: one JSON object with path, size, mtime)
+  harness.py log-stat <state-dir>                      (the state folder's backend: the raw log as one JSON object)
 """
 import importlib.util
 import json
@@ -29,24 +39,62 @@ sys.dont_write_bytecode = True   # the backends loaded below leave no __pycache_
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKENDS = {"claude-code": os.path.join(HERE, "harnesses", "claude_code.py"),
+            "codex": os.path.join(HERE, "harnesses", "codex.py"),
             "fake": os.path.join(HERE, "testdata", "harness", "fake.py")}
 
 
 _LOADED = {}
 
 
-def backend():
-    name = os.environ.get("SCHED_HARNESS") or "claude-code"
-    path = BACKENDS.get(name)
-    if path is None:
-        sys.stderr.write("harness.py: unknown harness %r (SCHED_HARNESS: %s)\n" % (name, ", ".join(sorted(BACKENDS))))
-        sys.exit(2)
-    if name not in _LOADED:   # loaded and compiled once per process, not once per call
-        spec = importlib.util.spec_from_file_location("harness_backend_" + name.replace("-", "_"), path)
+def _load(name):
+    """The backend called name, loaded and compiled once per process, not once per call."""
+    if name not in _LOADED:
+        spec = importlib.util.spec_from_file_location("harness_backend_" + name.replace("-", "_"), BACKENDS[name])
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         _LOADED[name] = mod
     return _LOADED[name]
+
+
+def backend():
+    name = os.environ.get("SCHED_HARNESS") or "claude-code"
+    if name not in BACKENDS:
+        sys.stderr.write("harness.py: unknown harness %r (SCHED_HARNESS: %s)\n" % (name, ", ".join(sorted(BACKENDS))))
+        sys.exit(2)
+    return _load(name)
+
+
+def state_backend(state_dir):
+    """The backend that ran the session of a state folder (S25 D6): the NAME in <state-dir>/harness. No such file, an
+    unreadable one or a name that is no backend: claude-code (the one harness before S25, whose folders have no file)."""
+    name = "claude-code"
+    if state_dir:
+        try:
+            with open(os.path.join(state_dir, "harness")) as f:
+                name = f.read().strip()
+        except (OSError, ValueError):
+            pass
+    return _load(name if name in BACKENDS else "claude-code")
+
+
+def _record_harness(state_dir):
+    """S25 D6: <state-dir>/harness gets the selected backend's NAME before the small-start run. A failure is said on stderr
+    and survived (the run's own events then read through the same backend when the file is missing, as before)."""
+    try:
+        with open(os.path.join(state_dir, "harness"), "w") as f:
+            f.write(name() + "\n")
+    except OSError as e:
+        sys.stderr.write("harness.py: cannot record the harness in %s: %s\n" % (state_dir, e.strerror or e))
+
+
+def _scrub_env():
+    """S25 D5: removes the PROVIDER_VARS of every backend from this process's environment, so that the child a backend
+    builds from it inherits none of them (a backend sets its own, from its profile). A backend file missing from this
+    copy of scheduler/ is skipped; a module without PROVIDER_VARS contributes nothing."""
+    for name, path in BACKENDS.items():
+        if os.path.exists(path):
+            for var in getattr(_load(name), "PROVIDER_VARS", ()):
+                os.environ.pop(var, None)
 
 
 def name():
@@ -76,6 +124,13 @@ def preflight():
     return backend().preflight()
 
 
+def preflight_refused():
+    """Whether the backend refuses the selected profile (S25 AC-5): preflight then exits 2, and 1 for any other failure.
+    A backend without profile_refused() refuses none."""
+    be = backend()
+    return bool(be.profile_refused()) if hasattr(be, "profile_refused") else False
+
+
 def profile():
     """The resolved inference profile name, or None after the backend wrote the reason to stderr (S18). A backend without
     the operation resolves the setting itself."""
@@ -84,16 +139,21 @@ def profile():
 
 
 def start(worktree, state_dir, prompt, system_prompt, plugin):
+    _scrub_env()
     return backend().start(worktree, state_dir, prompt, system_prompt, plugin)
 
 
 def resume(worktree, state_dir, session_id, prompt):
-    return backend().resume(worktree, state_dir, session_id, prompt)
+    _scrub_env()
+    return state_backend(state_dir).resume(worktree, state_dir, session_id, prompt)
 
 
 def small_start(state_dir, prompt):
     """One small-model, no-tools, one-turn session in the foreground (S09's pickup run): the raw stream on stdout, events
-    in <state-dir>/events.jsonl as start() writes them; returns the exit code. Not a capability of capabilities()."""
+    in <state-dir>/events.jsonl as start() writes them; returns the exit code. Not a capability of capabilities().
+    <state-dir>/harness gets the backend's name first (S25 D6)."""
+    _scrub_env()
+    _record_harness(state_dir)
     return backend().small_start(state_dir, prompt)
 
 
@@ -107,12 +167,19 @@ def small_model():
     return getattr(be, "SMALL_MODEL", None) or getattr(be, "NAME", "small")
 
 
-def events(state_dir, write=True, types=None):
-    """The normalised events of the session. write=False: for the readers that must not write into the state
-    directory (a backend without the argument writes its events file as it always does). types: only the events of
-    these types (a backend that takes the argument may skip the raw lines that cannot hold one; without it they are
-    filtered here)."""
+def roles_capable():
+    """Whether the backend's sessions may dispatch the repository's role agents (S25 D1). A backend without
+    roles_capable() has them. Not a line of capabilities(): the S08 tests pin those lists."""
     be = backend()
+    return bool(be.roles_capable()) if hasattr(be, "roles_capable") else True
+
+
+def events(state_dir, write=True, types=None):
+    """The normalised events of the session, through the backend of its state folder (state_backend). write=False: for
+    the readers that must not write into the state directory (a backend without the argument writes its events file as
+    it always does). types: only the events of these types (a backend that takes the argument may skip the raw lines
+    that cannot hold one; without it they are filtered here)."""
+    be = state_backend(state_dir)
     code = be.events.__code__   # its parameter names (inspect.signature costs ~20 ms of import at every call)
     params = code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
     kw = {}
@@ -128,8 +195,9 @@ def events(state_dir, write=True, types=None):
 
 def log_stat(state_dir):
     """{"path", "size", "mtime"} of the session's raw log (size and mtime None when it does not exist): for the readers
-    that show its size and age. A backend without log_stat has the raw log at <state-dir>/session.jsonl."""
-    be = backend()
+    that show its size and age. A backend without log_stat has the raw log at <state-dir>/session.jsonl. The backend is the
+    state folder's (state_backend)."""
+    be = state_backend(state_dir)
     if hasattr(be, "log_stat"):
         return be.log_stat(state_dir)
     path = os.path.join(state_dir, "session.jsonl")
@@ -160,9 +228,14 @@ def main(argv):
         # run-session.sh runs the session as `exec-X ... | record ...`, so that the agent CLI is a direct child of the
         # script: a backend with command() gets exec'd (this process becomes the agent), another one runs in-process
         pidfile, a = a[0], a[1:]
-        be, real = backend(), op[5:]
+        if op == "exec-resume":   # the state folder's backend (S25 D6): a = worktree, state dir, session id, prompt
+            be = state_backend(a[1] if len(a) > 1 else "")
+        else:
+            be = backend()
+        real = op[5:]
         if not hasattr(be, "command"):
             return main([real] + a)
+        _scrub_env()
         argv, env, cwd = be.command(real, *a)
         if argv is None:   # the profile refused the session: its reason is already on stderr
             return 2
@@ -177,7 +250,9 @@ def main(argv):
             sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e))
             return 127
     if op == "record" and len(a) in (2, 3):
-        be = backend()
+        # a resume's stream is recorded by the backend its folder records, the one its exec-resume ran (S25 D6); a start's by
+        # the selected one, which run-session.sh has just recorded in the folder
+        be = state_backend(a[0]) if a[1] == "append" else backend()
         if not hasattr(be, "record"):
             for chunk in iter(lambda: os.read(0, 65536), b""):
                 os.write(1, chunk)   # the backend writes its own events
@@ -200,7 +275,7 @@ def main(argv):
         msg = preflight()
         if msg:
             sys.stderr.write(msg + "\n")
-            return 1
+            return 2 if preflight_refused() else 1
         return 0
     if op == "profile" and not a:
         name = profile()
@@ -233,6 +308,11 @@ def main(argv):
         if not small_capable():
             return 1
         print(small_model())
+        return 0
+    if op == "roles" and not a:
+        return 0 if roles_capable() else 1
+    if op == "name" and not a:
+        print(backend().NAME)
         return 0
     if op == "log-stat" and len(a) == 1:
         print(json.dumps(log_stat(a[0])))

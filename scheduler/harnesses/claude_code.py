@@ -45,6 +45,11 @@ def capabilities():
     return list(CAPS)
 
 
+def roles_capable():
+    """The repository's role agents: node builds dispatch them, and Claude Code runs them (S25 D1)."""
+    return True
+
+
 def skill_command(skill, args, shipped=False):
     """/noodlebot:node B03, or /node B03 for a repository that ships its own skill."""
     return ("/%s %s" if shipped else "/noodlebot:%s %s") % (skill, args)
