@@ -11,8 +11,8 @@ exec </dev/null
 
 for t in caph; do
 	t5new $t "N01:20 P01:11 P02:12"
-	t5issue $t 11 noodlebot-priority 2026-11-30T09:00:00Z
-	t5issue $t 12 noodlebot-priority 2026-11-30T10:00:00Z
+	t5issue $t 11 noodlebot-priority-no-throttle 2026-11-30T09:00:00Z
+	t5issue $t 12 noodlebot-priority-no-throttle 2026-11-30T10:00:00Z
 	t5issue $t 20 ""
 done
 t5soft7 caph
@@ -24,7 +24,7 @@ t5waits_ge1() { [ "$(t5waits "$@")" -ge 1 ]; }
 t5ended() { grep -q "session $2 ended" "$(t5log "$1")" 2>/dev/null; }
 # SCHED_MAX, the throttle holding (soft)
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: the first priority node starts (P01)" wait_until 15 t5ran caph P01
-t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: its start is a priority start" wait_until 15 t5prio_has caph P01 '7-day window'
+t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: its start is a no-throttle start" wait_until 15 t5nt_has caph P01 '7-day window'
 wait_ticks 3 "$(t5state caph)"
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): the second priority node does not start with SCHED_MAX 1 full (no session of P02)" t5notran caph P02
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): nor does the node whose issue is not priority" t5notran caph N01
@@ -34,7 +34,7 @@ t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding) setup: P01's session ends and 
 t5freed=$(t5ticks caph)   # ticks begun when the loop has seen the session end (the slot is free); the first tick after it is tick t5freed+1
 wait_ticks 2 "$(t5state caph)"
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): at the first tick after the slot frees, P02 starts" t5ran caph P02
-t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): its start is a priority start" t5prio_has caph P02 '7-day window'
+t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): its start is a no-throttle start" t5nt_has caph P02 '7-day window'
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding): the node whose issue is not priority still has not started" t5notran caph N01
 
 t5ok caph "T05-AC-7 (SCHED_MAX, throttle holding), in ticks: P02 starts no later than the first tick after the slot frees (tick $((t5freed + 1)); started in tick $(t5startick caph P02))" t5tick_le caph P02 $((t5freed + 1))

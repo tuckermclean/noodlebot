@@ -26,6 +26,9 @@ ev "$tmp/s/a/node/X01/session.jsonl" 0.05 $r5 0.30 $r7
 ev "$tmp/s/b/issue/7/session.jsonl" 0.10 $r5 0.31 $r7
 echo 'not json' >>"$tmp/s/a/node/X01/session.jsonl"
 ev "$tmp/s/a/node/X01/session.jsonl" 0.08 $((r5 - 5 * 3600)) 0.20 $r7
+clock=$(date +%s)   # the real clock: usage.py reads only the logs whose mtime is within a week of it
+touch -d "@$((clock - 120))" "$tmp/s/a/node/X01/session.jsonl"   # X01's last writes came after b's: its log is the older
+touch -d "@$((clock - 60))" "$tmp/s/b/issue/7/session.jsonl"   # b/issue/7's log is the newer
 run $now
 if [ $rc = 0 ] && [ "$(field "d['windows']['five_hour']['utilization']")" = 0.1 ]; then pass "the current window's highest reading wins, across repositories, older windows and bad lines ignored"; else fail "current reading: $out"; fi
 if printf '%s' "$out" | grep -q '^open:'; then pass "light use is open: $out"; else fail "light use: $out"; fi

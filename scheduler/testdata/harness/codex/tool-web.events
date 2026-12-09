@@ -1,0 +1,5 @@
+{"t": null, "type": "start", "session": "0197a1b2-c3d4-7e5f-8a6b-000000000004", "profile": "codex"}
+{"t": null, "type": "other"}
+{"t": null, "type": "tool", "id": "item_1", "name": "web_search", "text": "rust serde tag", "text_full": "rust serde tag", "label": "rust serde tag", "subagent": false, "background": false, "delay": null, "desc": null}
+{"t": null, "type": "tool_result", "id": "item_1", "subagent": false, "bg_id": null}
+{"t": null, "type": "result", "subtype": "success", "text": null, "cost": null, "turns": null, "limit": false}

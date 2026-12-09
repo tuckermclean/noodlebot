@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | C03, U02 | P05, W07 | M |
+| now | C03, U02 | C05, P05, W07 | M |
 
 **Owns:** `scheduler/attempt_stats.py` (new), `scheduler/attempt_stats.test.sh` (new), `scheduler/report-c04.test.sh` (new) and their lines in the `Makefile`'s `TESTS`, the fixtures `scheduler/testdata/attempt-stats/` (new); in `scheduler/report.py`, the attempt-stats line of the morning overview; in the README, the line of the section on watching the loop that names `attempt_stats.py`.
 **Resolves:** #296

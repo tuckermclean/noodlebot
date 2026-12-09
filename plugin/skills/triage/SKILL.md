@@ -63,7 +63,15 @@ ID; never pick a number from `ids in use`).
 When `nodes.py` cannot tell (IDs unknown, no `next free:` line), the run ends without a PR; a later
 start tries again. A short kebab-case `name`; minimal `deps` (only what its gate truly needs; in a graph with ownership also the owners the placement rule above names);
 `track` by the repository's rule; a one-sentence `summary`; a full spec from the template; and add it
-to the deps of any node that must not pass without it. Size it honestly.
+to the deps of any node that must not pass without it.
+
+A criterion's *Verify* prefers a unit test of the deterministic function or script it changes. A node gets at most one
+end-to-end case (a test that runs the whole program with fakes, as the repository's `AGENTS.md` names its end-to-end
+tests), for the wiring, unless a criterion can only be seen end to end, and then the spec's **Tests** section says why.
+A wording or text check asserts the sentence, and a spec asks for no mutation sweep or mutant prototyping of it. A new
+node is sized M or smaller, and a node the triage would size L is split into nodes that each ship something usable.
+These rules apply to the nodes and criteria a triage adds or revises (a new node, an amendment, a feedback or update
+change); a merged, imported or pinned node's spec is not rewritten to them.
 
 Every node you create or amend gets the issue on a **Resolves:** line in its spec, right after the
 **Owns:** line: `**Resolves:** #<issue>` (append `, #<issue>` if the line exists). The session that
@@ -105,7 +113,11 @@ Resolves: line or describe what "closes" an issue next to its number.
 Run by the loop for one of the bot's own open `spec/*` PRs that conflicts with `main` or whose new node
 IDs `main` has since given to another node. Work in a worktree checked out on the PR's named branch
 (`spec/...`), not a detached HEAD (`nodes.py` takes "on a spec branch" from the branch name); change
-nothing else.
+nothing else. When the owner's setup file `~/.config/noodlebot/spec-update-approved` exists, the loop runs
+an update only for a PR approved at its head with nothing outstanding: an APPROVED review at the PR's head by
+the owner or by the reviewer App, with no later CHANGES_REQUESTED review there, and no pending `FEEDBACK.md`
+and no `QUESTION.md` (answered or not). A PR with feedback gets its feedback run instead (section 5), which
+merges `origin/main` first.
 1. `git fetch origin`, bring the branch to `origin/<branch>` (a fast-forward; a leftover worktree may be behind),
    then merge `origin/main` into the branch: a merge commit, never a rebase, never a
    force push. If the merge conflicts and needs no judgment, resolve it by keeping both sides: both
@@ -138,6 +150,14 @@ nothing else.
 
 ## 5. Feedback on a spec PR: `/triage --feedback <PR> [--dry-run]`
 Run by the loop for one of the bot's own open `spec/*` PRs that has new feedback from the owner. Work in a worktree checked out on the PR's named branch, brought to `origin/<branch>` (a fast-forward); read `FEEDBACK.md` in your state folder: each item has its kind, URL, author, body and, for a line comment, its file, line and thread.
+0. Merge `origin/main` into the branch as section 4 steps 1 to 4 do: a merge commit, never a rebase or a force
+   push. Where a conflict needs no judgment, keep both sides (both graph rows, and main's header row with the
+   branch's change put back in) and leave no conflict markers. After the merge, renumber a clashing new ID as
+   section 4 step 2 does, rerun the spec checker until PROBLEMS 0, and if the merge had conflicts, run section
+   4's resolution review (step 4) before anything is pushed. A conflict that needs a judgment, or a second
+   rejection by that review, drops the merge (`git merge --abort` before the merge is committed, else
+   `git reset --hard origin/<branch>`): the conflict goes to QUESTION.md as a point of item 3, with the
+   conflicting files, and the feedback is applied without the merge.
 1. Change the PR's specs as `FEEDBACK.md` asks, by the triage rules above (graph first, current-state wording, a new node's ID from the `next free:` line of `nodes.py`, never the criteria of a merged, imported or pinned node), as one new commit: never an amend, a rebase or a force push.
 2. Rerun the spec checker until it reports PROBLEMS 0.
 3. A point that needs a judgment only the owner can make (a placement that is reasonable both ways, a principle or scope change) is not guessed: it goes to QUESTION.md with your recommendation (item 4 or 6 says when it is written).

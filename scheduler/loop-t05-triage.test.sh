@@ -10,20 +10,20 @@ exec </dev/null
 
 for t in tria trib; do
 	t5new $t "N01:0"
-	[ $t = tria ] && t5issue $t 31 noodlebot,noodlebot-priority || t5issue $t 31 noodlebot
+	[ $t = tria ] && t5issue $t 31 noodlebot,noodlebot-priority-no-throttle || t5issue $t 31 noodlebot
 	t5soft7 $t
 done
 for t in tria trib; do t5loop $t; done
 
 # a priority start line of the unit, whatever it calls the unit
-t5anyprio() { grep -q 'priority start despite' "$(t5log "$1")" 2>/dev/null; }
+t5anyprio() { grep -q 'no-throttle start despite' "$(t5log "$1")" 2>/dev/null; }
 
 for t in tria trib; do
 	t5ok $t "T05-AC-5 setup ($t): the throttle engages" wait_until 15 grep -q "throttle engaged" "$(t5log $t)"
 done
 
 t5ok tria "T05-AC-5: a priority issue's triage starts while the throttle holds (a session of t31)" wait_until 15 t5ran tria t31
-t5ok tria "T05-AC-5: its start is in the status log with a priority start line" wait_until 15 t5anyprio tria
+t5ok tria "T05-AC-5: its start is in the status log with a no-throttle start line" wait_until 15 t5anyprio tria
 
 for t in trib tria; do wait_ticks 3 "$(t5state $t)"; done
 t5ok trib "T05-AC-5: the same triage with no priority does not start within 3 ticks" t5notran trib t31

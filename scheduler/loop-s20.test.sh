@@ -44,7 +44,7 @@ for p in node/N05 node/O03 node/O02 issue/318 pr/21; do echo kept >"$M/$p/kept";
 
 # hold: a soft throttle hold, a priority issue in and out of scope, and a RELEASE on an out-of-scope node.
 s20repo hold "P01:319 P02:318 O06:318"
-s20issue hold 319 noodlebot-priority 2026-11-30T09:00:00Z
+s20issue hold 319 noodlebot-priority-no-throttle 2026-11-30T09:00:00Z
 s20issue hold 318 noodlebot-priority 2026-11-30T08:00:00Z
 H=$(s20state hold)
 mkdir -p "$H/node/P02" "$H/node/O06"
@@ -176,7 +176,7 @@ ck "S20-AC-3: one status line says the scope holds the node N05 with no Resolves
 
 # ---- S20-AC-3: priority and RELEASE under a soft hold ----
 ck "S20-AC-3: the in-scope priority node P01 (Resolves #319) starts under the soft hold" dl s20started hold '/fake:node P01$'
-ck "S20-AC-3: P01 starts on the priority path ('P01: priority start despite')" dl s20line hold 'P01: priority start despite'
+ck "S20-AC-3: P01 starts on the no-throttle path ('P01: no-throttle start despite')" dl s20line hold 'P01: no-throttle start despite'
 ck "S20-AC-3: the out-of-scope priority node P02 (Resolves #318) takes no start, no turn and no FAILED, and keeps its state" \
 	s20held_ok hold '/fake:node P02$' P02 "$H/node/P02"
 ck "S20-AC-3: one status line says the scope holds the out-of-scope priority node P02" \

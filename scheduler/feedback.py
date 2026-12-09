@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Find the owner's new feedback on the bot's open PRs, for the loop to hand to a session (G03).
 
-  feedback.py --repo OWNER/NAME --state DIR --owner LOGIN --prs FILE [--limit N]        print the PRs with new feedback
-  feedback.py --repo OWNER/NAME --state DIR --owner LOGIN --prs FILE [--limit N] mark N  advance PR N's record
+  feedback.py --repo OWNER/NAME --state DIR --owner LOGIN --prs FILE [--limit N] [--reviewer LOGIN [--rounds-max M]]        print the PRs with new feedback
+  feedback.py --repo OWNER/NAME --state DIR --owner LOGIN --prs FILE [--limit N] [--reviewer LOGIN [--rounds-max M]] mark N  advance PR N's record
   feedback.py --repo OWNER/NAME --state DIR --owner LOGIN --prs FILE add N ITEMFILE      hand over an item from outside the PR (S09)
 
 FILE is the loop's open-prs.tsv ("<number> <branch> <headOid> <is_bot> <mergeable>"); DIR is state/<name>; all
@@ -13,6 +13,11 @@ comment, a CHANGES_REQUESTED review, a COMMENTED review with a body; not an appr
 that is only a thumbs-up (👍, :+1:, +1), a conversation comment whose first line is
 "Frozen lines approved at <7-40 hex>" (U05), anyone else's item or an owner comment recorded as an answer (its URL in
 ANSWER.md or answered/*-ANSWER.md of the PR's unit: node/<ID>/ or pr/<N>/).
+--reviewer LOGIN (G13) adds the reviewer App's items to the owner's: a review by LOGIN (exactly, a bot) in state CHANGES_REQUESTED whose commit is the PR's head
+(column 3 of FILE), and the line comments posted with it (their `review` is its id, by LOGIN, not replies); nothing else of LOGIN's and no other bot's item.
+A --rounds-max M (M >= 0; a negative M is a usage error) counts the reviewer-only sets handed over (with --reviewer, at `mark N`) in DIR/feedback/N.rounds (one line, the count) and caps at M. A set with an owner item sets
+the count to 0 and removes DIR/feedback/N.held. At M (M = 0 holds every reviewer-only set from the first round) a set with no owner item leaves the reviewer's items out (no record advance) and N.held gets "head <sha>" and "rounds
+<count>"; a set with an owner item lists the reviewer's items beside it. Only a missing --rounds-max means no cap; the loop passes SCHED_REVIEW_ROUNDS (default 3).
 The record DIR/feedback/N holds the newest conversation, line and review ID handed to a session. A PR with
 feedback newer than it prints "<N> <branch>" on stdout and gets DIR/feedback/N.md (the FEEDBACK.md: PR, branch and
 per item kind, id, url, author, time, body, and for a line comment file, line, thread); `mark N` advances the record
@@ -165,6 +170,30 @@ def new_items(items, rec, owner, answers):
     return out
 
 
+def reviewer_items(items, rec, reviewer, head):
+    """The reviewer's items (G13): its CHANGES_REQUESTED reviews at `head` newer than the record, with the line comments
+    posted with them (not replies); each is marked "by_reviewer"."""
+    def mine(c):
+        return c["author"]["login"] == reviewer and c["author"]["is_bot"]
+    ids = {it["raw"]["id"] for it in items if it["kind"] == "review" and it["raw"]["state"] == "CHANGES_REQUESTED"
+           and mine(it["raw"]) and it["raw"]["commit"] == head and it["raw"]["id"] > rec["review"]}
+    out = []
+    for it in items:
+        c = it["raw"]
+        if ((it["kind"] == "review" and c["id"] in ids) or
+                (it["kind"] == "line" and c.get("review") in ids and mine(c) and c["in_reply_to"] is None)):
+            out.append(dict(it, by_reviewer=True))
+    return out
+
+
+def read_count(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return int(f.readline().strip())
+    except (OSError, ValueError):
+        return 0
+
+
 def feedback_md(n, branch, items):
     out = ["# Feedback", "", "PR: %d" % n, "Branch: %s" % branch, ""]
     for it in items:
@@ -178,17 +207,31 @@ def feedback_md(n, branch, items):
     return "\n".join(out)
 
 
-def mark(state, n):
-    """Advance the record to DIR/feedback/N.next, the IDs written together with N.md (not parsed from its bodies)."""
+def mark(state, n, rounds_max=None):
+    """Advance the record to DIR/feedback/N.next, the IDs written together with N.md (not parsed from its bodies).
+    The rounds count comes first, then the record: a failure leaves a duplicate, never a loss."""
     rec = read_record(state, n)
+    kind = ""
     try:
         with open(os.path.join(state, "feedback", "%d.next" % n), encoding="utf-8") as f:
             for line in f:
                 k, _, v = line.partition(" ")
                 if k in rec and v.strip().isdigit():
                     rec[k] = max(rec[k], int(v))
+                elif k == "set":
+                    kind = v.strip()
     except OSError:
         return
+    if rounds_max is not None and kind in ("reviewer", "owner"):
+        rpath = os.path.join(state, "feedback", "%d.rounds" % n)
+        if kind == "reviewer":
+            write_atomic(rpath, "%d\n" % (read_count(rpath) + 1))
+        else:
+            write_atomic(rpath, "0\n")
+            try:
+                os.remove(os.path.join(state, "feedback", "%d.held" % n))
+            except OSError:
+                pass
     write_record(state, n, rec)
 
 
@@ -246,8 +289,12 @@ def main():
     ap.add_argument("--owner", required=True)
     ap.add_argument("--prs", required=True)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--reviewer", default="")
+    ap.add_argument("--rounds-max", type=int, default=None)
     ap.add_argument("cmd", nargs="*")
     a = ap.parse_args()
+    if a.rounds_max is not None and a.rounds_max < 0:
+        ap.error("--rounds-max M must not be negative")
     fdir = os.path.join(a.state, "feedback")
     if a.cmd and a.cmd[0] == "add":
         if len(a.cmd) != 3 or not a.cmd[1].isdigit():
@@ -256,7 +303,7 @@ def main():
     if a.cmd:
         if len(a.cmd) != 2 or a.cmd[0] != "mark" or not a.cmd[1].isdigit():
             ap.error("usage: [mark N]")
-        mark(a.state, int(a.cmd[1]))
+        mark(a.state, int(a.cmd[1]), a.rounds_max if a.reviewer else None)
         return 0
     prs = []
     nlines = 0
@@ -266,12 +313,12 @@ def main():
                 nlines += 1
                 p = line.split()
                 if len(p) >= 4 and p[0].isdigit():
-                    prs.append((int(p[0]), p[1], p[3] == "true"))
+                    prs.append((int(p[0]), p[1], p[3] == "true", p[2]))
     except OSError as e:
         log("cannot read %s: %s" % (a.prs, e))
         return 1
     first = not os.path.isdir(fdir)
-    open_nums = {str(n) for n, _, _ in prs}
+    open_nums = {str(n) for n, _, _, _ in prs}
     if first:
         # built aside and renamed only when every read succeeded, so a failed first run is still a first run
         fdir = os.path.join(a.state, "feedback.new")
@@ -286,27 +333,38 @@ def main():
                     pass
     rc = 0
     todo = []
-    for n, branch, is_bot in prs:
+    for n, branch, is_bot, head in prs:
         udir = unit_dir(a.state, n, branch) if is_bot else None
         if udir is not None:
-            todo.append((n, branch, udir))
+            todo.append((n, branch, udir, head))
     # the reads of all PRs run at once (a small pool); the results are used in file order
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=4) if todo else None
     fg = forge.open(a.repo) if todo else None   # opened once, shared by the pool's threads
-    fetched = {n: fetch_pr(pool, fg, n) for n, _, _ in todo}
-    for n, branch, udir in todo:
+    fetched = {n: fetch_pr(pool, fg, n) for n, _, _, _ in todo}
+    for n, branch, udir, head in todo:
         try:
             items, newest = read_pr(fetched[n])
             if first:
                 write_atomic(os.path.join(fdir, str(n)), record_text(newest))
                 continue
-            found = new_items(items, read_record(a.state, n), a.owner, answer_urls(udir))
+            rec = read_record(a.state, n)
+            found = new_items(items, rec, a.owner, answer_urls(udir))
+            kind = "owner"
+            if a.reviewer:
+                rev = reviewer_items(items, rec, a.reviewer, head)
+                if rev and not found:
+                    kind = "reviewer"
+                    if a.rounds_max is not None and read_count(os.path.join(fdir, "%d.rounds" % n)) >= a.rounds_max:
+                        write_atomic(os.path.join(fdir, "%d.held" % n), "head %s\nrounds %d\n"
+                                     % (head, read_count(os.path.join(fdir, "%d.rounds" % n))))
+                        rev = []
+                found = found + rev
             if found:
                 nxt = read_record(a.state, n)
                 for it in found:
                     nxt[it["kind"]] = max(nxt[it["kind"]], it["raw"]["id"])
                 # N.next first, then N.md: the pair is only complete once N.md is there
-                write_atomic(os.path.join(fdir, "%d.next" % n), record_text(nxt))
+                write_atomic(os.path.join(fdir, "%d.next" % n), record_text(nxt) + "set %s\n" % kind)
                 write_atomic(os.path.join(fdir, "%d.md" % n), feedback_md(n, branch, found))
                 print("%d %s" % (n, branch))
             else:

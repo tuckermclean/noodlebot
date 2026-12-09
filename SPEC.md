@@ -33,6 +33,12 @@ way.
 7. **Forge- and harness-agnostic.** The scheduler, the skills and the session templates reach the code
    forge and the agent harness only through backend interfaces. GitHub and Claude Code are backends like
    any other, chosen per loop (default `github`, `claude-code`).
+8. **An inference market, not a model hierarchy.** Models, harnesses, pools, reasoning efforts, role ladders and
+   budgets are the owner's configuration, never code. Each role starts at the least expensive qualified tier with
+   capacity and moves up only on an attempt's actual failure or a reviewer's findings. An exhausted pool moves the work
+   sideways, not up. Subscription allowances are used before metered inference, metered spend stays within the owner's
+   monthly budget, and no single provider can stop the work. Durable work and evidence survive every change of model or
+   harness, and verified throughput, first-pass success, rework and effective cost are measured.
 
 ## 2. Architecture
 
@@ -79,6 +85,15 @@ way.
   only makes sense for one backend (the GitHub App token script, gist publishing and the Pages
   workflow, Claude Code's plugin manifest and hook wiring, the parsing of stream-json) lives in that
   backend, and core turns a capability off, with one logged line, when the loop's backend lacks it.
+- **The auto-gate** (nodes G14, G15, U09). A node PR of the bot's merges by the forge's own squash auto-merge once five
+  points hold at its head: the reviewer App's approval of that head, every check there passed (never re-run), no
+  unapproved frozen-line change, a clean ownership check and no spec-file change, no protected path (the repository's
+  `.noodlebot/protected-paths` at the base branch's tip, plus `.noodlebot/**`, `.github/**`, `AGENTS.md` and
+  `CLAUDE.md`; a `Makefile` change that only adds the PR's new test files to its `TESTS` list does not count), and a
+  30-minute window after the approval with no owner comment or changes-requested review and no `hold` label. The loop
+  then turns auto-merge on and marks that head with the `noodlebot/auto-gate` commit status, which the base branch's
+  rules require from the bot's App; it does nothing while they do not. Only the loop marks a PR: a session's forge CLI
+  refuses both marks, and the gate undoes any mark it has no record of making. Spec and adoption PRs are never gated.
 - **Inference profiles** (nodes S18–S22). A session runs under a named inference profile: the built-in `anthropic`
   profile is the OAuth token and settings of a plain deployment, and a configured profile
   (`~/.config/noodlebot/profiles/<name>`) names an Anthropic-compatible endpoint, its credential and its model aliases
@@ -93,6 +108,30 @@ way.
   Credentials stay outside the repositories, in `~/.config/noodlebot/`. A local profile is infrastructure support
   until a real test-first workload on it is recorded and accepted; only then is it qualified and the independence
   baseline, and a missing qualification never stands in for the operational claim.
+- **Codex** (nodes S25–S29, S36). Codex is a second harness backend, and a profile names its harness: the built-in `codex`
+  profile runs Codex with GPT on the owner's own ChatGPT login, which Codex reads from its usual place and the scheduler
+  never reads or copies; it runs under the same model policy, its profile mapping the policy's tiers to GPT models; no
+  session of one harness sees another's credential, and a conversation is never resumed across harnesses. A harness
+  without role-agent dispatch (`roles`) runs no node build, update or feedback session, so the roles' rules are never
+  weakened to fit it; which roles and session kinds run under Codex is decided by a recorded real run, not assumed. A
+  role session runs under Codex only for a role that run qualified, held to its role by Codex's sandbox and by the
+  scheduler's check of every role session's result, which fails a session that broke its role's rule and never hands it
+  back. Its capacity is its own profile's, held by its usage limits and never metered.
+- **Inference market** (nodes S30–S35, T08, C05). The owner's catalog (`~/.config/noodlebot/catalog.json`) lists each
+  model the machine may run: its pool (an inference profile, whose capacity record is the pool's and whose harness is
+  the model's), its model id there, the efforts it supports, its provisional tier 0–6 and its marginal cost
+  (subscription or a price). A version 2 model policy gives every role a ladder of rungs, each a tier range and an
+  effort, and the role `difficult` one rung for a problem a ladder did not resolve. The router picks, for a role's rung,
+  the best-value qualified model whose pool has capacity now (subscription allowance first, then the cheapest metered
+  price; once a model has enough recent runs of the role, its measured effective cost per verified slice orders it
+  within the rung, a subscription's runs costed by the allowance they displace), claims the pool through the capacity selection and records why. The loop starts each session on its role's
+  pick; inside a node build, each tester, implementer and reviewer run is a role request the loop serves as its own
+  role session on any pool, held to its role by the role guard, while the orchestrator keeps the brief, every handoff
+  check, the frozen-test lines, fresh reviewers and the retry budget. A unit or a role run climbs a rung only on its
+  own failure; a limit, provider error or refused model moves it sideways within the rung. One monthly budget bounds
+  admissions across every metered pool, and the routing figures (throughput, first-pass success, rework, effective
+  cost) inform the owner, who alone changes tiers, ladders, prices and budgets. Version 1 policies and a machine with
+  no catalog work as before.
 
 ## 3. Node spec template
 
