@@ -95,11 +95,6 @@ from datetime import datetime, timedelta, timezone
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import harness   # the one interface to the agent harness (S08)
-try:
-    import capacity   # the budget file and the month's spend (T08-AC-4): when it cannot be imported only the budget line goes
-except Exception as e:
-    capacity = None
-    print("report.py: the monthly budget line is left out: %s" % e, file=sys.stderr)
 forge = None   # the one interface to the code forge (G04): imported by main() once it needs the forge (--clause does not)
 
 LABEL = "noodlebot-status"
@@ -778,14 +773,23 @@ def usd(x):
 def budget_text(state, t=None):
     """The monthly budget's line (T08-AC-4), shared by the Usage section and status.sh: the UTC month of t, that month's
     metered spend over every profile of the capacity record beside usage.json (settled, unknown and reserved, as
-    capacity.py counts it), the budget and what remains. None without the budget file (T06 as it is). A budget file that
-    cannot be used is said on the line with no number; a capacity record that cannot be read gives the budget, not the
-    spend. Never raises: a failure is logged and the line is left out (the scheduler never depends on the status issue)."""
-    if capacity is None:
+    capacity.py counts it), the budget and what remains. None without the budget file, $HOME/.config/noodlebot/budget
+    (T06 as it is): that file is looked for here, before capacity.py is imported, so a run with no budget file imports
+    nothing and prints nothing. capacity.py is imported only once the file exists; when it cannot be imported the line is
+    logged on stderr and left out. A budget file that cannot be used is said on the line with no number; a capacity record
+    that cannot be read gives the budget, not the spend. Never raises: a failure is logged and the line is left out (the
+    scheduler never depends on the status issue)."""
+    path = os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "budget")   # capacity.budget_file()'s path
+    if not os.path.lexists(path):
+        return None
+    try:
+        import capacity   # the month's spend and the budget's reading (T08-AC-4); report.py's own folder is on sys.path
+    except Exception as e:
+        print("report.py: the monthly budget line is left out: %s" % e, file=sys.stderr)
         return None
     try:
         t = now().timestamp() if t is None else t
-        bud, err = capacity.read_budget(capacity.budget_file())   # MONTHLY_USD, or why the file cannot be used
+        bud, err = capacity.read_budget(path)   # MONTHLY_USD, or why the file cannot be used
         if err is not None:
             return "the monthly budget file is not usable; no metered profile starts until it is fixed"
         if bud is None:
