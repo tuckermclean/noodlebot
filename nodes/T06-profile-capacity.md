@@ -17,7 +17,7 @@ record `state/probe.last`, taken under the capacity lock) and the settings `USAG
 `USAGE_PROBE_AGE` and `USAGE_PROBE_EVERY`, with their lines in the header comment, and the capacity check of S09's
 pickup runs; the probe prompt `scheduler/usage-probe.md` (new); in `scheduler/report.py`, the Usage section's
 per-profile lines, the reading age, the admission spend against the provider's cap and the throttle from the capacity
-record; in `scheduler/status.sh`, the per-profile usage line and the readings' age; the capacity keys of the profile file (`METERED`,
+record; in `scheduler/status.sh`, the per-profile usage line, the readings' age and the `usage:` line's throttle word from the capacity record; the capacity keys of the profile file (`METERED`,
 `SPEND_LIMIT_USD`, `SPEND_UNKNOWN_USD`, `SPEND_RESERVE_USD`, `MAX_SESSIONS`, `COOLDOWN`) and their rows in
 `README.md`'s Tuning table; `scheduler/readme-t06.test.sh` (new) and its line in the `Makefile`'s `TESTS`.
 **Resolves:** #319, #316
