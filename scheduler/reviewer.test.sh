@@ -267,5 +267,27 @@ done
 refuse "no --bot-login" "$SB" 17 "outside author"
 refuse "no --bot-login" "$SB" 18 "outside author"
 
+# ---- a record of `post` that posted nothing does not make a head reviewed (reviewer.py post: outcome head moved, closed) ----
+# the records `post` writes: `posted` and `no verdict` reviewed the head; `head moved` and `closed` did not (the head is still
+# listed with the state it has); the older `{}` record (PRs 15 and 32 above) still counts as reviewed
+SR=$G/stateR
+cp -R "$S" "$SR"
+for pair in 10:head_moved 26:closed 28:posted 29:no_verdict; do
+	n=${pair%%:*} o=$(echo "${pair#*:}" | tr _ ' ')
+	mkdir -p "$SR/review/$n/$(sha_of "$n")"
+	printf '{"outcome": "%s"}\n' "$o" >"$SR/review/$n/$(sha_of "$n")/record.json"
+done
+cand "$SR" "$G/outR" --bot-login 'n00dl3b0t[bot]'
+for pair in 10:'head moved' 26:closed; do
+	n=${pair%%:*}
+	if [ "$(state_in "$G/outR" "$n")" = eligible ]; then pass "S16-AC-1: PR $n with a record whose outcome is '${pair#*:}' is still listed (eligible)"
+	else fail "S16-AC-1: PR $n with a record whose outcome is '${pair#*:}' is still listed (eligible; got '$(state_in "$G/outR" "$n")')"; fi
+done
+for pair in 28:posted 29:'no verdict' 15:'{}'; do
+	n=${pair%%:*}
+	if grep -q "^$n	" "$G/outR" 2>/dev/null || [ ! -s "$G/outR" ]; then fail "S16-AC-1: PR $n with a record of outcome '${pair#*:}' is not listed (reviewed)"
+	else pass "S16-AC-1: PR $n with a record of outcome '${pair#*:}' is not listed (reviewed)"; fi
+done
+
 [ "$fails" -eq 0 ] || { echo "reviewer: $fails check(s) failed"; exit 1; }
 echo "reviewer: all checks passed"
