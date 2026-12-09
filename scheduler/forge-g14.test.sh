@@ -40,7 +40,9 @@ collect() {
 }
 
 group a g14.py
+group b g14b.py
 wait
 collect a "slice 1 (auto-merge, pr view and pr list keys, pr files)"
+collect b "slice 2 (commit status, commit statuses, branch protection, capabilities, reviewer refusals)"
 [ "$fails" -eq 0 ] || { echo "forge-g14: $fails check(s) failed"; exit 1; }
 echo "forge-g14: all checks passed"

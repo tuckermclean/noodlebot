@@ -1023,4 +1023,76 @@ def route(w, method, path, qs, body):  # noqa: F811
     return _route_before_g14(w, method, path, qs, body)
 
 
+# --- G14 (slice 2): commit statuses, branch rules, the repository's settings, an App by its slug (added) ---
+# statuses.json {"<sha>": [{"context", "state", "description", "created_at", "creator": {"login", "is_bot"}}]} (newest first) is what
+# GET repos/R/commits/SHA/statuses lists (the page and per_page parameters as the other lists; rows hold id, state, description,
+# context, target_url, created_at, updated_at and `creator` as GitHub gives a user: login and type User|Bot). POST repos/R/statuses/SHA
+# with state (success|failure|pending|error, else 422), context and description (as -f fields or a JSON body) puts the entry first,
+# created_at "2026-05-04T12:00:00Z", creator the forge's bot, and answers the row; forge.json "status_forbidden": true answers 403
+# ("Resource not accessible by integration"; gh's stderr says (HTTP 403)) and changes nothing. rules.json {"<branch>": [<rule>]} is
+# what GET repos/R/rules/branches/BRANCH lists (GitHub's rule objects: type, parameters, ruleset_id; [] for a branch not listed);
+# apps.json {"<slug>": {"id": N}} what GET apps/SLUG answers ({"id", "slug", "name"}; 404 for a slug not listed). GET repos/R
+# also holds allow_auto_merge and allow_squash_merge (forge.json, False: false; absent: true). forge.json "forbidden": a list among
+# "rules" (GET rules/branches/B answers 403), "settings" (GET repos/R answers 403) and "apps" (GET apps/SLUG answers 403).
+_route_before_g14b = route
+
+
+def _g14b_forbid(w, what):
+    if what in (w.forge.get("forbidden") or []):
+        raise Fail(403, "Resource not accessible by integration", {"message": "Resource not accessible by integration"})
+
+
+def _g14b_world(w, name):
+    p = os.path.join(w.path, name + ".json")
+    return json.load(open(p)) if os.path.exists(p) else {}
+
+
+def _g14b_row(i, s):
+    return {"id": 9000 + i, "state": s["state"], "description": s["description"], "context": s["context"], "target_url": None,
+            "created_at": s["created_at"], "updated_at": s["created_at"], "creator": user(s["creator"])}
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    m = re.fullmatch(r"apps/([\w-]+)", path)
+    if m and method == "GET":
+        _g14b_forbid(w, "apps")
+        a = _g14b_world(w, "apps").get(m[1])
+        if a is None:
+            raise Fail(404, "Not Found", {"message": "Not Found"})
+        return {"id": a["id"], "slug": m[1], "name": m[1]}
+    own = "repos/%s/%s" % (w.forge["owner"], w.forge["name"])
+    rest = path[len(own):].strip("/") if path == own or path.startswith(own + "/") else None
+    if rest == "" and method == "GET":
+        _g14b_forbid(w, "settings")
+        res = _route_before_g14b(w, method, path, qs, body)
+        if isinstance(res, dict):
+            res = dict(res, allow_auto_merge=w.forge.get("allow_auto_merge") is not False,
+                       allow_squash_merge=w.forge.get("allow_squash_merge") is not False)
+        return res
+    m = re.fullmatch(r"commits/(\w+)/statuses", rest or "")
+    if m and method == "GET":
+        return page_of(qs, [_g14b_row(i, s) for i, s in enumerate(_g14b_world(w, "statuses").get(m[1], []))])
+    m = re.fullmatch(r"statuses/(\w+)", rest or "")
+    if m and method == "POST":
+        if w.forge.get("status_forbidden"):
+            raise Fail(403, "Resource not accessible by integration", {"message": "Resource not accessible by integration"})
+        b = body or {}
+        if b.get("state") not in ("success", "failure", "pending", "error") or not b.get("context"):
+            raise Fail(422, "Validation Failed", {"message": "Validation Failed"})
+        statuses = _g14b_world(w, "statuses")
+        row = {"context": b["context"], "state": b["state"], "description": b.get("description") or "",
+               "created_at": "2026-05-04T12:00:00Z", "creator": {"login": w.bot()["login"], "is_bot": True}}
+        statuses.setdefault(m[1], []).insert(0, row)
+        with open(os.path.join(w.path, "statuses.json"), "w") as f:
+            json.dump(statuses, f, indent=1)
+        return _g14b_row(0, row)
+    m = re.fullmatch(r"rules/branches/(.+)", rest or "")
+    if m and method == "GET":
+        _g14b_forbid(w, "rules")
+        rows = [dict(r, ruleset_source_type="Repository", ruleset_source="%s/%s" % (w.forge["owner"], w.forge["name"]), ruleset_id=1)
+                for r in _g14b_world(w, "rules").get(unquote(m[1]), [])]
+        return page_of(qs, rows)
+    return _route_before_g14b(w, method, path, qs, body)
+
+
 main()
