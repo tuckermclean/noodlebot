@@ -39,3 +39,15 @@ and keep the `.events` files as the expected translation.
 
 The expected events are the ones of D2 and D3 of the node's brief (a usage-limit `usage` event is `rejected` with
 `has_status` true, `info_bad` false and no window).
+
+## The fake `codex`
+
+`codex` (an executable `sh` script) stands in for the Codex CLI when a test puts this folder first on `PATH`
+(`scheduler/harness-s25.test.sh`):
+
+- `codex login status` prints on stderr what the marker file `$CODEX_HOME/fake-login` says: `chatgpt` gives `Logged in using
+  ChatGPT` (exit 0), `apikey` gives `API key configured - sk-proj-***MARK` and a notice line (exit 0), no file gives
+  `Not logged in` (exit 1).
+- `codex exec ...` writes, into the directory `$FAKE_CODEX_LOG`, `argv` (NUL-separated, `codex` first), `cwd`, `env` (its
+  whole environment) and `skills` (the links `.agents/skills/*` of its cwd that lead to a folder holding a `SKILL.md`), then
+  prints the file `$FAKE_CODEX_OUTPUT` (one of the recorded outputs above) on stdout and exits `${FAKE_CODEX_RC:-0}`.
