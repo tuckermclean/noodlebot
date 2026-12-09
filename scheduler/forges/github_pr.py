@@ -91,11 +91,20 @@ def _pr_row(self, r, keys):
 
 
 def _auto_merge_gql(am):
-    """`gh pr list --json autoMergeRequest` as auto_merge: the method and the enabler's login as GraphQL gives it. gh's --json
-    names no type, so a bot's login has no [bot] here (pr view and pr list without fields, which read REST, have it)."""
+    """`gh pr list --json autoMergeRequest` as auto_merge: the method, and the enabler's login as pr view and the REST list give
+    it. gh's Author shape gives a bot as {"is_bot": true, "login": "app/<slug>"} (no [bot]) and a user as {"id", "is_bot": false,
+    "login", "name"}: a bot is <slug>[bot] here, and a login that has its [bot] already keeps one (the suffix is not doubled)."""
     if not isinstance(am, dict):
         return None
-    return {"method": str(am.get("mergeMethod") or "").lower(), "enabled_by": (am.get("enabledBy") or {}).get("login")}
+    by = am.get("enabledBy") or {}
+    login = by.get("login")
+    if isinstance(login, str) and login:
+        bot = by.get("is_bot") is True or login.startswith("app/")
+        if login.startswith("app/"):
+            login = login[len("app/"):]
+        if bot and not login.endswith("[bot]"):
+            login += "[bot]"
+    return {"method": str(am.get("mergeMethod") or "").lower(), "enabled_by": login}
 
 
 def pr_view(self, number):

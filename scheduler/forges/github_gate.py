@@ -49,13 +49,13 @@ def pr_auto_merge_off(self, number):
 def pr_files(self, number):
     """Every file the PR changes, from every page of the forge's list (100 a page; GitHub lists at most 3000): {path, status,
     previous_path} each, previous_path the old path of a renamed file and null otherwise. `complete` is false when the PR changes
-    more files than the list gives, or when the list reached GitHub's cap."""
+    more files than the list gives, or its count is missing (a PR that changes 3000 files and lists 3000 is complete)."""
     n = int(number)
     got = self._obj("GET", self._r("/pulls/%d" % n))
     rows = [{"path": f.get("filename"), "status": f.get("status"), "previous_path": f.get("previous_filename")}
             for f in self._paginate(self._r("/pulls/%d/files?per_page=100" % n))]
     changed = got.get("changed_files")
-    return {"files": rows, "complete": isinstance(changed, int) and changed <= len(rows) and len(rows) < 3000}
+    return {"files": rows, "complete": isinstance(changed, int) and changed <= len(rows)}
 
 
 _register(pr_auto_merge, pr_auto_merge_off, pr_files, _auto_merge_call)
