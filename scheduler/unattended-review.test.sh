@@ -140,4 +140,22 @@ sentx S16-AC-7 "the session stops once draft has accepted the review" 'Stop once
 sentx S16-AC-7 "request_changes when a blocker or major finding stands or a thread is outstanding" 'stands or an (earlier )?thread is outstanding' 'request_changes'
 sentx S16-AC-7 "a PR that changes only spec files counts 0 in the frozen count (the spec-only exception)" '\b(PR|pull request)\b' 'only' 'spec[- ](files?|only)' '\b(0|zero)\b' 'count|frozen_lines_changed' '!(not|never) count[a-z]*( as)? (0|zero)\b|is not (0|zero)\b|\bno PR\b'
 
+# Round 3 (owner's Q3 answer): the clauses a reversal used to slip past, each tied to its own wording.
+# owner_decision: a scope, money, deletion or outward-facing change goes in owner_decision (not in findings, never excluded)
+sentx S16-AC-7 "a scope, money, deletion and outward-facing change go in owner_decision (tied)" 'A change of scope, a change that costs money, a deletion and a change that is outward-facing go in owner_decision' 'each with a reason' '!(never|not|no longer) (go|goes|put|placed|written|listed)[^.]*owner_decision' '!(go|goes) in (the )?findings' '!need not|not only'
+nosent S16-AC-7 "no sentence keeps an outward-facing or other owner decision out of owner_decision" 'outward' '(never|not|no longer|instead of|rather than)[^.]*owner_decision|(go|goes|put|placed|written) in (the )?findings'
+# pointers: read the context folder of {job}, and a node PR's node spec under nodes/
+sentx S16-AC-7 "the session reads everything in the context folder of {job} (tied)" 'Read everything in the context folder of \{job\} before you judge' '!(do not|never|not|no longer) read' '!need not|not only'
+sentx S16-AC-7 "the session reads the repository's SPEC.md, AGENTS.md and docs/graph.yaml (tied)" 'Read the repository.s SPEC\.md, AGENTS\.md and docs/graph\.yaml' '!(do not|never|not|no longer) read'
+sentx S16-AC-7 "for a node PR the session reads its node spec under nodes/ (tied)" 'For a node PR, read its node spec under nodes/' '!(do not|never|not|no longer) read' '!need not|not only'
+nosent S16-AC-7 "no sentence forbids reading the context folder or the node spec" '(do not|never|not|no longer) read[^.]*(context folder|node spec|SPEC\.md|AGENTS\.md|docs/graph\.yaml)'
+# submitting: reviewer.py draft is run through {job}/draft, which takes {job}/draft.json as its argument
+sentx S16-AC-7 "{job}/draft runs reviewer.py draft on the file it is given, and {job}/draft {job}/draft.json submits the JSON (tied)" 'runs reviewer\.py draft on the file it is given' '`\{job\}/draft \{job\}/draft\.json` submits the JSON you wrote' '!need not|not only'
+nosent S16-AC-7 "no sentence has the session run reviewer.py draft itself on {job}/draft.json" 'reviewer\.py draft (with |on |and )?\{job\}/draft\.json' '!\{job\}/draft \{job\}/draft\.json'
+nosent S16-AC-7 "no sentence puts reviewer.py draft in a command of its own" '`reviewer\.py'
+# the spec-only frozen count: counts 0, not unreadable, and only for a PR that changes only spec files
+sentx S16-AC-7 "a PR that changes only spec files counts 0, not unreadable (tied)" 'A (PR|pull request) that changes only (the )?spec files counts (0|zero), not unreadable'
+nosent S16-AC-7 "no sentence gives a spec-only PR the count unreadable" 'spec[- ](files?|only)' 'counts? unreadable|is "?unreadable|counts? "?unreadable'
+nosent S16-AC-7 "no sentence gives every PR the count 0" '(every|any|each|all) (PR|pull requests?)[^.]*counts? (0|zero)'
+
 exit $fail
