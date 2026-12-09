@@ -378,6 +378,8 @@ rolecells() {
 ck "S25-AC-8: the op:capabilities row of scheduler/harnesses/README.md names roles in each of its four harness cells" rolecells
 codexline() { grep -i 'SCHED_HARNESS' "$src/../README.md" | grep -i codex | grep -qi role; }
 ck "S25-AC-8: README.md has a SCHED_HARNESS line naming codex and saying role-dispatching sessions do not run under it" codexline
+claimline() { grep -i 'SCHED_HARNESS' "$src/../README.md" | grep -i codex | grep -i 'role-dispatching' | grep -qi 'do not run'; }
+ck "S25-AC-8: README.md's SCHED_HARNESS line says role-dispatching sessions do not run under codex" claimline
 
 echo "--- S25-AC-10: the README's Codex column holds the effort table"
 # The format the implementer writes in the Codex cell (column 4) of the op:start row of scheduler/harnesses/README.md: five

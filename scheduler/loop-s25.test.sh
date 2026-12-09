@@ -26,6 +26,9 @@ EOS
 chmod +x "$q/bin/codex"
 echo '[{"number": 7}]' >"$q/issues.qa.json"
 
+# the ready node was already waiting (a record with an old epoch) and has a RELEASE marker: a unit the harness cannot run keeps its place
+mkdir -p "$qd/state/qa/node/A02"
+echo 1000000000 >"$qd/state/qa/node/A02/waiting"; echo >"$qd/state/qa/node/A02/RELEASE"
 qloop qa 1 SCHED_HARNESS=codex CODEX_HOME="$q/codexhome" FAKE_CODEX_LOG="$q/codexlog" FAKE_CODEX_OUTPUT="$fx/normal.jsonl"
 tri_exec() { grep -qF '$triage 7' "$q/execs.log"; }
 qwait 8 tri_exec
@@ -44,6 +47,11 @@ qok "S25-AC-6: the node took no turn (no turn.py grant names A02; no session of 
 qok "S25-AC-6: the node has no session (no session.pid, no started line in the status log)" \
 	sh -c '[ ! -e "$1/session.pid" ] && ! grep -q "; started A02" "$2"' sh "$qd/state/qa/node/A02" "$(qlog qa)"
 qok "S25-AC-6: the status log says once that harness codex lacks roles: node builds, updates and feedback off" test "$(nlines)" = 1
+qticks 2
+qok "S25-AC-6: the roles-gated node keeps its waiting record with the same value (Changes 5: it keeps its place)" \
+	test "$(cat "$qd/state/qa/node/A02/waiting" 2>/dev/null)" = 1000000000
+qok "S25-AC-6: the roles-gated node's RELEASE marker is not consumed (it stays in place, as an out-of-scope node's does)" \
+	test -e "$qd/state/qa/node/A02/RELEASE"
 qstop
 
 loop_end
