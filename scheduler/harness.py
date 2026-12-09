@@ -1,9 +1,9 @@
 """scheduler/harness.py: the one interface through which the scheduler reaches the agent harness (S08).
 
-The backend is chosen by $SCHED_HARNESS (unset or "claude-code": harnesses/claude_code.py; "fake": the fake harness of
-testdata/harness/fake.py; any other name: a message on stderr and exit 2). Each operation of a backend is re-exported
-here as a function and as a CLI subcommand (name with "_" written "-"); the contract is in the header of fake.py and
-the operations are described in harnesses/README.md.
+The backend is chosen by $SCHED_HARNESS (unset or "claude-code": harnesses/claude_code.py; "codex": harnesses/codex.py;
+"fake": the fake harness of testdata/harness/fake.py; any other name: a message on stderr and exit 2). Each operation of
+a backend is re-exported here as a function and as a CLI subcommand (name with "_" written "-"); the contract is in the
+header of fake.py and the operations are described in harnesses/README.md.
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
   harness.py resume <worktree> <state-dir> <session-id> <prompt>
@@ -11,6 +11,7 @@ the operations are described in harnesses/README.md.
   harness.py record <state-dir> fresh|append [<pidfile>]                             (run-session.sh's pipeline, stage 2)
   harness.py small-start <state-dir> <prompt-file>     (S09: one small-model, no-tools, one-turn session; exit code = its)
   harness.py small                                     (exit 0 and the small model's name when the backend has it; 1: not)
+  harness.py roles                                     (exit 0 when the backend dispatches role agents; 1: not)
   harness.py skill-command <skill> <args> [shipped]
   harness.py matches <unit> <cmdline>
   harness.py match-pattern <unit>                      (matches as a grep -E pattern; exit 1: the backend has none)
@@ -29,6 +30,7 @@ sys.dont_write_bytecode = True   # the backends loaded below leave no __pycache_
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKENDS = {"claude-code": os.path.join(HERE, "harnesses", "claude_code.py"),
+            "codex": os.path.join(HERE, "harnesses", "codex.py"),
             "fake": os.path.join(HERE, "testdata", "harness", "fake.py")}
 
 
@@ -105,6 +107,13 @@ def small_capable():
 def small_model():
     be = backend()
     return getattr(be, "SMALL_MODEL", None) or getattr(be, "NAME", "small")
+
+
+def roles_capable():
+    """Whether the backend's sessions may dispatch the repository's role agents (S25 D1). A backend without
+    roles_capable() has them. Not a line of capabilities(): the S08 tests pin those lists."""
+    be = backend()
+    return bool(be.roles_capable()) if hasattr(be, "roles_capable") else True
 
 
 def events(state_dir, write=True, types=None):
@@ -234,6 +243,8 @@ def main(argv):
             return 1
         print(small_model())
         return 0
+    if op == "roles" and not a:
+        return 0 if roles_capable() else 1
     if op == "log-stat" and len(a) == 1:
         print(json.dumps(log_stat(a[0])))
         return 0
