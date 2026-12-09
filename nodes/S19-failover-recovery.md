@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S18, T06, S04, S06 | S22 | L |
+| now | S18, T06, S04, S06 | S22, S28 | L |
 
 **Owns:** in `scheduler/loop.sh`: the `SCHED_PROFILE` and `SCHED_PROFILES` rules, the credential check at loop start
 with an ordered list (the loop starts when at least one listed profile is eligible), the selection before every start
