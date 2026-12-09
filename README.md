@@ -205,7 +205,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `USAGE_PROBE_AGE` | `900` | A probe starts only when the newest reading of the held profile is older than this many seconds. |
 | `USAGE_PROBE_EVERY` | `300` | At most one probe starts across the machine per this many seconds. |
 | `METERED` | `0` | Profile key (in the profile's file, [Inference profiles](#inference-profiles)): `1` bills each call, so its sessions reserve against the admission budget. |
-| `SPEND_LIMIT_USD` | none | Profile key: the **admission budget**. No session is admitted whose reservation would take the profile's settled, unknown and reserved spend past it. It is not the provider's own cap or balance. |
+| `SPEND_LIMIT_USD` | none | Profile key: the **admission budget**. No session is admitted whose reservation would take the profile's settled, unknown and reserved spend past it. A metered profile with no finite value starts nothing (`capacity.py` refuses it: "no finite SPEND_LIMIT_USD"), so `none` is not unlimited. It is not the provider's own cap or balance. |
 | `SPEND_UNKNOWN_USD` | `1.00` | Profile key: the charge for a result whose cost is unknown, and for a session that ends with no result. |
 | `SPEND_RESERVE_USD` | `1.00` | Profile key: the reservation each admitted session makes, released when its result settles its actual cost. |
 | `MAX_SESSIONS` | none | Profile key: the most sessions running under the profile at once, across every repository. |
@@ -262,12 +262,13 @@ Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
 
 Each profile's capacity is kept in `state/capacities.json` under the runtime root: its windows and when each reading was
-observed, whether it is available, its cooldown, its running count and cap, and, when `METERED=1`, its settled, unknown,
-reserved and exposure spend. `capacity.py` replaces it under a lock, and a restarted `capacity.py` reads it back to the
-same eligibility. The admission budget (`SPEND_LIMIT_USD`) is noodlebot's own ceiling: it admits a session only while the
-session's reservation (`SPEND_RESERVE_USD`) fits within it, and a session already running is never cut off, though it may
-spend more than its reservation. A provider's own cap or balance is a different number, recorded beside the budget with
-`scheduler/capacity.py provider`; a cap or balance below the admission budget makes the profile ineligible. The provider's
+observed, whether it is available and the reasons a selection of it would be refused (`refuse`), its cooldown, its running
+count and cap, and, when `METERED=1`, its settled, unknown, reserved and exposure spend. `capacity.py` replaces it under a
+lock, and a restarted `capacity.py` reads it back to the same eligibility. The admission budget (`SPEND_LIMIT_USD`) is
+noodlebot's own ceiling: it admits a session only while the session's reservation (`SPEND_RESERVE_USD`) fits within it, and
+a session already running is never cut off, though it may spend more than its reservation. A provider's own cap or balance
+is a different number, recorded beside the budget with `scheduler/capacity.py provider --profile <name> --cap <usd>` (or
+`--balance <usd>` for the balance); a cap or balance below the admission budget makes the profile ineligible. The provider's
 own limit is the only hard one, and the report and `scheduler/status.sh` label which of the two numbers is which.
 
 ## Work scope

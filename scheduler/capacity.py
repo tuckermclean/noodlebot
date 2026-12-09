@@ -333,7 +333,8 @@ def pending(claims, key, now, gap):
 def view(name, c, key=None, priority=False):
     """(the record fields of profile NAME at c's time, the reasons it cannot be selected now, the reservation a selection
     of it makes). key: the claim being made, which is not counted against itself (a unit holds one reservation).
-    priority passes the soft holds and nothing else (T06-AC-5)."""
+    priority passes the soft holds and nothing else (T06-AC-5). The fields carry the reasons as "refuse" (the list a
+    plain selection would be refused for), so the report shows what select does and not a second reading of the fields."""
     v = values(c.led["profiles"].get(name) or {})
     try:
         s, perr = settings(name), None
@@ -386,7 +387,7 @@ def view(name, c, key=None, priority=False):
               "max_sessions": s["max"] if s else None, "metered": metered, "settled_usd": v["settled_usd"],
               "reserved_usd": reserved, "unknown_usd": v["unknown_usd"], "exposure_usd": expo,
               "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
-              "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"]}
+              "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
     return fields, refuse, (s["reserve"] if metered else 0.0)
 
 
