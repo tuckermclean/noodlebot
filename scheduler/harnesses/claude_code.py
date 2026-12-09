@@ -21,6 +21,17 @@ CAPS = ["usage", "resume", "bg-wait"]
 SMALL_MODEL = "haiku"
 LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit", re.I)
 CUTOFF_RE = re.compile(r"background tasks? still running.*after the last turn.*stopping them", re.I)
+# S19: the provider failure of a failed call or connection (the provider_error event). The CLI's API error text names the HTTP
+# status ("API Error: 401 ..."), or words for a kind no status names (a balance, a connection, a timeout).
+PERR_STATUS_RE = re.compile(r"API Error:\s*(\d{3})\b")
+PERR_BALANCE_RE = re.compile(r"credit balance is too low", re.I)
+PERR_AUTH_RE = re.compile(r"authentication_error|invalid x-api-key|invalid api key|not logged in", re.I)
+PERR_NET_RE = re.compile(r"ECONNRESET|ECONNREFUSED|Unable to connect|socket hang up", re.I)
+PERR_TIMEOUT_RE = re.compile(r"timed out", re.I)
+PERR_RETRY_RE = re.compile(r"retry-after[\"']?\s*[:=]\s*[\"']?(\d+(?:\.\d+)?)", re.I)
+# session.stderr is the session's own text, not the stream: only a line that names one of these counts there
+PERR_STDERR_RE = re.compile(r"API Error|ECONNRESET|ECONNREFUSED|Unable to connect|socket hang up|credit balance|"
+                            r"not logged in|invalid api key", re.I)
 # S18: every provider variable is removed from the child's environment before the selected profile's are set.
 PROVIDER_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                  "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -391,19 +402,73 @@ def _num(v):
         return False
 
 
-def translate(line, profile=None, offset=None):
+def _provider_failure(text):
+    """(kind, retry) of a failure's text, or None when no provider kind matches it (an unrecognized failure is an ordinary
+    failed start, S19-AC-12). retry: the seconds of a retry-after in the text (a number), else None."""
+    m = PERR_STATUS_RE.search(text)
+    status = int(m.group(1)) if m else 0
+    if status == 402 or PERR_BALANCE_RE.search(text):
+        kind = "balance"
+    elif status in (401, 403) or PERR_AUTH_RE.search(text):
+        kind = "auth"
+    elif status == 429:
+        kind = "rate"
+    elif 500 <= status <= 599:
+        kind = "server"
+    elif PERR_NET_RE.search(text):
+        kind = "network"
+    elif PERR_TIMEOUT_RE.search(text):
+        kind = "timeout"
+    else:
+        return None
+    m = PERR_RETRY_RE.search(text)
+    retry = None
+    if m and len(m.group(1)) <= 15:   # at most 15 digits: an int or a float that reads back as written
+        retry = float(m.group(1)) if "." in m.group(1) else int(m.group(1))
+    return kind, retry
+
+
+def _perr(t, f):
+    """The provider_error event of a failure f = (kind, retry) at the raw line's time t (None when it has none)."""
+    return {"t": t, "type": "provider_error", "kind": f[0], "retry": f[1]}
+
+
+def _api_failure(d):
+    """The failure an assistant line (d: its parsed object) records, as _provider_failure gives it: the line is the CLI's
+    API error (isApiErrorMessage, or an error field) and its text names a kind. None for any other line."""
+    if d.get("type") != "assistant" or not (d.get("isApiErrorMessage") is True or isinstance(d.get("error"), str)):
+        return None
+    msg = d.get("message")
+    blocks = msg.get("content") if isinstance(msg, dict) else None
+    texts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"] \
+        if isinstance(blocks, list) else []
+    return _provider_failure(" ".join(texts))
+
+
+def _after_failure(prev):
+    """True when the raw line before a result (bytes or str, or None) is an assistant line that records a failure with a
+    kind: that line gives the failure's event, so the is_error result after it gives none (S19-AC-3: one event each)."""
+    try:
+        d = json.loads(prev) if prev else None
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(d, dict) and _api_failure(d) is not None
+
+
+def translate(line, profile=None, offset=None, prev=None):
     """The events of one raw line (str), as dicts. Pure: the same line gives the same events live and rebuilt. profile
     (S18): the profile a start event carries, or a callable giving the next start event's (the read paths pass the raw
     line's byte offset, so that a start is paired with the attempt that wrote it, not by record order); None leaves it
-    out (the callers that have none, as before). A line that cannot be decoded or translated for any reason (nested too
-    deeply to parse, say) is a "garbled" event."""
+    out (the callers that have none, as before). prev (S19): the raw line before this one (bytes or str, None for the
+    first): an is_error result after a line that gives a provider failure gives no provider_error event of its own. A line
+    that cannot be decoded or translated for any reason (nested too deeply to parse, say) is a "garbled" event."""
     try:
-        return _translate(line, profile, offset)
+        return _translate(line, profile, offset, prev)
     except Exception:   # RecursionError, OverflowError, MemoryError ...: never lose the lines after this one
         return [{"t": None, "type": "garbled"}] if line.strip() else []
 
 
-def _translate(line, profile=None, offset=None):
+def _translate(line, profile=None, offset=None, prev=None):
     if not line.strip():
         return []
     try:
@@ -464,6 +529,9 @@ def _translate(line, profile=None, offset=None):
             elif bt == "tool_result" and kind == "user":
                 out.append({"t": t, "type": "tool_result", "id": b.get("tool_use_id"), "subagent": sub,
                             "bg_id": _bg_id(b.get("content"))})
+        f = _api_failure(d)   # S19: the failed call's own line gives its event (the is_error result after it gives none)
+        if f is not None:
+            out.append(_perr(t, f))
     elif kind == "result":
         r, st = d.get("result"), d.get("subtype")
         cost, turns = d.get("total_cost_usd"), d.get("num_turns")
@@ -475,6 +543,12 @@ def _translate(line, profile=None, offset=None):
         out.append({"t": t, "type": "result", "subtype": st, "text": text, "cost": cost if cost_ok else None,
                     "cost_basis": "reported" if cost_ok else "unknown", "turns": turns if turns_ok else None,
                     "limit": LIMIT_RE.search(str(r or "") + " " + str(st or "")) is not None})
+        # S19: a failed call's closing result names its failure in the CLI's own words ("API Error: ..."), unless the line
+        # before it is the failed call's line, which has given the event already
+        if d.get("is_error") is True and isinstance(r, str) and "API Error" in r and not _after_failure(prev):
+            f = _provider_failure(r)
+            if f is not None:
+                out.append(_perr(t, f))
     return out or [{"t": t, "type": "other"}]
 
 
@@ -485,12 +559,17 @@ def _dump(e):
     return json.dumps(e) + "\n"
 
 
-def _line_text(line, profile=None, offset=None):
+def _line_events(line, profile=None, offset=None, prev=None):
+    """The events of one raw line (bytes), as translate() gives them for the decoded line. prev: the raw line before it."""
+    return translate(line.decode("utf-8", "replace"), profile, offset, prev)
+
+
+def _line_text(line, profile=None, offset=None, prev=None):
     """The events.jsonl text of one raw line (bytes): the same live and rebuilt; a line whose events cannot be made for
     any reason is one "garbled" event, and the lines after it carry on. offset: the line's byte offset in the raw log
     (a start event's attempt is the latest recorded attempt at or before it)."""
     try:
-        return "".join(_dump(e) for e in translate(line.decode("utf-8", "replace"), profile, offset))
+        return "".join(_dump(e) for e in _line_events(line, profile, offset, prev))
     except Exception:
         return _dump({"t": None, "type": "garbled"}) if line.strip() else ""
 
@@ -509,15 +588,39 @@ def _paths(state_dir):
             os.path.join(state_dir, "events.pos"), os.path.join(state_dir, "session.stderr"))
 
 
-def _cut_off(stderr_path):
+def _stderr_tail(stderr_path):
+    """The last 100 KB of session.stderr, as text ('' when it cannot be read)."""
     try:
         with open(stderr_path, "rb") as f:
             f.seek(0, 2)
             f.seek(max(0, f.tell() - 100000))
-            tail = f.read().decode("utf-8", "replace")
+            return f.read().decode("utf-8", "replace")
     except OSError:
-        return False
-    return CUTOFF_RE.search(tail.replace("\n", " ")) is not None
+        return ""
+
+
+def _cut_off(stderr_path):
+    return CUTOFF_RE.search(_stderr_tail(stderr_path).replace("\n", " ")) is not None
+
+
+def _stderr_failure(err):
+    """(kind, retry) of the last provider failure that session.stderr names, or None (S19-AC-11). Only a line that names an
+    API error, a connection error, a credit or a credential message counts: the file holds the session's own text."""
+    found = None
+    for line in _stderr_tail(err).splitlines():
+        if PERR_STDERR_RE.search(line):
+            found = _provider_failure(line) or found
+    return found
+
+
+def _stderr_event(types, err):
+    """The provider_error event that only session.stderr gives, or None. It is given when the stream gave neither a
+    provider_error nor a result (types: the event types the stream gave) and stderr names a failure. The rebuild and the
+    live recorder's finish both add it last, before the cutoff, so that the live events.jsonl equals a rebuild."""
+    if "provider_error" in types or "result" in types:
+        return None
+    f = _stderr_failure(err)
+    return None if f is None else _perr(None, f)
 
 
 def _tmp(path):
@@ -556,14 +659,20 @@ def _lock(state_dir, block):
 def _build(state_dir, limit=None):
     raw, ev, pos, err = _paths(state_dir)
     profile = _start_profile_source(state_dir)
-    parts, size = [], 0
+    parts, size, prev, types = [], 0, None, set()
     with open(raw, "rb") as f:
         for line in f:
             if limit is not None and size >= limit:
                 break
             start = size
             size += len(line)
-            parts.append(_line_text(line, profile, start))
+            for e in _line_events(line, profile, start, prev):
+                types.add(e.get("type"))
+                parts.append(_dump(e))
+            prev = line
+    se = _stderr_event(types, err) if limit is None else None   # a partial rebuild is the log's prefix only
+    if se is not None:
+        parts.append(_dump(se))
     if _cut_off(err):
         parts.append(_dump({"t": None, "type": "cutoff"}))
     _replace(ev, "".join(parts))
@@ -610,16 +719,21 @@ def _translate_file(state_dir, types=None):
     profile = _start_profile_source(state_dir)
     out = []
     size = 0
+    prev = None
     try:
         with open(raw, "rb") as f:
             for line in f:
                 start = size
                 size += len(line)
-                if marks is not None and not any(m.search(line) for m in marks):
-                    continue
-                out.extend(translate(line.decode("utf-8", "replace"), profile, start))
+                if marks is None or any(m.search(line) for m in marks):
+                    out.extend(_line_events(line, profile, start, prev))
+                prev = line
     except OSError:
         return None
+    if types is None or "provider_error" in types:   # then every line was read, and the stream's events are all of them
+        se = _stderr_event({e.get("type") for e in out}, err)
+        if se is not None:
+            out.append(se)
     if (types is None or "cutoff" in types) and _cut_off(err):
         out.append({"t": None, "type": "cutoff"})
     return out
@@ -655,8 +769,15 @@ def events(state_dir, write=True, types=None):
 
 
 def _finish(state_dir):
-    """After the session: the cutoff is the last event, once."""
+    """After the session: the cutoff is the last event, once. When session.stderr names a provider failure, the whole log is
+    rebuilt (the rebuild is what a reader gets, so the live file is that too: an earlier attempt's stderr line stays out)."""
     _, ev, _, err = _paths(state_dir)
+    if _stderr_failure(err) is not None:
+        try:
+            _build(state_dir)
+        except Exception as e:   # never a traceback out of the recorder's end (the readers' rule)
+            _say("events.jsonl not rebuilt", e)
+        return
     if not _cut_off(err):
         return
     try:
@@ -729,7 +850,9 @@ def _record_stream(src, evf, pos, base, out, profile=None):
     truth), then its events, then the position of the raw log that events.jsonl covers. A failure in the events leaves
     the position behind, so that a rebuild makes them whole, and does not stop the stream."""
     done, ok, raw_ok = base, True, True
+    prev = None   # the raw line before this one (S19: see translate's prev)
     for line in src:
+        before, prev = prev, line
         if raw_ok:
             try:
                 out.write(line)
@@ -741,7 +864,7 @@ def _record_stream(src, evf, pos, base, out, profile=None):
         if not (ok and raw_ok):
             continue
         try:
-            evf.write(_line_text(line, profile))
+            evf.write(_line_text(line, profile, None, before))
             evf.flush()
             if done is not None:
                 _write_pos(pos, done)

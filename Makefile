@@ -262,6 +262,7 @@ TESTS = \
 	scheduler/api-p03.test.sh \
 	scheduler/harness.test.sh \
 	scheduler/harness-s18.test.sh \
+	scheduler/harness-s19.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s18.test.sh \
