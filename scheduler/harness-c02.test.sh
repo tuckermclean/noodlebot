@@ -171,7 +171,7 @@ main(sys.argv[1], sys.argv[2])
 PY
 py() { python3 -I "$tmp/chk.py" "$1" "$2"; }
 
-cfg=$fx/c02/config
+cfg=$fx/config
 mkdir -p "$tmp/nolog" "$tmp/fakestate" "$tmp/wt"
 # disp <out> <state dir>: the Claude Code backend's CLI, its stdout in <out>, its exit code in <out>.rc
 disp() { CLAUDE_CONFIG_DIR=$cfg SCHED_HARNESS=claude-code python3 -I "$src/harness.py" dispatches "$2" >"$1" 2>"$1.err"; echo $? >"$1.rc"; }
