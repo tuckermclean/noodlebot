@@ -496,5 +496,31 @@ post 50 "$SHA"
 posted "S16-AC-6: code-count-first"
 kind "S16-AC-6: the code's count is read from the first line of checks.md only (a later checker line saying 0 is not read)" COMMENT COMMENTED "$COMMENT_LINE"
 
+# --- S16-AC-6: whose Fresh review counts (the PR's author or the owner, the App's bots as before; not a stranger), and how its count
+# line is read (as U07 reads it, scheduler/report.py: the line is `Frozen test lines changed: none` or a count from 1; a line holding
+# the text in another form (case, quoted), two lines that disagree and the value 0 are unreadable) ----------------------------------
+cat >"$G/c-fresh-stranger.json" <<'EOF'
+[["acme", true, false, "Fresh review (approve) at @OLD@\n\nFrozen test lines changed: 3\n"],
+ ["eve", false, false, "Fresh review (approve) at @OLD@\n\nFrozen test lines changed: none\n"]]
+EOF
+cfile=$G/c-fresh-stranger.json
+comment_case fresh-stranger-later 0 "$COMMENT_LINE"
+cat >"$G/c-fresh-quoted.json" <<'EOF'
+[["acme", true, false, "Fresh review (approve) at @OLD@\n\nFrozen test lines changed: none\n> frozen test lines changed: 2\n"]]
+EOF
+cfile=$G/c-fresh-quoted.json
+comment_case fresh-quoted-line 0 "$FRESH_UNREAD"
+cat >"$G/c-fresh-disagree.json" <<'EOF'
+[["acme", true, false, "Fresh review (approve) at @OLD@\n\nFrozen test lines changed: none\n\nFrozen test lines changed: 2\n"]]
+EOF
+cfile=$G/c-fresh-disagree.json
+comment_case fresh-two-lines-disagree 0 "$FRESH_UNREAD"
+cat >"$G/c-fresh-zero.json" <<'EOF'
+[["acme", true, false, "Fresh review (approve) at @OLD@\n\nFrozen test lines changed: 0\n"]]
+EOF
+cfile=$G/c-fresh-zero.json
+comment_case fresh-value-zero 0 "$FRESH_UNREAD"
+cfile=-
+
 [ "$fails" -eq 0 ] || { echo "reviewer-post: $fails check(s) failed"; exit 1; }
 echo "reviewer-post: all checks passed"
