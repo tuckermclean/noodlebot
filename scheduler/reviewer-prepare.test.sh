@@ -313,5 +313,93 @@ if [ "$rc" -eq 0 ] && [ "$job4" = "$S4/review/12/$C4" ] && [ -d "$wt4" ] && [ -f
 		|| fail "S16-AC-3: no token marker and no node-session state marker reaches the job folder, the worktree or the prompt (in: $hits)"
 else fail "S16-AC-3: no token marker and no node-session state marker reaches the job folder, the worktree or the prompt (prepare 12 did not finish: rc=$rc: $(head -n 1 "$G/p.err"))"; fi
 
+# ---- a failure after the job folder is written: <root>/worktrees/proj is a regular file, so the worktree's folder cannot be made
+R5=$G/r5
+mkroot "$R5"
+S5=$R5/state/proj
+mkdir -p "$R5/worktrees" && printf 'in the way\n' >"$R5/worktrees/proj"
+prep 10 "$S5"
+if [ "$rc" -eq 1 ] && [ "$(awk 'END {print NR}' "$G/p.err")" -eq 1 ] && [ ! -s "$G/p.out" ]; then
+	pass "S16-AC-2: a failure after the job folder is written: prepare exits 1 with one stderr line and no stdout"
+else fail "S16-AC-2: a failure after the job folder is written: prepare exits 1 with one stderr line and no stdout (rc=$rc, $(awk 'END {print NR}' "$G/p.err") stderr lines: $(head -n 1 "$G/p.err"))"; fi
+if [ "$rc" -eq 1 ] && [ ! -e "$S5/review/10/$C4" ] && [ "$(git -C "$R5/repos/proj" worktree list | wc -l)" -eq 1 ] && [ -f "$R5/worktrees/proj" ]; then
+	pass "S16-AC-2: a failure after the job folder is written removes what the run made (no job folder, only the clone's own worktree entry)"
+else fail "S16-AC-2: a failure after the job folder is written removes what the run made (no job folder, only the clone's own worktree entry) (rc=$rc; review/10: $(ls "$S5/review/10" 2>/dev/null | tr '\n' ' '); worktrees: $(git -C "$R5/repos/proj" worktree list | wc -l))"; fi
+
+# ---- the draft script quotes its paths: the state folder's path holds a space and a single quote
+R6="$G/with 'quote"
+mkroot "$R6"
+S6=$R6/state/proj
+prep 10 "$S6"
+job6=$(sed -n 1p "$G/p.out"); job6=${job6%/}
+if [ "$rc" -eq 0 ] && [ "$job6" = "$S6/review/10/$C4" ] && [ -d "$job6/context" ]; then
+	cp "$src/testdata/reviewer/draft-job/context/prior.json" "$src/testdata/reviewer/draft-job/context/checks.md" "$job6/context/"
+	(cd / && "$job6/draft" "$G/ok.json") >"$G/d.out" 2>&1
+	drc=$?
+	if [ "$drc" -eq 0 ] && cmp -s "$G/ok.json" "$job6/review.json"; then
+		pass "S16-AC-2: <job>/draft quotes the job folder: with a space and a quote in its path it still validates and writes review.json"
+	else fail "S16-AC-2: <job>/draft quotes the job folder: with a space and a quote in its path it still validates and writes review.json (rc=$drc: $(head -n 2 "$G/d.out" | tr '\n' ' '))"; fi
+else fail "S16-AC-2: <job>/draft quotes the job folder: with a space and a quote in its path it still validates and writes review.json (prepare did not finish: rc=$rc: $(head -n 1 "$G/p.err"))"; fi
+
+# ---- prepare run through a symlink to a reviewer.py that sits in a folder with a space and a quote: the draft script names the
+# real path (quoted) and the template is found there; the symlink's own folder holds no template
+dep="$G/dep 'q"
+mkdir -p "$dep" "$G/lnk" && cp "$src/forge.py" "$src/reviewer.py" "$src/unattended-review.md" "$dep/" && cp -R "$src/forges" "$dep/forges" && mkdir -p "$dep/testdata" && cp -R "$src/testdata/forge" "$dep/testdata/forge" \
+	&& ln -s "$dep/reviewer.py" "$G/lnk/reviewer.py"
+R7=$G/r7
+mkroot "$R7"
+S7=$R7/state/proj
+rv_save=$rv; rv=$G/lnk/reviewer.py
+prep 10 "$S7"
+rv=$rv_save
+job7=$(sed -n 1p "$G/p.out"); job7=${job7%/}
+if [ "$rc" -eq 0 ] && [ "$job7" = "$S7/review/10/$C4" ] && [ -s "$job7/prompt.md" ]; then
+	cp "$src/testdata/reviewer/draft-job/context/prior.json" "$src/testdata/reviewer/draft-job/context/checks.md" "$job7/context/"
+	(cd / && "$job7/draft" "$G/ok.json") >"$G/d.out" 2>&1
+	drc=$?
+	named=$("$real_py" -I -c 'import shlex, sys; print(shlex.split(open(sys.argv[1]).read().split("\n")[1])[3])' "$job7/draft" 2>/dev/null)
+	if [ "$drc" -eq 0 ] && cmp -s "$G/ok.json" "$job7/review.json" && [ "$named" = "$dep/reviewer.py" ]; then drc=good; else drc=bad; fi
+	if [ "$drc" = bad ]; then fail "S16-AC-2: prepare run through a symlink: <job>/draft runs the real path (quoted), not the symlink's (names '$named': $(head -n 2 "$G/d.out" | tr '\n' ' '))"
+	else pass "S16-AC-2: prepare run through a symlink: <job>/draft runs the real path (quoted), not the symlink's"; fi
+	if ! grep -qF -- "$G/lnk" "$job7/draft"; then pass "S16-AC-2: prepare run through a symlink: the draft script does not name the symlink"
+	else fail "S16-AC-2: prepare run through a symlink: the draft script does not name the symlink"; fi
+else
+	fail "S16-AC-2: prepare run through a symlink: <job>/draft runs the real path (quoted), not the symlink's (prepare did not finish: rc=$rc: $(head -n 1 "$G/p.err"))"
+	fail "S16-AC-2: prepare run through a symlink: the draft script does not name the symlink (prepare did not finish)"
+fi
+
+# ---- a PR whose base is not main: release = feat/p10's first commit C3 plus one commit of its own, so the merge base with it is
+# C3 (main's is C1): the diff and the commits run against the PR's own base
+g checkout -q -b release "$C3" && printf 'release only\n' >"$w/rel-only.txt" && g add . && g commit -q -m 'release moves on' \
+	&& g push -q "$bare" release 2>/dev/null
+MB13=$(git -C "$bare" merge-base release "$C4")
+"$real_py" -I - "$G/world" <<'PY'
+import json, os, sys
+p = os.path.join(sys.argv[1], "prs.json")
+prs = json.load(open(p))
+n = dict(prs[0])
+n.update(number=13, title="Against release", base="release")
+prs.append(n)
+json.dump(prs, open(p, "w"))
+PY
+R8=$G/r8
+mkroot "$R8"
+S8=$R8/state/proj
+prep 13 "$S8"
+job8=$(sed -n 1p "$G/p.out"); job8=${job8%/}
+if [ "$rc" -eq 0 ] && [ "$MB13" = "$C3" ] && [ -f "$job8/context/diff.patch" ]; then
+	git -C "$bare" diff "$MB13" "$C4" >"$G/exp13.diff"
+	git -C "$bare" log --reverse --format='%H %s' "$MB13..$C4" >"$G/exp13.commits"
+	if cmp -s "$G/exp13.diff" "$job8/context/diff.patch" && [ -s "$G/exp13.diff" ] && ! cmp -s "$G/exp.diff" "$job8/context/diff.patch"; then
+		pass "S16-AC-2: a PR whose base is release: diff.patch is git diff <merge-base with release> <head>"
+	else fail "S16-AC-2: a PR whose base is release: diff.patch is git diff <merge-base with release> <head>"; fi
+	if cmp -s "$G/exp13.commits" "$job8/context/commits.txt" && [ "$(wc -l <"$G/exp13.commits")" -eq 1 ]; then
+		pass "S16-AC-2: a PR whose base is release: commits.txt is <merge-base with release>..<head>"
+	else fail "S16-AC-2: a PR whose base is release: commits.txt is <merge-base with release>..<head>"; fi
+else
+	fail "S16-AC-2: a PR whose base is release: diff.patch is git diff <merge-base with release> <head> (rc=$rc, mb $MB13: $(head -n 1 "$G/p.err"))"
+	fail "S16-AC-2: a PR whose base is release: commits.txt is <merge-base with release>..<head> (rc=$rc)"
+fi
+
 [ "$fails" -eq 0 ] || exit 1
 echo "reviewer-prepare.test.sh: all passed"
