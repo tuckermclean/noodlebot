@@ -541,3 +541,61 @@ def _g12_thread_author(self, thread):
 
 
 Backend._thread_author = _g12_thread_author
+
+
+# --- G14: a PR's auto-merge state, labels and changed files; pr auto-merge, pr auto-merge-off, pr files (added) ---
+# prs.json: a PR may hold "auto_merge" ({"method": "squash", "enabled_by": login} or null), "labels" ([name], any order),
+# "merge_state" ("CLEAN" = the forge would merge it now: auto-merge is refused; absent = not mergeable yet) and "changed_files"
+# (the number of files the PR changes; absent = the number files.json lists). files.json (new): {"<pr number>": [{"path",
+# "status", "previous_path"}]} the files the forge lists for a PR. `pr view`/`pr list` give "auto_merge" and "labels" (sorted)
+# for every PR. The fake forge keeps auto_merge as a capability like the four of world.py: forge.json "capabilities" must
+# list it (absent = the four of world.ALL_CAPS, which do not include it).
+_g14_pr_before = Backend._pr
+
+
+def _g14_pr(self, w, p):
+    out = _g14_pr_before(self, w, p)
+    am = p.get("auto_merge")
+    out["auto_merge"] = {"method": am["method"], "enabled_by": am["enabled_by"]} if am else None
+    out["labels"] = sorted(p.get("labels") or [])
+    return out
+
+
+def _g14_files(w, number):
+    path = os.path.join(w.path, "files.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return json.load(f).get(str(int(number)), [])
+
+
+def _g14_pr_auto_merge(self, number, head):
+    w = self._w("auto_merge")
+    p = self._do(w.find_pr, number)
+    if head != p["head_sha"]:
+        raise forge.ForgeError("fake forge: pull request %s is at %s, not at %s" % (p["number"], p["head_sha"], head))
+    if str(p.get("merge_state") or "").upper() == "CLEAN":
+        raise forge.ForgeError("fake forge: Pull request is in clean status")
+    p["auto_merge"] = {"method": "squash", "enabled_by": w.bot()["login"]}
+    w.save("prs")
+    return {"number": p["number"], "auto_merge": dict(p["auto_merge"])}
+
+
+def _g14_pr_auto_merge_off(self, number):
+    w = self._w("auto_merge")
+    p = self._do(w.find_pr, number)
+    p["auto_merge"] = None
+    w.save("prs")
+    return {"number": p["number"], "auto_merge": None}
+
+
+def _g14_pr_files(self, number):
+    w = self._w()
+    p = self._do(w.find_pr, number)
+    files = _g14_files(w, p["number"])
+    rows = [{"path": f["path"], "status": f["status"], "previous_path": f.get("previous_path")} for f in files]
+    return {"files": rows, "complete": int(p.get("changed_files", len(files))) <= len(files)}
+
+
+Backend._pr = _g14_pr
+Backend.pr_auto_merge, Backend.pr_auto_merge_off, Backend.pr_files = _g14_pr_auto_merge, _g14_pr_auto_merge_off, _g14_pr_files

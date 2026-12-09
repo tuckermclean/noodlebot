@@ -915,4 +915,112 @@ def route(w, method, path, qs, body):  # noqa: F811
     return got
 
 
+# --- G14: auto-merge, labels, changed files (added; the forms above are unchanged) ---
+# A PR may hold "auto_merge" ({"method": "squash", "enabled_by": login}|null), "labels" ([name], any order), "merge_state"
+# ("CLEAN": GitHub's clean status) and "changed_files" (absent = the files listed); files.json {"<pr>": [{"path", "status",
+# "previous_path"}]} is what GET pulls/N/files lists (the page and per_page parameters as the other lists; `previous_filename`
+# only for a renamed file). forge.json "allow_auto_merge": false is a repository that does not allow auto-merge (absent = allowed).
+# REST pulls/N and pulls[...] give `auto_merge` ({enabled_by: user, merge_method: "squash", commit_title, commit_message}|null),
+# `labels` ([{id, name, color}], in stored order), `changed_files` and `mergeable_state` (merge_state lowercased, else as before);
+# `gh pr list --json` gives `labels` and `autoMergeRequest` ({enabledBy: {login}, mergeMethod: "SQUASH"}|null, a bot's login
+# without [bot] as GraphQL gives it). POST graphql with a mutation enablePullRequestAutoMerge / disablePullRequestAutoMerge: the PR
+# is the node id PR_node_<N> found in the request, the expected head the 40 hex characters found in it; the call is recorded in
+# calls.jsonl with its body (query and variables) as every call is. enable answers, as `gh api graphql` does for a refused mutation,
+# with the body {"data": null, "errors": [{"message"}]} on stdout, "gh: <message>" on stderr and exit 1 (no "HTTP" status):
+# "Auto merge is not allowed for this repository" (allow_auto_merge false), "Head branch was modified. Review and try the merge
+# again." (the expected head is not the PR's head), "Pull request is in clean status" (merge_state CLEAN); else it sets
+# auto_merge {method squash, enabled_by: the bot's login (REST form, with [bot])}. disable sets it null, also when it is off.
+# A successful answer holds {"data": {<mutation>: {"clientMutationId": null}}} only: the caller reads the PR again.
+class GqlFail(Exception):
+    def __init__(self, message):
+        Exception.__init__(self, message)
+        self.message = message
+
+
+_main_before_g14 = main
+
+
+def main():  # noqa: F811
+    try:
+        _main_before_g14()
+    except GqlFail as e:
+        print(json.dumps({"data": None, "errors": [{"message": e.message}]}))
+        print("gh: %s" % e.message, file=sys.stderr)
+        sys.exit(1)
+
+
+def files_of(w, n):
+    p = os.path.join(w.path, "files.json")
+    return json.load(open(p)).get(str(int(n)), []) if os.path.exists(p) else []
+
+
+_g_pr_before_g14, _g_prlist_before_g14, _route_before_g14 = g_pr, g_prlist, route
+
+
+def g_pr(w, p):  # noqa: F811
+    d = _g_pr_before_g14(w, p)
+    am = p.get("auto_merge")
+    d["auto_merge"] = ({"enabled_by": user({"login": am["enabled_by"], "is_bot": am["enabled_by"].endswith("[bot]")}),
+                        "merge_method": am["method"], "commit_title": None, "commit_message": None} if am else None)
+    d["labels"] = [{"id": 100 + i, "name": n, "color": "ededed"} for i, n in enumerate(p.get("labels") or [])]
+    d["changed_files"] = int(p.get("changed_files", len(files_of(w, p["number"]))))
+    if p.get("merge_state"):
+        d["mergeable_state"] = p["merge_state"].lower()
+    return d
+
+
+def g_prlist(w, p):  # noqa: F811
+    am = p.get("auto_merge")
+    login = (am["enabled_by"][:-5] if am["enabled_by"].endswith("[bot]") else am["enabled_by"]) if am else None
+    return dict(_g_prlist_before_g14(w, p), labels=[{"name": n, "color": "ededed"} for n in p.get("labels") or []],
+                autoMergeRequest={"enabledBy": {"login": login}, "mergeMethod": "SQUASH"} if am else None)
+
+
+def _g14_automerge(w, body):
+    text = json.dumps(body)
+    name = re.search(r"mutation[^{]*\{\s*(\w+)", body.get("query", ""))[1]
+    n = re.search(r"PR_node_(\d+)", text)
+    try:
+        p = w.find_pr(n[1]) if n else None
+    except W.WorldError:
+        p = None
+    if p is None:
+        raise GqlFail("Could not resolve to a node with the global id of the pull request")
+    if name == "enablePullRequestAutoMerge":
+        if w.forge.get("allow_auto_merge") is False:
+            raise GqlFail("Auto merge is not allowed for this repository")
+        head = re.search(r"\b[0-9a-f]{40}\b", text)
+        if head and head[0] != p["head_sha"]:
+            raise GqlFail("Head branch was modified. Review and try the merge again.")
+        if str(p.get("merge_state") or "").upper() == "CLEAN":
+            raise GqlFail("Pull request is in clean status")
+        p["auto_merge"] = {"method": "squash", "enabled_by": w.bot()["login"]}
+    else:
+        p["auto_merge"] = None
+    w.save("prs")
+    return {"data": {name: {"clientMutationId": None}}}
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    own = "repos/%s/%s" % (w.forge["owner"], w.forge["name"])
+    rest = path[len(own):].strip("/") if path == own or path.startswith(own + "/") else None
+    if (path == "graphql" and isinstance(body, dict)
+            and re.search(r"mutation[^{]*\{\s*(?:enable|disable)PullRequestAutoMerge\b", body.get("query", ""))):
+        return _g14_automerge(w, body)
+    m = re.fullmatch(r"pulls/(\d+)/files", rest or "")
+    if m and method == "GET":
+        try:
+            w.find_pr(m[1])
+        except W.WorldError as e:
+            raise Fail(404, "Not Found", {"message": str(e)})
+        rows = []
+        for f in files_of(w, m[1]):
+            r = {"sha": "a" * 40, "filename": f["path"], "status": f["status"], "additions": 1, "deletions": 0, "changes": 1}
+            if f.get("previous_path"):
+                r["previous_filename"] = f["previous_path"]
+            rows.append(r)
+        return page_of(qs, rows)
+    return _route_before_g14(w, method, path, qs, body)
+
+
 main()
