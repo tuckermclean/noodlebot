@@ -1689,7 +1689,7 @@ pickup() {
 	rm -f "$state/pickup/answered"
 	if [ -e "$HOME/.config/noodlebot/models.json" ]; then   # S23: the copy is made and checked here; pickup.py reads only the copy
 		pm=$state/pickup/models.json pmt=$state/pickup/models.json.$$.tmp
-		{ cp "$HOME/.config/noodlebot/models.json" "$pmt" && mv -f "$pmt" "$pm"; } 2>/dev/null; mrc=$?
+		{ [ -f "$HOME/.config/noodlebot/models.json" ] && cp "$HOME/.config/noodlebot/models.json" "$pmt" && mv -f "$pmt" "$pm"; } 2>/dev/null; mrc=$?   # a regular file only: cp would block on a FIFO
 		if [ "$mrc" != 0 ]; then rm -f "$pmt"; echo "$(date -u +%FT%TZ) pickup: the model policy file cannot be copied to $pm (exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
 		python3 -I "$here/models.py" check "$pm" --profile "$sel_profile" >/dev/null 2>&1; mrc=$?
 		if [ "$mrc" != 0 ]; then echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
@@ -2355,13 +2355,15 @@ take_releases() {
 # nothing changes, and neither does a valid one. An invalid file, or one models.py cannot read (exit 2, its message the
 # problem), sets pol_hold: the tick starts and resumes nothing, and running sessions go on. The status line is said once per
 # change of the first problem; a tick that finds the file valid or absent forgets it, so a later break of the file is said again.
+# models.py gets timeout 10 as a backstop: a check that does not return (exit 124) holds the tick the same way, its line says so.
 pol_hold=0 pol_said=''
 policy_check() {
 	local pf=$HOME/.config/noodlebot/models.json out rc first
 	if [ ! -e "$pf" ]; then pol_hold=0 pol_said=''; return 0; fi
-	out=$(python3 -I "$here/models.py" check "$pf" --profile "$sel_profile" 2>&1); rc=$?
+	out=$(timeout 10 python3 -I "$here/models.py" check "$pf" --profile "$sel_profile" 2>&1); rc=$?
 	if [ "$rc" = 0 ]; then pol_hold=0 pol_said=''; return 0; fi
 	pol_hold=1
+	[ "$rc" != 124 ] || out="models.py check timed out"
 	first=$(printf '%s\n' "$out" | head -n 1); first=${first#models.py: }
 	[ -n "$first" ] || first="models.py check exit $rc"
 	[ "$first" = "$pol_said" ] || { say "model policy $pf is invalid: $first; no new session starts until it is fixed"; pol_said=$first; }

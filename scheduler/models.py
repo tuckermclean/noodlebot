@@ -4,12 +4,16 @@
   models.py check FILE [--profile NAME]   OK (exit 0), or one line per problem, each starting with its key path (exit 1)
   models.py resolve FILE ROLE             the role's "TIER EFFORT", one line per rung for implementer (exit 0)
 
-A file or profile that cannot be read exits 2 with a message on stderr. A profile is the KEY=value file
+A file or profile that cannot be read exits 2 with a message on stderr. A FIFO, a device or another path that is neither a
+regular file nor a folder is refused before it is opened (opening a FIFO blocks). A problem line names a key path and the
+kind of problem; a model value that is no tier is shown in its line (up to 60 characters), a version or an effort value
+never is (SPEC principle 4). A profile is the KEY=value file
 $HOME/.config/noodlebot/profiles/NAME that the S18 harness reads; only BASE_URL, MODEL, MODEL_HAIKU, MODEL_SONNET and
 MODEL_OPUS are read, never a credential. Standard library only.
 """
 import json
 import os
+import stat
 import sys
 
 TIERS = ("haiku", "sonnet", "opus")
@@ -34,14 +38,29 @@ def show(v):
     return s if len(s) <= 60 else s[:57] + "..."
 
 
+def not_regular(path):
+    """True when PATH exists and is neither a regular file nor a folder (a FIFO, a socket, a device): opening it can block or
+    never end, so it is refused before it is opened. A path that cannot be stat'ed is left to the open that follows."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return False
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
+
+
 def load_profile(name):
     """The settings of profile NAME; None for the built-in anthropic profile (native, its file is never read)."""
     if name == "anthropic":
         return None
     path = os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "profiles", name)
+    if not_regular(path):
+        raise Unreadable("profile %s: cannot read %s: not a regular file" % (name, path))
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
+    except UnicodeDecodeError:
+        # the decoder's message names a byte of the file: the kind of problem is named instead
+        raise Unreadable("profile %s: %s is not UTF-8 text" % (name, path))
     except (OSError, ValueError) as e:
         raise Unreadable("profile %s: cannot read %s: %s" % (name, path, getattr(e, "strerror", None) or e))
     settings = {}
@@ -87,8 +106,7 @@ def check_pair(path, v, name, settings):
     if "effort" not in v:
         problems.append("%s.effort: missing" % path)
     elif not (isinstance(v["effort"], str) and v["effort"] in EFFORTS):
-        problems.append("%s.effort: %s is not an effort level (low, medium, high, xhigh or max)"
-                        % (path, show(v["effort"])))
+        problems.append("%s.effort: not an effort level (low, medium, high, xhigh or max)" % path)
     return problems
 
 
@@ -116,7 +134,7 @@ def check_policy(d, name=None, settings=None):
     if "version" not in d:
         problems.append("version: missing")
     elif type(d["version"]) is not int or d["version"] != 1:
-        problems.append("version: must be the number 1, not %s" % show(d["version"]))
+        problems.append("version: must be the number 1")
     for role in ROLES:
         if role in d:
             problems += check_pair(role, d[role], name, settings)
@@ -132,6 +150,8 @@ def check_policy(d, name=None, settings=None):
 
 def read_policy(path):
     """(parsed file, None), or (None, the (top) problem line) when it is not valid JSON; Unreadable if unreadable."""
+    if not_regular(path):
+        raise Unreadable("cannot read %s: not a regular file" % path)
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -139,6 +159,9 @@ def read_policy(path):
         raise Unreadable("cannot read %s: %s" % (path, e.strerror or e))
     try:
         return json.loads(data.decode("utf-8")), None
+    except UnicodeDecodeError:
+        # the decoder's message names a byte of the file: the kind of problem is named instead
+        return None, "(top): not valid JSON: not UTF-8 text"
     except (ValueError, RecursionError) as e:
         return None, "(top): not valid JSON: %s" % e
 

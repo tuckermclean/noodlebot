@@ -26,7 +26,8 @@ prof=$(python3 -I "$here/harness.py" profile) || { echo 2 >"$dir/session.rc"; ex
 # own copy of the file in its state folder, written to a temp file and renamed into place, and the copy is checked (the copy is what the
 # session reads: an edit of the file after the start changes nothing). NOODLEBOT_MODELS names the copy (an absolute path) and
 # NOODLEBOT_MODEL_ROLE the role. An invalid or unreadable copy fails the start as an unknown profile does: nothing starts, and the
-# check's text is not printed (it can hold the file's values). Without a role or without the file neither variable is set (never
+# check's text is not printed (it can hold the file's values). A file that is not a regular file (a FIFO: cp would block on it) is
+# not copied, so it fails the start the same way. Without a role or without the file neither variable is set (never
 # inherited) and nothing else changes.
 role=${SCHED_MODEL_ROLE:-} pf=${HOME:-}/.config/noodlebot/models.json
 unset SCHED_MODEL_ROLE NOODLEBOT_MODELS NOODLEBOT_MODEL_ROLE
@@ -34,7 +35,7 @@ if [ -n "$role" ] && [ -e "$pf" ]; then
 	mcopy=$dir/models.json
 	case $mcopy in /*) ;; *) mcopy=$PWD/$mcopy ;; esac
 	mtmp=$dir/models.json.$$.tmp
-	if ! cp "$pf" "$mtmp" 2>/dev/null || ! mv -f "$mtmp" "$mcopy"; then
+	if [ ! -f "$pf" ] || ! cp "$pf" "$mtmp" 2>/dev/null || ! mv -f "$mtmp" "$mcopy"; then
 		rm -f "$mtmp"
 		echo "run-session.sh: the model policy file cannot be copied to $mcopy: no session starts" >&2
 		echo 2 >"$dir/session.rc"; exit 2
