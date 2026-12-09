@@ -35,7 +35,9 @@ TESTS = \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
 	scheduler/labels.test.sh \
+	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \
+	scheduler/priority-t07.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/usage-t06.test.sh \
 	scheduler/capacity.test.sh \
@@ -45,6 +47,8 @@ TESTS = \
 	scheduler/loop-t06-spend.test.sh \
 	scheduler/loop-t06-pickup.test.sh \
 	scheduler/loop-t04.test.sh \
+	scheduler/loop-t07.test.sh \
+	scheduler/loop-t07-order.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
 	scheduler/loop-t05-adopt.test.sh \
@@ -63,6 +67,7 @@ TESTS = \
 	scheduler/loop-t05-next.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/report-t05.test.sh \
+	scheduler/report-t07.test.sh \
 	scheduler/api-t05.test.sh \
 	scheduler/priority-api.test.sh \
 	scheduler/loop-t05-api.test.sh \
@@ -128,6 +133,8 @@ TESTS = \
 	scheduler/loop-g03.test.sh \
 	scheduler/loop-g03-own.test.sh \
 	scheduler/loop-g03-question.test.sh \
+	scheduler/loop-g16.test.sh \
+	scheduler/loop-g17.test.sh \
 	scheduler/loop-g03-slot.test.sh \
 	scheduler/loop-g03-update.test.sh \
 	scheduler/loop-g03-nodeupdate.test.sh \
@@ -194,6 +201,14 @@ TESTS = \
 	scheduler/loop-g02-gone2.test.sh \
 	scheduler/feedback-g06.test.sh \
 	scheduler/feedback-u05.test.sh \
+	scheduler/feedback-g13.test.sh \
+	scheduler/spec_update.test.sh \
+	scheduler/loop-g13.test.sh \
+	scheduler/loop-g13-question.test.sh \
+	scheduler/loop-g13-rounds.test.sh \
+	scheduler/loop-g13-default.test.sh \
+	scheduler/loop-g13-hold.test.sh \
+	scheduler/loop-g13-settings.test.sh \
 	scheduler/loop-g06-limit.test.sh \
 	scheduler/loop-s06-review.test.sh \
 	scheduler/loop-s02.test.sh \
@@ -231,6 +246,8 @@ TESTS = \
 	plugin/skills/node/skill-g07.test.sh \
 	plugin/skills/node/skill-u05.test.sh \
 	plugin/skills/node/skill-a10.test.sh \
+	plugin/skills/node/skill-d27.test.sh \
+	plugin/skills/triage/skill-g17.test.sh \
 	plugin/skills/node/skill-g08.test.sh \
 	plugin/skills/node/skill-g10.test.sh \
 	plugin/skills/node/bounded-tests.test.sh \

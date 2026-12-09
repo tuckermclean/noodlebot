@@ -12,7 +12,8 @@ exec </dev/null
 for t in t2s t2o; do
 	t5new $t "N01:0"
 	t5issue $t 30 noodlebot
-	t5issue $t 31 noodlebot,noodlebot-priority
+	l=noodlebot-priority; [ $t = t2s ] && l=noodlebot-priority-no-throttle   # the soft-hold loop needs the start: no-throttle; the open one keeps plain priority
+	t5issue $t 31 noodlebot,$l
 done
 t5soft7 t2s; t5open t2o
 t5loop t2s; t5loop t2o

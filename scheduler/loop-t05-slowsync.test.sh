@@ -12,7 +12,8 @@ exec </dev/null
 
 for t in slo slh; do
 	t5new $t "N01:20 P01:11"
-	t5issue $t 11 noodlebot-priority 2026-11-30T09:00:00Z
+	l=noodlebot-priority; [ $t = slh ] && l=noodlebot-priority-no-throttle   # the soft-hold loop needs the start: no-throttle; the open one keeps plain priority
+	t5issue $t 11 $l 2026-11-30T09:00:00Z
 	t5issue $t 20 ""
 done
 t5open slo; t5soft7 slh

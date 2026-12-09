@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | A07, G01, G03 | none | S |
+| now | A07, G01, G03 | G16 | S |
 
 **Owns:** in `scheduler/loop.sh`, the rendering of a `spec/adopt*` PR's update prompt (`start_update`) and feedback
 prompt (`start_feedback`) with the scaffold unit's `answered/` folder; in `scheduler/unattended-update.md` and
