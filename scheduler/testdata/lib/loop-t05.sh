@@ -5,7 +5,7 @@
 #         **Resolves:** #<issue> (issue 0: no such line); state/node/<ID>/issue also says <issue>, as report.py records it.
 #         nograph: main has no docs/graph.yaml (an adoption's scaffold step is the only unit); the nodes are ignored.
 #   t5issue <tag> <n> <labels,> [<priority marked_at> [<actor>]]   open issue n; `noodlebot` is labelled by o (events),
-#         `noodlebot-priority` by <actor> (default o, the repository's owner) at that time (default 2026-11-30T09:00:00Z)
+#         `noodlebot-priority` or `noodlebot-priority-no-throttle` by <actor> (default o, the repository's owner) at that time (default 2026-11-30T09:00:00Z)
 #   t5branch <tag> <ID>   the node's branch node/<ID>-u-<ID> on the remote;   t5file <tag> <rel> <text>   a file in the state folder
 #   t5win <tag> <5h util> <5h resetsAt offset s> <7d util> <7d resetsAt offset s> [<5h status>]   another repository's rate_limit_event
 #   t5soft7 / t5soft5 / t5rej / t5open <tag>   the readings: 7-day pace hold (soft), 5-hour projection hold (soft), 5-hour window
@@ -81,7 +81,7 @@ e = []
 for l in labels:
     if l == "noodlebot":
         e.append({"event": "labeled", "label": {"name": l}, "actor": {"login": "o"}, "created_at": "2026-11-30T08:00:00Z"})
-    elif l == "noodlebot-priority":
+    elif l in ("noodlebot-priority", "noodlebot-priority-no-throttle"):
         e.append({"event": "labeled", "label": {"name": l}, "actor": {"login": actor}, "created_at": at})
 ev[str(n)] = e
 json.dump(iss, open(f + "/issues.json", "w")); json.dump(ev, open(f + "/events.json", "w"))' "$f" "$2" "$3" "${4:-2026-11-30T09:00:00Z}" "${5:-o}"
@@ -116,7 +116,9 @@ t5ticking() { [ -s "$(t5state "$1")/heartbeat" ] && grep -q 'throttle engaged\|o
 t5own() { grep -F -- "$2: " "$(t5log "$1")" 2>/dev/null | sed 's/^[^;]*; //' | grep "^$2: "; }
 t5prio() { t5own "$1" "$2" | grep -E "^$2: priority start despite $3"; }          # <tag> <ID> <reason regex>
 t5prio_has() { [ -n "$(t5prio "$@")" ]; }
-t5noprio() { ! grep -q 'priority start' "$(t5log "$1")" 2>/dev/null; }
+t5nt() { t5own "$1" "$2" | grep -E "^$2: no-throttle start despite $3"; }          # <tag> <ID> <reason regex> (T07: the no-throttle level's start line)
+t5nt_has() { [ -n "$(t5nt "$@")" ]; }
+t5noprio() { ! grep -qE 'priority start despite|no-throttle start despite' "$(t5log "$1")" 2>/dev/null; }
 t5state_has() { grep -qE "$2" "$(t5state "$1")/priority.json" 2>/dev/null; }
 t5gone() { ! pgrep -f "$T5/$1/nb/scheduler/loop.sh" >/dev/null 2>&1; }
 # Ticks, counted (the fake gh appends a line to $T5/<tag>/forge/ticks at each tick's PR-list fetch, its first act), so a check of

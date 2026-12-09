@@ -35,9 +35,13 @@ TESTS = \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
 	scheduler/labels.test.sh \
+	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \
+	scheduler/priority-t07.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/loop-t04.test.sh \
+	scheduler/loop-t07.test.sh \
+	scheduler/loop-t07-order.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
 	scheduler/loop-t05-adopt.test.sh \
@@ -56,6 +60,7 @@ TESTS = \
 	scheduler/loop-t05-next.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/report-t05.test.sh \
+	scheduler/report-t07.test.sh \
 	scheduler/api-t05.test.sh \
 	scheduler/priority-api.test.sh \
 	scheduler/loop-t05-api.test.sh \

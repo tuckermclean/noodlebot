@@ -142,7 +142,8 @@ other.
 | Stop one repository's loop | `touch ~/STOP-<name>` |
 | Let a FAILED node or issue start again | `rm` its `FAILED`, or the API's `DELETE .../failed` ([API](#api)) |
 | Start one node the throttle holds | `POST .../nodes/<ID>/release` ([API](#api)) |
-| Let one issue's work run while the throttle holds | label it `noodlebot-priority`, or `POST .../priority/<issue>` ([API](#api)) |
+| Put one issue's work first, and let it wait for the throttle | label it `noodlebot-priority`, or `POST .../priority/<issue>` ([API](#api)): the label orders the work and respects the throttle, the API mark too |
+| Let one issue's work start despite the throttle's soft holds | label it `noodlebot-priority-no-throttle` (create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`) |
 | Retry a rejected deploy, or roll back | `POST /v1/deploy/retry`, `POST /v1/deploy/rollback` ([API](#api)) |
 
 - **`loops.sh watch`** (run by that timer) restarts a dead loop and the API with the settings of the last `loops.sh start`,
@@ -201,7 +202,8 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `USAGE_5H_LIMIT` | `0.90` | **The throttle:** no new session starts while the 5-hour usage window is projected to pass this by its reset. Running sessions are never stopped. |
 | `USAGE_7D_PACE`, `USAGE_7D_MARGIN` | `1` (on), `0.10` | The throttle also holds while the 7-day window is more than the margin ahead of pace; `USAGE_7D_PACE=0` turns that weekly pace hold off. |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
-| label `noodlebot-priority` | none | Not a variable: the owner's label on an issue lets that issue's units (triage, nodes, feedback, updates) start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace). Priority passes only the soft holds. It does not pass a rejected window, the 5-hour `allowed_warning` hold, `SCHED_MAX` or the machine budget. With `SCHED_RAMP=0` priority changes nothing. |
+| label `noodlebot-priority` | none | Not a variable: the owner's label on an issue orders that issue's units (triage, nodes, feedback, updates) ahead of the others, and they respect the throttle: while it holds for any reason (the 5-hour projection, the 7-day pace, or a rejected window) they wait, with one status line per wait. The API mark does the same. With `SCHED_RAMP=0` priority changes nothing. |
+| label `noodlebot-priority-no-throttle` | none | Not a variable: the owner's override. It lets that issue's units start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace), ahead of the `noodlebot-priority` ones. It passes the soft holds only, never a hard hold (a rejected window, the 5-hour `allowed_warning` hold, or an unknown reading), `SCHED_MAX` or the machine budget. Create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`. |
 | `SCHED_RAMP`, `SCHED_START_GAP` | `1`, the tick | The start queue: new sessions start one per gap across all loops (triages, updates and resumes first). `SCHED_RAMP=0` starts every ready unit at once. |
 | `SCHED_STARVE` | `21600` | A unit waiting longer than this (seconds) goes first. |
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |

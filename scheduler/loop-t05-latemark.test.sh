@@ -10,14 +10,14 @@
 exec </dev/null
 . "$src/testdata/lib/loop-t05.sh"
 
-t5mark() {   # <tag> <n>: the owner labels issue n noodlebot-priority now
+t5mark() {   # <tag> <n>: the owner labels issue n noodlebot-priority-no-throttle now
 	python3 -I -c '
 import json, sys
 f, n = sys.argv[1], sys.argv[2]
 iss = json.load(open(f + "/issues.json")); ev = json.load(open(f + "/events.json"))
 for i in iss:
-    if str(i["number"]) == n: i["labels"] = ["noodlebot-priority"]
-ev[n] = [{"event": "labeled", "label": {"name": "noodlebot-priority"}, "actor": {"login": "o"}, "created_at": "2026-11-30T09:00:00Z"}]
+    if str(i["number"]) == n: i["labels"] = ["noodlebot-priority-no-throttle"]
+ev[n] = [{"event": "labeled", "label": {"name": "noodlebot-priority-no-throttle"}, "actor": {"login": "o"}, "created_at": "2026-11-30T09:00:00Z"}]
 json.dump(iss, open(f + "/issues.json", "w")); json.dump(ev, open(f + "/events.json", "w"))' "$T5/$1/forge" "$2"
 }
 t5marked() { grep -q "\"number\": *$2" "$(t5state "$1")/priority.json" 2>/dev/null; }
@@ -43,7 +43,7 @@ t5all() { t5marked adoc 41 && t5marked rdf 51 && t5ran adoc adopt; }
 wait_until 15 t5all   # one bound of 15 s for the three checks
 t5ok adoc "T05-AC-2/AC-4 (no graph): a mark added after the first tick reaches priority.json within 15 s" t5marked adoc 41
 t5ok adoc "T05-AC-5 (no graph): the adoption step then starts under the soft hold" t5ran adoc adopt
-t5ok adoc "T05-AC-5 (no graph): the start is logged as a priority start despite the hold" grep -q 'priority start despite' "$(t5log adoc)"
+t5ok adoc "T05-AC-5 (no graph): the start is logged as a no-throttle start despite the hold" grep -q 'no-throttle start despite' "$(t5log adoc)"
 t5ok rdf "T05-AC-2/AC-4 (ready.py fails): a mark added after the first tick reaches priority.json within 15 s" t5marked rdf 51
 
 loop_end
