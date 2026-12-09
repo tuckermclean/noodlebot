@@ -662,6 +662,18 @@ def _exclude(worktree):
         _say("git exclude not updated", e)
 
 
+def _tracked(worktree, rel):
+    """Whether git tracks the path rel (relative to the worktree) in the worktree's index. A worktree that is no git
+    repository, and a git that fails, count as untracked."""
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", worktree, "ls-files", "--error-unmatch", "--", rel], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
 def _skill_links(worktree, plugin):
     """Before a start: <worktree>/.agents/skills/noodlebot-<skill> links to each folder of the plugin's skills/ that holds a
     SKILL.md, which Codex discovers from the cwd up. An existing link is replaced; a tracked or non-link entry of that name
@@ -678,6 +690,8 @@ def _skill_links(worktree, plugin):
             if not os.path.isfile(os.path.join(src, "SKILL.md")):
                 continue
             link = os.path.join(folder, "noodlebot-" + n)
+            if _tracked(worktree, os.path.relpath(link, worktree)):
+                continue
             if os.path.islink(link):
                 os.unlink(link)
             elif os.path.lexists(link):
