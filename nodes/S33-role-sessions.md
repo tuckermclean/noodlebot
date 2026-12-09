@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S32, R01, T06 | C05, S34 | M |
+| now | S32, R01, T06 | C05, S34, S36 | M |
 
 **Owns:** `scheduler/roles.py` (new: the in-session role request command, `start`, `wait` and `ladder`, and the request and
 result files under a session's `roles/` folder); in `scheduler/loop.sh`, serving role requests at each tick (the pick,
@@ -38,8 +38,8 @@ Version 1 and no file are unchanged.
 - `plugin/hooks/guard-s33.test.sh` (new): with no `agent_type` in the hook input and `NOODLEBOT_ROLE=tester`, a write
   outside the test paths is blocked as the tester's is; `implementer` and `reviewer` the same for theirs; with no
   `NOODLEBOT_ROLE` the session is allowed as before; an `agent_type` naming a role agent keeps its role.
-- `scheduler/harness-s33.test.sh` (new): the Claude Code and fake backends report `role_sessions`, the Codex backend
-  does not; a role start's argv names the agent (Claude Code: `--agent <name>`) and its environment has
+- `scheduler/harness-s33.test.sh` (new): the Claude Code and fake backends report `role_sessions` (the Codex backend's
+  value is S36's, which turns it on only for qualified roles, so this file makes no assertion about Codex); a role start's argv names the agent (Claude Code: `--agent <name>`) and its environment has
   `NOODLEBOT_ROLE` and no forge variable, `NOODLEBOT_ROLES` or `NOODLEBOT_MODELS`, with marker values.
 - `scheduler/capacity-s33.test.sh` (new): with `MAX_SESSIONS=1` on a pool, a session of that pool with an unfinished
   role request is not counted as running there, so a role session can be admitted on it; once the request has a
@@ -72,7 +72,7 @@ Version 1 and no file are unchanged.
 3. **The role session (`scheduler/run-session.sh`, the backends).** Kind `role` runs in the unit's worktree, with its
    state folder `roles/<n>/` under the unit's, the request's prompt, the route's pool, model and effort (S32), the named
    agent (the backend's new `role_sessions` capability: Claude Code's `--agent <name>`; on in the fake harness, off in
-   the Codex backend), `NOODLEBOT_ROLE` set to the guard role, and no forge variable, `NOODLEBOT_ROLES` or
+   the Codex backend until S36 turns it on per qualified role), `NOODLEBOT_ROLE` set to the guard role, and no forge variable, `NOODLEBOT_ROLES` or
    `NOODLEBOT_MODELS`. Its last text is saved as the report. *S33-AC-3.*
 4. **The guard (`plugin/hooks/claude_code.py`).** When the hook input's `agent_type` names no role agent and
    `NOODLEBOT_ROLE` is `tester`, `implementer` or `reviewer`, the hook asks `guard.py` with that role, so every write
@@ -88,7 +88,7 @@ Version 1 and no file are unchanged.
 ## Gate
 - **S33-AC-1** — `roles.py start` writes the request and the prompt by write and rename and prints its id, refusing an unknown role, a rung below 1, an unreadable prompt or a missing state folder; `wait` prints `running`, `waiting: <reason>` or the result and exits 3 or 0, returning by its timeout; `ladder` prints a role's ladder length. *Verify:* `sh scheduler/roles.test.sh`.
 - **S33-AC-2** — A node session's request is started within one tick on the router's pick with `--needs role_sessions`, takes no start, queue turn or `SCHED_MAX` slot, and with nothing eligible waits with its reason in `wait` and one status-log line. *Verify:* `sh scheduler/loop-s33.test.sh`.
-- **S33-AC-3** — A role session runs in the unit's worktree as the named agent with `NOODLEBOT_ROLE` and its route's model and effort, its environment holds no forge variable, `NOODLEBOT_ROLES` or `NOODLEBOT_MODELS`, and the Codex backend does not report `role_sessions`. *Verify:* `sh scheduler/harness-s33.test.sh` and `sh scheduler/loop-s33.test.sh`.
+- **S33-AC-3** — A role session runs in the unit's worktree as the named agent with `NOODLEBOT_ROLE` and its route's model and effort, its environment holds no forge variable, `NOODLEBOT_ROLES` or `NOODLEBOT_MODELS`, and the Claude Code and fake backends report `role_sessions`. *Verify:* `sh scheduler/harness-s33.test.sh` and `sh scheduler/loop-s33.test.sh`.
 - **S33-AC-4** — With no role agent in the hook input and `NOODLEBOT_ROLE` set, the hook blocks what `guard.py` blocks for that role; with neither, it allows as before; every existing guard case passes unchanged. *Verify:* `sh plugin/hooks/guard-s33.test.sh` and the unchanged `PASS:` lines of `sh plugin/hooks/guard.test.sh`.
 - **S33-AC-5** — A role session ended by a model refusal is restarted on another model of the same rung with both routes in its result, and a unit's session that ends stops its running role sessions and marks their requests `stopped`. *Verify:* `sh scheduler/loop-s33.test.sh`.
 - **S33-AC-6** — With `MAX_SESSIONS=1`, a session with an unfinished role request does not count against its own pool's cap, and counts again once the request has a result. *Verify:* `sh scheduler/capacity-s33.test.sh`.
@@ -102,7 +102,7 @@ Version 1 and no file are unchanged.
   orchestrator's checks, which stay the real enforcement (S34).
 - A fresh restart after a limit continues over a half-done worktree; the orchestrator's checks of the result are what
   catch a partial change.
-- The Codex backend does not report `role_sessions`, so the router never picks a GPT model for a role request and the
-  plugin's role guard always holds a role session. GPT models take in-node roles (tester, implementer, reviewer) only
-  after a later node gives Codex role sessions a guard, with S29's recorded run as the evidence; until then that gap
-  stays open.
+- The Codex backend does not report `role_sessions` here, so the router never picks a GPT model for a role request and
+  the plugin's role guard always holds a role session. GPT models take in-node roles (tester, implementer, reviewer)
+  only through S36 codex-role-sessions: for the roles S29's recorded run qualified, each held by Codex's sandbox and a
+  check of the session's result against its role's rules; until S36 that gap stays open.

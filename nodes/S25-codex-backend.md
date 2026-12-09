@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S08 | S26, S29 | M |
+| now | S08 | S26, S29, S36 | M |
 
 **Owns:** `scheduler/harnesses/codex.py` (new: the Codex backend: the `codex` command lines of a start and a resume,
 the translation of Codex's JSON lines into the normalised events, its capabilities, `skill_command`, `matches`,

@@ -108,13 +108,15 @@ way.
   Credentials stay outside the repositories, in `~/.config/noodlebot/`. A local profile is infrastructure support
   until a real test-first workload on it is recorded and accepted; only then is it qualified and the independence
   baseline, and a missing qualification never stands in for the operational claim.
-- **Codex** (nodes S25–S29). Codex is a second harness backend, and a profile names its harness: the built-in `codex`
+- **Codex** (nodes S25–S29, S36). Codex is a second harness backend, and a profile names its harness: the built-in `codex`
   profile runs Codex with GPT on the owner's own ChatGPT login, which Codex reads from its usual place and the scheduler
   never reads or copies; it runs under the same model policy, its profile mapping the policy's tiers to GPT models; no
   session of one harness sees another's credential, and a conversation is never resumed across harnesses. A harness
   without role-agent dispatch (`roles`) runs no node build, update or feedback session, so the roles' rules are never
-  weakened to fit it; which roles and session kinds run under Codex is decided by a recorded real run, not assumed. Its
-  capacity is its own profile's, held by its usage limits and never metered.
+  weakened to fit it; which roles and session kinds run under Codex is decided by a recorded real run, not assumed. A
+  role session runs under Codex only for a role that run qualified, held to its role by Codex's sandbox and by the
+  scheduler's check of every role session's result, which fails a session that broke its role's rule and never hands it
+  back. Its capacity is its own profile's, held by its usage limits and never metered.
 - **Inference market** (nodes S30–S35, T08, C05). The owner's catalog (`~/.config/noodlebot/catalog.json`) lists each
   model the machine may run: its pool (an inference profile, whose capacity record is the pool's and whose harness is
   the model's), its model id there, the efforts it supports, its provisional tier 0–6 and its marginal cost
