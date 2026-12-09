@@ -38,6 +38,8 @@ TESTS = \
 	scheduler/loop-s23-kinds0.test.sh \
 	scheduler/loop-s23-prkinds0.test.sh \
 	scheduler/loop-s23-release.test.sh \
+	scheduler/loop-s23-copy.test.sh \
+	scheduler/loop-s23-deepseek.test.sh \
 	scheduler/models-s23-secret.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
