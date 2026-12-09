@@ -218,6 +218,50 @@ ck "S26-AC-6: SCHED_HARNESS=fake with a profile with no HARNESS: the fake harnes
 ck "S26-AC-6: SCHED_HARNESS=fake with a profile with no HARNESS: state harness is fake" filesays "$d/harness" fake
 ck "S26-AC-6: SCHED_HARNESS=fake with a profile with no HARNESS: no claude and no codex ran" sh -c '[ ! -e "$1/claude/env" ] && [ ! -e "$1/argv" ]' sh "$l"
 
+echo "--- S26 slice 1 fix: read-only ops survive a refused profile file; resume refusal reads the folder as state_backend; no blocking on a FIFO profile"
+# F1: only the checks (preflight, profile) and the start paths exit 2 for a profile file with a refused key; the read-only ops
+# resolve a harness (the refused keys are ignored; an unknown HARNESS falls back to SCHED_HARNESS, here unset: claude-code).
+mkprof "$home" fx-bogus HARNESS=bogus
+mkprof "$home" fx-auth HARNESS=codex AUTH=oauth
+# ro01 <expected stdout or ""> <profile> <harness.py arguments>: the op exits 0 or 1 (never 2, not killed), printing that when given.
+ro01() {
+	want=$1 p=$2; shift 2
+	got=$(timeout -k 1 20 env -u SCHED_PROFILE -u SCHED_HARNESS SCHED_PROFILE="$p" HOME="$home" CODEX_HOME="$ch" \
+		PATH="$fx:$S/bin:$PATH" python3 -I "$src/harness.py" "$@" 2>"$S/e"); rc=$?
+	case $rc in 0 | 1) ;; *) echo "exit $rc, expected 0 or 1: $(head -n 2 "$S/e")"; return 1 ;; esac
+	[ -z "$want" ] || [ "$got" = "$want" ] || { echo "printed '$got', expected '$want'"; return 1; }
+}
+for pf in fx-bogus:claude-code fx-auth:codex; do
+	p=${pf%%:*} w=${pf#*:}
+	ck "S26-AC-1 fix (F1): profile $p: harness.py name exits 0 and prints $w" ro01 "$w" "$p" name
+	ck "S26-AC-1 fix (F1): profile $p: harness.py capabilities exits 0 or 1, not 2" ro01 "" "$p" capabilities
+	ck "S26-AC-1 fix (F1): profile $p: harness.py skill-command node '--feedback 0' exits 0 or 1, not 2" ro01 "" "$p" skill-command node '--feedback 0'
+	ck "S26-AC-1 fix (F1): profile $p: harness.py match-pattern X exits 0 or 1, not 2" ro01 "" "$p" match-pattern X
+	ck "S26-AC-1 fix (F1): profile $p: harness.py matches X 'some cmdline' exits 0 or 1, not 2" ro01 "" "$p" matches X 'some cmdline'
+	ck "S26-AC-1 fix (F1): profile $p: harness.py preflight still exits 2" isrc 2 hp "$home" "$p" "" preflight
+	ck "S26-AC-1 fix (F1): profile $p: harness.py profile still exits 2" isrc 2 hp "$home" "$p" "" profile
+done
+
+# F2: a folder whose harness file names no backend is a claude-code folder (state_backend), not a mismatch.
+rsm r8 "$home" nonsense
+ck "S26-AC-3 fix (F2): a folder recording a name that is no backend, default profile: not refused, the claude backend runs (fake claude called)" \
+	sh -c '[ "$1" != 2 ] && [ -s "$2/claude/env" ]' sh "$RSM_RC" "$l"
+ck "S26-AC-3 fix (F2): ... and no codex ran" noCodex
+rsm r9 "$home" nonsense SCHED_PROFILE=codex
+ck "S26-AC-3 fix (F2): a folder recording a name that is no backend, SCHED_PROFILE=codex: refused (exit 2, a message, no command)" refused
+
+# F3: a profile that is a FIFO is read as no settings, never blocks.
+mkfifo "$home/.config/noodlebot/profiles/fx-fifo" 2>/dev/null || : >"$S/mkfifo-failed"
+fifoname() {
+	[ ! -e "$S/mkfifo-failed" ] || { echo "mkfifo failed"; return 1; }
+	got=$(timeout -k 1 10 env -u SCHED_PROFILE -u SCHED_HARNESS SCHED_PROFILE=fx-fifo HOME="$home" CODEX_HOME="$ch" \
+		PATH="$fx:$S/bin:$PATH" python3 -I "$src/harness.py" name 2>"$S/e" </dev/null); rc=$?
+	[ "$rc" != 124 ] || { echo "harness.py name blocked on the FIFO profile (timeout)"; return 1; }
+	[ "$rc" = 0 ] || { echo "exit $rc, expected 0: $(head -n 2 "$S/e")"; return 1; }
+	[ "$got" = claude-code ] || { echo "printed '$got', expected claude-code"; return 1; }
+}
+ck "S26-AC-1 fix (F3): SCHED_PROFILE=<a FIFO profile>: harness.py name returns within 10 s, exit 0, claude-code" fifoname
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
