@@ -389,6 +389,30 @@ for pair in '`low` → `low`' '`medium` → `medium`' '`high` → `high`' '`xhig
 	ck "S25-AC-10: the Codex cell of the op:start row holds $pair" cellhas "$pair"
 done
 
+echo "--- S25-AC-7: a resume keeps the harness the state folder records"
+rst=$tmp/state-rk
+mkdir -p "$rst"
+cp "$st/unattended.md" "$rst/unattended.md"
+printf 'RESUME-PROMPT rk.\n' >"$rst/resume-prompt.md"
+echo fake >"$rst/harness"
+rklog=$tmp/rk-harness.log
+rkcodex=$tmp/log-rk
+( export FAKE_HARNESS_LOG="$rklog" FAKE_HARNESS_RESUME_SCRIPT="$src/testdata/harness/normal.events"
+	runs "$rkcodex" normal.jsonl "$wt" "$rst" '$node B03' "$sid" >"$rst/session.jsonl" 2>"$rst/err" )
+ck "S25-AC-7: a resume under SCHED_HARNESS=codex of a folder recording fake leaves <state>/harness saying fake" 	sh -c '[ "$(cat "$1/harness" 2>/dev/null)" = fake ]' sh "$rst"
+ck "S25-AC-7: ... the resume ran through the fake backend (FAKE_HARNESS_LOG has a line starting resume )" 	sh -c 'grep -q "^resume " "$1" 2>/dev/null' sh "$rklog"
+ck "S25-AC-7: ... and the fake codex recorded no exec for it" sh -c '[ ! -s "$1/argv" ]' sh "$rkcodex"
+
+echo "--- S25-AC-5: preflight exits 2 on another profile"
+echo chatgpt >"$ch/fake-login"
+pfrc() { pf "$@" >/dev/null 2>&1; echo $?; }
+ck "S25-AC-5: SCHED_HARNESS=codex SCHED_PROFILE=anthropic harness.py preflight exits exactly 2" \
+	sh -c "[ \"$(pfrc anthropic)\" = 2 ]"
+ck "S25-AC-5: ... and names codex on stderr" namescodex pfout anthropic
+fakepfrc() { SCHED_HARNESS=fake FAKE_HARNESS_PREFLIGHT=fail HOME="$home" python3 -I "$src/harness.py" preflight >/dev/null 2>&1; echo $?; }
+ck "S25-AC-5: SCHED_HARNESS=fake FAKE_HARNESS_PREFLIGHT=fail harness.py preflight still exits 1" \
+	sh -c "[ \"$(fakepfrc)\" = 1 ]"
+
 
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
