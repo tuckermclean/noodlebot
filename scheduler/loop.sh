@@ -6,10 +6,18 @@
 # (/noodlebot:triage --update <N>, or /noodlebot:adopt --update <N> for a spec/adopt* PR; the same one slot as a triage); and one update session for each bot's
 # node/* PR that GitHub reports CONFLICTING (/noodlebot:node --update <N>; no slot, but it counts toward
 # SCHED_MAX, and its node's own session waits for it).
+# With ~/.config/noodlebot/spec-update-approved (G17, read each tick) a bot's spec/* PR is updated only when spec_update.py check says
+# update (approved at its head, nothing outstanding); a held spec PR with feedback gets its feedback session in the feedback step.
 # Each tick it also reads the last finished run of feedback.py (which runs in the background, one at a time): the owner's new comments and reviews on the bot's open PRs start one
 # feedback session for the PR's unit (/noodlebot:node --feedback <N> for a node or follow-up PR, in the node's
 # worktree; /noodlebot:triage --feedback <N> for a spec PR (/noodlebot:adopt --feedback <N> for a spec/adopt* PR), in the triage's slot), with the items in the unit's
 # FEEDBACK.md. Feedback sessions count toward SCHED_MAX.
+# Reviewer feedback (G13): with the file ~/.config/noodlebot/reviewer-login (read at each feedback.py run; its first line, trailing
+# blanks and a CR trimmed, is the reviewer App's login) feedback.py also gets --reviewer LOGIN, so the reviewer's REQUEST_CHANGES review
+# at a bot PR's current head and its inline comments start a feedback session too, and --rounds-max from SCHED_REVIEW_ROUNDS (default 3):
+# every M >= 0 caps, and 0 holds every reviewer-started set from the first round. After M feedback sessions on a PR started by the reviewer
+# alone (feedback/<N>.rounds), its later reviews wait for an owner item (feedback/<N>.held). A SCHED_REVIEW_ROUNDS that is not a
+# non-negative integer uses 3, and the status log names it once per value. Without the file nothing changes.
 #   tmux new -d -s sched ~/gitrepos/noodlebot/scheduler/loop.sh [owner/name]   (default tuckermclean/themonolith)
 # One loop per repository, each with its own lock, state and status issue.
 #   touch ~/STOP          (every loop exits within seconds; running sessions keep going)
@@ -50,7 +58,7 @@
 #                            visibility (public, private or unknown: the repository's, asked at start and again while unknown),
 #                            site.log (stderr of the status-site publish step);
 #                            answered/ keeps released questions, spec PRs and finished FEEDBACK.md;
-#                            feedback/ (feedback.py's record per PR: N, N.md, N.next); FEEDBACK.md in a unit's folder holds the
+#                            feedback/ (feedback.py's record per PR: N, N.md, N.next; N.rounds, the count of reviewer-only sets since the last owner set; N.held, the hold at the rounds cap); FEEDBACK.md in a unit's folder holds the
 #                            feedback handed to its session and not yet answered; session.kind says "feedback" for such a session;
 #                            node/<ID>/detached names the branch the loop detached its idle worktree from for an update (start_node and a node's feedback put it back);
 #                            issue/<N>/ (a triage) and pr/<N>/ (an update of a spec PR or a node PR, or a spec-PR feedback: also from, done,
@@ -80,16 +88,19 @@
 # With SCHED_MACHINE_MAX full, turn.py took refuses (exit 3): the node is not started, that is no failed took, one line says it waits, and the
 # RELEASE marker is put back, so the next tick takes it again and the node starts, released, once a session ends.
 # That kept release is dropped like every RELEASE when a tick ends before the ready list (a fetch, forge or graph failure).
-# Priority (T05): each tick, after the tick's starts, the loop starts priority.py sync in the background (at most one in flight, 30 s at most;
-# not waited for) and a later tick reads the state/<name>/priority.json it wrote (the open issues the owner labelled noodlebot-priority, in the
-# order of the marks; a failure is said once per streak and the last file is kept); on a loop's first tick with no priority.json yet the sync
-# runs before the starts and is waited for. The sync ensures the label until one has succeeded in this loop run (then --no-label); with
-# SCHED_RAMP=0 there is no sync. issues.py next triages the oldest-marked priority issue first. While the throttle holds and
-# usage.json's hard is false (a soft hold: the 5-hour projection or the 7-day pace), a unit whose home issue is priority (a node's **Resolves:**
-# issue, an adoption's state/adopt/scaffold/issue, a triage's own issue) starts as a released node does: no queue turn and no gap, turn.py took
-# (the machine budget's exit 3 makes it wait, said once per streak), SCHED_MAX still counts it; one line "<unit>: priority start despite <reason>".
-# With hard true or unknown nothing starts for priority. With the throttle open, the priority units go ahead of the others, in priority.json's
-# order (ready nodes are taken in that order, and the queue is asked for the first priority unit alone). Only with the start queue on (SCHED_RAMP=1).
+# Priority (T05, T07): each tick, after the tick's starts, the loop starts priority.py sync in the background (at most one in flight, 30 s at most;
+# not waited for) and a later tick reads the state/<name>/priority.json it wrote (the open issues the owner labelled noodlebot-priority or
+# noodlebot-priority-no-throttle: the no-throttle ones (level "no-throttle") first, each oldest mark first; a failure is said once per streak and
+# the last file is kept); on a loop's first tick with no priority.json yet the sync runs before the starts and is waited for. The sync ensures the
+# label until one has succeeded in this loop run (then --no-label); with SCHED_RAMP=0 there is no sync. issues.py next triages the oldest-marked
+# priority issue first. While the throttle holds, for any reason, a unit whose home issue is plain priority (a node's **Resolves:** issue, an
+# adoption's state/adopt/scaffold/issue, a triage's own issue) waits like any other unit, and one line per streak says so:
+# "<unit>: priority start waits: the throttle holds (<reason>)". Only the no-throttle level (the owner's noodlebot-priority-no-throttle) starts
+# during a hold, and only a soft one (usage.json's hard is false: the 5-hour projection or the 7-day pace): it starts as a released node does, with
+# no queue turn and no gap, turn.py took (the machine budget's exit 3 makes it wait, said once per streak), SCHED_MAX still counts it; one line
+# "<unit>: no-throttle start despite <reason>". With hard true or unknown it does not start and waits with the line above, until the reading is not
+# hard. With the throttle open, the priority units go ahead of the others, in priority.json's order (ready nodes are taken in that order, and the
+# queue is asked for the first priority unit alone). Only with the start queue on (SCHED_RAMP=1).
 # At start, once, it makes sure the labels noodlebot, noodlebot-triaged, noodlebot-status and noodlebot-unit exist (labels.py).
 # After each tick's report it publishes the status site (site.py publish) when ~/.config/noodlebot/gist and
 # ~/.config/noodlebot/gist-token exist and SCHED_SITE is not 0; the gist token goes only to that one command.
@@ -158,12 +169,13 @@ unset SCHED_UNITS; units=; [ -e "$HOME/.config/noodlebot/units" ] && units=1
 log=$state/status.log
 tick_s=${SCHED_TICK:-60} poll_s=${SCHED_POLL:-2} quiet_s=600 ramp=${SCHED_RAMP:-1} turn_note='' mhold=0
 declare -A relheld=()   # released nodes the machine budget holds (their line is written once)
-# priority (T05): porder = the priority issues in the owner's order; pidx[issue] = its place; pstart = 1 while a soft hold lets priority start;
-# pprio = this tick's ready nodes whose home issue is priority; pwant[key] = the place of a waiting unit's home issue; nhome = node -> home issue;
-# pwait/pseen = the waiting units whose "waits" line is said (kept while they keep waiting)
+# priority (T05, T07): porder = the priority issues in the owner's order; pidx[issue] = its place; pnt[issue] = 1 for a no-throttle issue;
+# pstart = 1 while a soft hold lets the no-throttle level start; pprio = this tick's ready nodes whose home issue is priority, pntn = those at
+# the no-throttle level; pwant[key] = the place of a waiting unit's home issue; nhome = node -> home issue;
+# pwait/pseen = the waiting units whose "waits" line is said (kept while they keep waiting; a hold's line is keyed "hold|<key>")
 porder=() pstart=0 preason='' psync_failed=0 psync_done=0 psync_first=0 psync_saw=''
 psync_pid='' psync_pre='' psync_n=0 plabel=0   # the background sync in flight, its files' prefix and count; plabel=1: the label is ensured
-declare -A pidx=() pprio=() pwant=() nhome=() pwait=() pseen=() pdone=()
+declare -A pidx=() pnt=() pprio=() pntn=() pwant=() nhome=() pwait=() pseen=() pdone=()
 mmax=0   # 1 when turn.py count says a machine budget is set (read once at the start; the loop does not parse SCHED_MACHINE_MAX)
 # The runtime root must not lie inside a Git working tree (sessions would load its CLAUDE.md and
 # AGENTS.md). The root may not exist yet: ask from its nearest existing ancestor.
@@ -1402,7 +1414,7 @@ fbsay() { [ "${fb_said[$1]:-}" = "${2#*; }" ] || { say "$2"; fb_said[$1]=${2#*; 
 # anything is handed over, and node/<ID>/detached is removed once the node's worktree is back on the branch.
 # fbnew (set by tick_run) says which PRs have new feedback this tick.
 start_feedback() {
-	local t=$1 key=$2 n=$3 br=$4 saw=$5 d wt name skill cmd released list u ni pn=''
+	local t=$1 key=$2 n=$3 br=$4 saw=$5 d wt name skill cmd released list u ni pn='' ans blk ansed aline
 	if [ "$t" = node ]; then
 		scope_check "$key" "$key" "fbnode|$key|$n|$br" || return 1
 		d=$state/node/$key wt=$wtroot/$key name=$key skill=node
@@ -1476,9 +1488,10 @@ start_feedback() {
 	if [ -n "${fbnew[$n]:-}" ] && [ -s "$state/feedback/$n.md" ]; then
 		# the file is in place before the record advances: a death in between leaves a duplicate, never a loss
 		local had=0; [ -s "$d/FEEDBACK.md" ] && cp -p "$d/FEEDBACK.md" "$d/FEEDBACK.md.old" && had=1
+		fb_review   # the reviewer's options (G13), read for this run of feedback.py (mark counts the rounds)
 		if { [ "$had" = 0 ] || { cat "$d/FEEDBACK.md"; echo; }; cat "$state/feedback/$n.md"; } >"$d/FEEDBACK.md.tmp" &&
 			mv -f "$d/FEEDBACK.md.tmp" "$d/FEEDBACK.md" &&
-			python3 -I "$here/feedback.py" --repo "$repo" --state "$state" --owner "$owner" --prs "$state/open-prs.tsv" --limit "$open_limit" mark "$n"; then
+			python3 -I "$here/feedback.py" --repo "$repo" --state "$state" --owner "$owner" --prs "$state/open-prs.tsv" --limit "$open_limit" "${fbrv[@]}" mark "$n"; then
 			rm -f "$d/FEEDBACK.md.old"
 		else
 			rm -f "$d/FEEDBACK.md.tmp"
@@ -1492,12 +1505,24 @@ start_feedback() {
 	[ "$t" = node ] && [[ $br == node/$key-followup-* ]] && ! fu_branch "$d" >/dev/null && echo "$br" >"$d/FOLLOWUP"
 	ni=$(grep -c '^kind: ' "$d/FEEDBACK.md")
 	while read -r u; do list+="${list:+\n}- $(sedesc "$u")"; done < <(sed -n 's/^url: //p' "$d/FEEDBACK.md")
+	# a spec PR's start that released the owner's answer carries it: the template's @ANSWER@ line becomes a block written from
+	# ANSWER.md's lines by read, not by sed, so & | \ and @N@ in the answer stay as written; otherwise the line is deleted
+	ans=$(printf '%s\n' "$released" | sed -n "s/^released the owner's answer (\(.*\))\$/\1/p")
+	blk=$d/answer.block
+	ansed=(-e '/^@ANSWER@$/d')
+	if [ "$t" = spec ] && [ -n "$ans" ]; then
+		{ printf '%s\n' "The owner answered this run's earlier question, $d/answered/$ans-QUESTION.md. The owner's answer, every line of it as written, is the answer to apply in this run:" &&
+			while IFS= read -r aline || [ -n "$aline" ]; do printf '%s\n' "$aline"; done <"$d/answered/$ans-ANSWER.md"; } >"$blk" &&
+			ansed=(-e "/^@ANSWER@\$/{r $blk" -e 'd}') ||
+			{ rm -f "$blk"; fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
+	fi
 	site_sed
 	answers_sed "$br"
-	sed "${ssed[@]}" "${ased[@]}" -e "s|^@ITEMS@\$|${list:-- (none)}|" -e "s|@N@|$n|g" -e "s|@REPO@|$repo|g" -e "s|@DIR@|$(sedesc "$d")|g" -e "s|@WT@|$(sedesc "$wt")|g" \
+	sed "${ssed[@]}" "${ased[@]}" "${ansed[@]}" -e "s|^@ITEMS@\$|${list:-- (none)}|" -e "s|@N@|$n|g" -e "s|@REPO@|$repo|g" -e "s|@DIR@|$(sedesc "$d")|g" -e "s|@WT@|$(sedesc "$wt")|g" \
 		-e "s|@BR@|$(sedesc "$br")|g" -e "s|@FB@|$(sedesc "$d/FEEDBACK.md")|g" -e "s|@CMD@|$(sedesc "$cmd")|g" -e "s|@LOOP@|$here/loop.sh|g" \
 		-e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/unattended-feedback.md" >"$d/unattended.md" ||
-		{ fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
+		{ rm -f "$blk"; fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
+	rm -f "$blk"
 	unset "fb_said[$name]"
 	launch "$wt" "$d" "$cmd"
 	echo feedback >"$d/session.kind"
@@ -1525,9 +1550,11 @@ sys.exit(0 if any(i in m and m[i] != nm for i, nm in b.items()) else 1)' "$state
 # PR its node ID) that needs an update (a spec PR: CONFLICTING, or a clash of IDs with main; a node PR:
 # CONFLICTING; UNKNOWN waits), has no FAILED and is not held by a finished update of the same main and head.
 # A node PR whose node has a running session, or whose update runs or asked a question not yet answered
-# (QUESTION.md without ANSWER.md), is left out.
+# (QUESTION.md without ANSWER.md), is left out. With ~/.config/noodlebot/spec-update-approved (G17) a spec PR is listed only when
+# spec_update.py check says update (approved at its head, nothing outstanding); a held spec PR with feedback gets its feedback
+# session in the feedback step.
 next_update() {
-	local n br oid bot mg mainc nid
+	local n br oid bot mg mainc nid sfb rlogin out
 	mainc=$(git -C "$clone" rev-parse -q --verify origin/main) || return 1
 	while read -r n br oid bot mg; do
 		[ "$bot" = true ] || continue
@@ -1535,6 +1562,16 @@ next_update() {
 		if [[ $br == spec/* ]]; then
 			[ "$(cat "$state/pr/$n/done" 2>/dev/null)" = "$mainc $oid" ] && continue
 			if [ "$mg" = CONFLICTING ] || { [ "$mg" = MERGEABLE ] && graph_clash "$br"; }; then
+				# G17: with spec-update-approved, only a PR that spec_update.py finds approved at its head, nothing outstanding, is listed
+				if [ -e "$HOME/.config/noodlebot/spec-update-approved" ]; then
+					sfb=(); rlogin=''
+					[ -z "${fbcarry[$n]:-}" ] || sfb+=(--feedback)   # new feedback not yet handed over (fbcarry)
+					{ IFS= read -r rlogin <"$HOME/.config/noodlebot/reviewer-login"; } 2>/dev/null
+					rlogin=${rlogin%"${rlogin##*[![:space:]]}"}   # trailing blanks and CR trimmed, as fb_review does
+					[ -z "$rlogin" ] || sfb+=(--reviewer "$rlogin")
+					out=$(python3 -I "$here/spec_update.py" --repo "$repo" --state "$state" --owner "$owner" "${sfb[@]}" \
+						check "$n" "$oid" 2>>"$state/report.log") && [ "$out" = update ] || continue
+				fi
 				echo "$n $br $mainc $oid"
 			fi
 		elif [[ $br == node/* ]] && [ "$mg" = CONFLICTING ]; then
@@ -1920,6 +1957,8 @@ unit_home() {
 	return 0
 }
 prio_idx() { [ -n "${1:-}" ] && [ -n "${pidx[$1]+x}" ] || return 1; REPLY=${pidx[$1]}; }
+# prio_nt <issue>: the issue is at the no-throttle level (T07): its priority.json entry says "level": "no-throttle"
+prio_nt() { [ -n "${1:-}" ] && [ -n "${pnt[$1]:-}" ]; }
 
 # prio_pull <saw> [now]: once a tick, AFTER the tick's starts: start priority.py sync in the background (30 s at most) and do not wait
 # for it, so a slow forge never lengthens a tick, delays a start or the start queue's liveness check; a later tick's starts use the file
@@ -1965,9 +2004,9 @@ prio_stop() {
 	rm -f "$psync_pre".*
 }
 
-# prio_sync <saw>: once a tick, after the throttle reading: porder and pstart from the last synced priority.json and usage.json.
+# prio_sync <saw>: once a tick, after the throttle reading: porder, pnt and pstart from the last synced priority.json and usage.json.
 prio_sync() {
-	local saw=$1 n i=0 f
+	local saw=$1 n i=0 f k
 	psync_done=0 psync_saw=$saw   # tick() ends this tick with prio_pull if the tick returned before it
 	prio_reap "$saw"   # the last tick's background sync, when it has ended
 	# the loop's first tick with no priority.json yet (no tick has written one): sync first, once, so that tick's starts have the list
@@ -1975,14 +2014,18 @@ prio_sync() {
 		psync_first=1
 		[ -e "$state/priority.json" ] || prio_pull "$saw" now
 	fi
-	pidx=() pprio=() pwant=() nhome=() porder=() pstart=0 pdone=()
+	pidx=() pnt=() pprio=() pntn=() pwant=() nhome=() porder=() pstart=0 pdone=()
+	# a hold's waiting lines end with the throttle's opening (T07): with the throttle open, no "hold|<key>" streak goes on
+	if [ "$throttled" != 1 ]; then for k in "${!pwait[@]}"; do [[ $k == hold\|* ]] && unset "pwait[$k]"; done; fi
 	[ "$ramp" = 1 ] || return 0   # no start queue: priority changes nothing
 	while read -r n; do
 		[[ $n =~ ^[0-9]+$ ]] || continue
 		porder+=("$n"); pidx[$n]=$i; i=$((i + 1))
 	done < <(grep -o '"number": *[0-9][0-9]*' "$state/priority.json" 2>/dev/null | grep -o '[0-9][0-9]*$')
+	# the no-throttle entries (T07): priority.py writes each entry as one object on the file's one line
+	while read -r n; do pnt[$n]=1; done < <(grep -o '{[^{}]*"level": *"no-throttle"[^{}]*}' "$state/priority.json" 2>/dev/null | grep -o '"number": *[0-9][0-9]*' | grep -o '[0-9][0-9]*$')
 	[ "${#porder[@]}" -gt 0 ] && [ "$throttled" = 1 ] || return 0
-	# a soft hold only: usage.json says hold with hard false; true, or absent (unknown), starts nothing
+	# a soft hold only: usage.json says hold with hard false; true, or absent (unknown), starts no no-throttle unit
 	f=$(dirname "$state")/usage.json
 	grep -q '"hold": *true' "$f" 2>/dev/null && grep -q '"hard": *false' "$f" 2>/dev/null && pstart=1
 	preason=${site_usage#hold: }
@@ -2004,6 +2047,14 @@ prio_wait() {
 	[ -z "${pwait[$1]:-}" ] || return 0
 	pwait[$1]=1; say "$saw; $2: priority start waits: $3"
 }
+# prio_hold <key> <name>: a priority unit the throttle holds waits (T07): one line per streak, naming the hold. Its streak key is "hold|<key>",
+# apart from prio_wait's, so a hold's streak and a SCHED_MAX or machine-budget streak do not merge; prio_tidy ends it like the others.
+prio_hold() {
+	local h="hold|$1"
+	pseen[$h]=1
+	[ -z "${pwait[$h]:-}" ] || return 0
+	pwait[$h]=1; say "$saw; $2: priority start waits: the throttle holds ($preason)"
+}
 # prio_tidy: a unit that did not wait this tick starts its next streak anew
 prio_tidy() {
 	local k
@@ -2011,24 +2062,26 @@ prio_tidy() {
 	pseen=()
 }
 
-# prio_ready: this tick's ready list (in `ready`): the priority nodes first, in priority.json's order, the others after in graph order; sets pprio
+# prio_ready: this tick's ready list (in `ready`): the priority nodes first, in priority.json's order, the others after in graph order; sets pprio,
+# and pntn for the nodes whose home issue is at the no-throttle level
 prio_ready() {
-	local l id first rest='' i
+	local l id first rest='' i iss
 	local -a pl=()
 	while read -r l; do
 		[ -n "$l" ] || continue
 		id=${l%% *}
 		# the scope holds an out-of-scope priority node here too: it is no priority and starts nowhere
 		scope_check "$id" "$id" "node|$id" || { rest+="$l"$'\n'; continue; }
-		nhome_of "$id"
-		if prio_idx "$REPLY"; then pprio[$id]=1; pl+=("$(printf '%06d' "$REPLY") $l"); else rest+="$l"$'\n'; fi
+		nhome_of "$id"; iss=$REPLY
+		if prio_idx "$iss"; then pprio[$id]=1; prio_nt "$iss" && pntn[$id]=1; pl+=("$(printf '%06d' "$REPLY") $l"); else rest+="$l"$'\n'; fi
 	done <<<"$ready"
 	[ "${#pl[@]}" -gt 0 ] || return 0
 	ready=$(printf '%s\n' "${pl[@]}" | sort -s -k1,1 | cut -d' ' -f2-)$'\n'$rest
 }
 
-# prio_round <saw> [place]: the throttle holds softly: each waiting priority unit that is not a ready node (those are the ready loop's)
-# takes its start with turn.py took, in priority.json's order; SCHED_MAX counts, the machine budget's exit 3 makes it wait.
+# prio_round <saw> [place]: the throttle holds: each waiting priority unit that is not a ready node (those are the ready loop's) waits, one line
+# per streak (prio_hold), unless its home issue is at the no-throttle level under a soft hold (pstart): that one takes its start with turn.py
+# took, in priority.json's order; SCHED_MAX counts, the machine budget's exit 3 makes it wait.
 # With a place, only the units of issues marked before it (the ready loop calls so before a priority node); each unit once a tick.
 prio_round() {
 	local saw=$1 lim=${2:-999999} k i t a b c d e name out trc slot
@@ -2041,7 +2094,9 @@ prio_round() {
 		[ -n "$t" ] && [ "$t" != node ] || continue
 		pdone[$k]=1
 		name=$(unit_name "$k")
-		scope_check "$k" "$name" "${wspec[$k]:-}" || continue   # no priority start out of scope
+		scope_check "$k" "$name" "${wspec[$k]:-}" || continue   # no priority line and no start out of scope
+		unit_home "${wspec[$k]:-}"
+		if ! { [ "$pstart" = 1 ] && prio_nt "$REPLY"; }; then prio_hold "$k" "$name"; continue; fi
 		slot=0
 		case $t in triage|adopt|fbspec) slot=1 ;; update) [ -n "$e" ] || slot=1 ;; esac
 		[ "$slot" = 0 ] || [ -z "$triaging" ] || continue
@@ -2055,8 +2110,8 @@ prio_round() {
 			note "$saw; $name: priority start: turn.py took failed ($(echo "$out" | tr '\n' ' ')); nothing more started"; return 0
 		fi
 		if start_turn "$k" "$saw"; then
-			say "$saw; $name: priority start despite $preason"
-			rm -f "${wdir[$k]}/waiting"; mhold=0; unset "pwait[$k]"
+			say "$saw; $name: no-throttle start despite $preason"
+			rm -f "${wdir[$k]}/waiting"; mhold=0; unset "pwait[$k]" "pwait[hold|$k]"
 		else
 			python3 -I "$here/turn.py" giveback "$k" --root "$root" --repo "$rtname" >/dev/null 2>&1 || { note "$saw; turn.py giveback failed; nothing more started"; return 0; }
 		fi
@@ -2142,7 +2197,7 @@ queue_round() {
 	out=$(printf '%s\n' "${lines[@]}" | python3 -I "$here/turn.py" list "${targs[@]}" --tick "$tick_s" 2>&1) ||
 		{ note "$saw; turn.py list failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
 	listed=1
-	if [ "$throttled" = 1 ]; then [ "$pstart" = 1 ] && prio_round "$saw"; return 0; fi
+	if [ "$throttled" = 1 ]; then prio_round "$saw"; return 0; fi
 	local max=$(( ${#wlist[@]} + 1 ))
 	while [ $((tries += 1)) -le "$max" ]; do
 		scope_hb
@@ -2505,6 +2560,11 @@ tick_run() {
 		# (a WAITING-PR holds feedback, so the start that releases it once its spec PR is merged is not skipped)
 		[ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]] && continue
 		node_updating "$id" && continue   # an update of its PR runs
+		# a priority unit the throttle holds waits, one line per streak (T07): a plain one, or a no-throttle one under a hard hold or with the
+		# reading unknown (a no-throttle one under a soft hold starts below); a released node is the release's, not held here
+		if [ "$throttled" = 1 ] && [ -n "${pprio[$id]:-}" ] && [ -z "${isrel[$id]:-}" ] && { [ "$pstart" != 1 ] || [ -z "${pntn[$id]:-}" ]; }; then
+			prio_hold "$id" "$id"
+		fi
 		if full; then
 			# the throttle's hold is lifted for a released node; SCHED_MAX is not
 			if [ "$throttled" = 1 ] && [ -n "${isrel[$id]:-}" ]; then
@@ -2518,16 +2578,16 @@ tick_run() {
 				fi
 				continue
 			fi
-			# a priority node waits for SCHED_MAX (a soft hold, or the throttle open): said once; the others after it do not start
-			if [ -n "${pprio[$id]:-}" ] && { [ "$throttled" != 1 ] || [ "$pstart" = 1 ]; } && [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then
+			# a no-throttle node waits for SCHED_MAX (under a soft hold, or with the throttle open): said once; the others after it do not start
+			if [ -n "${pprio[$id]:-}" ] && { [ "$throttled" != 1 ] || { [ "$pstart" = 1 ] && [ -n "${pntn[$id]:-}" ]; }; } && [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then
 				prio_wait "$id" "$id" "SCHED_MAX ($cap) sessions are running"; continue
 			fi
 			[ "$throttled" = 1 ] && continue
 			break
 		fi
-		if [ "$ramp" = 1 ] && [ "$throttled" = 1 ] && { [ -n "${isrel[$id]:-}" ] || { [ "$pstart" = 1 ] && [ -n "${pprio[$id]:-}" ]; }; }; then
-			# a released node, or a priority node under a soft hold, skips the start queue: its start is recorded (turn.py took), then it starts
-			# (the release's lines and marker as before; the priority node's own lines name priority)
+		if [ "$ramp" = 1 ] && [ "$throttled" = 1 ] && { [ -n "${isrel[$id]:-}" ] || { [ "$pstart" = 1 ] && [ -n "${pntn[$id]:-}" ]; }; }; then
+			# a released node, or a no-throttle node under a soft hold, skips the start queue: its start is recorded (turn.py took), then it starts
+			# (the release's lines and marker as before; the no-throttle node's own lines name no-throttle)
 			rl=''; [ -z "${isrel[$id]:-}" ] || { rl=1; handled[$id]=1; }
 			if [ "$took_failed" = 1 ]; then
 				want_node "$id" "$name" "$kind"
@@ -2546,8 +2606,8 @@ tick_run() {
 				if [ -n "$rl" ]; then say "$saw; $id: RELEASE found, but turn.py took failed ($(echo "$out" | tr '\n' ' ')); not started, it keeps waiting"
 				else say "$saw; $id: priority start: turn.py took failed ($(echo "$out" | tr '\n' ' ')); nothing started, it keeps waiting"; fi
 			elif start_node "$id" "$name" "$saw" "$kind"; then
-				if [ -n "$rl" ]; then say "$saw; $id: released past the throttle"; else say "$saw; $id: priority start despite $preason"; fi
-				rm -f "$state/node/$id/waiting"; mhold=0; unset "relheld[$id]" "pwait[$id]"
+				if [ -n "$rl" ]; then say "$saw; $id: released past the throttle"; else say "$saw; $id: no-throttle start despite $preason"; fi
+				rm -f "$state/node/$id/waiting"; mhold=0; unset "relheld[$id]" "pwait[$id]" "pwait[hold|$id]"
 			else
 				python3 -I "$here/turn.py" giveback "$id" --root "$root" --repo "$rtname" >/dev/null 2>&1 || { took_failed=1; note "$saw; turn.py giveback failed; nothing more started"; }
 				want_node "$id" "$name" "$kind"
@@ -2620,12 +2680,33 @@ pause() {
 # only, never a session), reap it and clear its files.
 declare -A fbcarry=()   # PRs with new feedback from the last whole run, not yet handed over (PR -> branch)
 rm -rf "$state"/feedback-run.* "$state/feedback-carry" "$state"/priority-sync.*
+# fb_review: the reviewer App's options for feedback.py (G13), read each time a run starts: with ~/.config/noodlebot/reviewer-login
+# (its first line is the login, its trailing blanks and CR trimmed) --reviewer LOGIN and --rounds-max M in the array fbrv, M being
+# SCHED_REVIEW_ROUNDS (default 3; 0 holds every reviewer-started set from the first round). A value that is not a non-negative integer
+# uses 3, and the status log says so once per value (fb_rounds_said: the last value said). Without the file, or with an empty
+# first line, fbrv is empty and feedback.py runs as before.
+fbrv=() fb_rounds_said=''
+fb_review() {
+	local rlogin='' rounds=3
+	{ IFS= read -r rlogin <"$HOME/.config/noodlebot/reviewer-login"; } 2>/dev/null
+	rlogin=${rlogin%"${rlogin##*[![:space:]]}"}   # trailing blanks and the CR of a CRLF file
+	if [[ ${SCHED_REVIEW_ROUNDS:-} =~ ^[0-9]+$ ]]; then
+		rounds=$SCHED_REVIEW_ROUNDS
+	elif [ -n "${SCHED_REVIEW_ROUNDS:-}" ]; then
+		[ "$fb_rounds_said" = "$SCHED_REVIEW_ROUNDS" ] ||
+			{ say "SCHED_REVIEW_ROUNDS=$SCHED_REVIEW_ROUNDS is not a non-negative integer: using 3"; fb_rounds_said=$SCHED_REVIEW_ROUNDS; }
+	fi
+	fbrv=()
+	if [ -n "$rlogin" ]; then fbrv=(--reviewer "$rlogin" --rounds-max "$rounds"); fi
+	return 0
+}
 fb_launch() {
 	[ -z "$fb_pid" ] && [ "$fb_ok" = 1 ] && [ -n "$1" ] || return 0
 	fb_n=$((fb_n + 1)); fb_pre=$state/feedback-run.$$.$fb_n
 	cp -f "$state/open-prs.tsv" "$fb_pre.prs" || { rm -f "$fb_pre".*; return 0; }
+	fb_review
 	( timeout 120 python3 -I "$here/feedback.py" --repo "$repo" --state "$state" --owner "$owner" \
-		--limit "$open_limit" --prs "$fb_pre.prs" >"$fb_pre.tmp" 2>>"$state/report.log" &&
+		--limit "$open_limit" --prs "$fb_pre.prs" "${fbrv[@]}" >"$fb_pre.tmp" 2>>"$state/report.log" &&
 		mv -f "$fb_pre.tmp" "$fb_pre.out" || rm -f "$fb_pre.tmp" ) 9>&- &
 	fb_pid=$!
 }

@@ -618,9 +618,13 @@ def bar(u, width=20):
 
 
 def priority_line(a):
-    """`- **Priority:** #N (units running or waiting), ...; K started today while the throttle held` from priority.json, or None."""
+    """`- **Priority:** #N (units running or waiting), ...; K started today while the throttle held` from priority.json, or None.
+    A no-throttle entry (T07) reads `#N (no-throttle, units ...)`; K counts today's "priority start despite" and
+    "no-throttle start despite" lines."""
     try:
-        issues = [int(x["number"]) for x in json.load(open(os.path.join(a.state, "priority.json")))["issues"]]
+        entries = json.load(open(os.path.join(a.state, "priority.json")))["issues"]
+        issues = [int(x["number"]) for x in entries]
+        nothrottle = {int(x["number"]) for x in entries if x.get("level") == "no-throttle"}
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -652,11 +656,13 @@ def priority_line(a):
                     homes.setdefault(ad, []).append(t)
         today = now().strftime("%Y-%m-%d")
         k = sum(1 for l in read_lines(os.path.join(a.state, "status.log"))
-                if "priority start despite" in l and local_date(l.split(";", 1)[0].strip()) == today)
+                if ("priority start despite" in l or "no-throttle start despite" in l)
+                and local_date(l.split(";", 1)[0].strip()) == today)
         parts = []
         for n in issues:
             us = [u for u in homes.get(n, []) if u in live]
-            parts.append("#%d (%s)" % (n, ", ".join(us) if us else "no unit running or waiting"))
+            what = ", ".join(us) if us else "no unit running or waiting"
+            parts.append("#%d (%s%s)" % (n, "no-throttle, " if n in nothrottle else "", what))
         return "- **Priority:** %s; %d started today while the throttle held" % (", ".join(parts), k)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
         print("report.py: cannot read the priority list: %s" % e, file=sys.stderr)

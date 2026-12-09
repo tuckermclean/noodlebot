@@ -11,8 +11,9 @@ exec </dev/null
 
 for t in ordh ordo; do
 	t5new $t "N01:20 P01:11 P02:12"
-	t5issue $t 11 noodlebot-priority 2026-11-30T10:00:00Z
-	t5issue $t 12 noodlebot-priority 2026-11-30T09:00:00Z
+	l=noodlebot-priority; [ $t = ordh ] && l=noodlebot-priority-no-throttle   # the soft-hold loop needs the starts: no-throttle; the open one keeps plain priority
+	t5issue $t 11 $l 2026-11-30T10:00:00Z
+	t5issue $t 12 $l 2026-11-30T09:00:00Z
 	t5issue $t 20 ""
 done
 t5soft7 ordh; t5open ordo
@@ -29,7 +30,7 @@ t5ok ordh "T05-AC-8 (throttle holding) setup: the throttle engages" wait_until 1
 t5ok ordh "T05-AC-8 (throttle holding): both priority nodes start" wait_until 15 t5both ordh
 t5ok ordh "T05-AC-8 (throttle holding): P02, whose issue the owner labelled first, starts before P01" t5before ordh P02 P01
 t5ok ordh "T05-AC-8 (throttle holding): and its session started before P01's" t5first_wait ordh ' P02$' ' P01$'
-t5ok ordh "T05-AC-8 (throttle holding): both have a priority start line" sh -c "grep -q 'P02: priority start despite' '$(t5log ordh)' && grep -q 'P01: priority start despite' '$(t5log ordh)'"
+t5ok ordh "T05-AC-8 (throttle holding): both have a no-throttle start line" sh -c "grep -q 'P02: no-throttle start despite' '$(t5log ordh)' && grep -q 'P01: no-throttle start despite' '$(t5log ordh)'"
 wait_ticks 3 "$(t5state ordh)"
 t5ok ordh "T05-AC-8 (throttle holding): the node whose issue is not priority does not start within 3 ticks" t5notran ordh N01
 

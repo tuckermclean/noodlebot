@@ -40,8 +40,8 @@ issue's nodes on the DeepSeek account, without waiting for T06, S19, S21, S22 or
   - With `SCHED_SCOPE_ISSUES=319`, an in-scope node and triage start; an out-of-scope node, triage, update, feedback
     and adoption unit do not start, take no turn, write no FAILED and keep their state, and one status-log line per
     unit says the scope holds it.
-  - A `noodlebot-priority` unit out of scope does not start; an in-scope priority unit does. A P03 release marker on an
-    out-of-scope node is left in place and not acted on, said once.
+  - A `noodlebot-priority` unit out of scope does not start; an in-scope `noodlebot-priority-no-throttle` unit does
+    (under the soft hold). A P03 release marker on an out-of-scope node is left in place and not acted on, said once.
   - S06's `resume_idle()` obeys the scope with the start queue on (`SCHED_RAMP=1`) and off (`SCHED_RAMP=0`): an
     out-of-scope node and triage session idle at the usage limit is not resumed and keeps its state, said once; an
     in-scope one resumes as S06 does.

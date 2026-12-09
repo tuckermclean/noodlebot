@@ -1,0 +1,18 @@
+[
+ {
+  "number": 1,
+  "title": "tally: skip blank lines and comment lines",
+  "body": "bin/tally stops with exit 1 on a blank line and on a line that starts with #, so a hand-edited input file with spacing or notes cannot be used. Please make it skip both kinds of line silently: a blank line (or one with only spaces) and a line whose first character is #. Every other unreadable line should still be reported on standard error with exit 1.",
+  "state": "open",
+  "labels": [
+   "noodlebot"
+  ],
+  "is_pr": false,
+  "author": {
+   "login": "acme",
+   "is_bot": false,
+   "is_owner": true
+  },
+  "created_at": "2026-05-01T07:00:00Z"
+ }
+]
