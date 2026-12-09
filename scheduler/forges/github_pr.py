@@ -11,7 +11,7 @@ methods of its Backend. Everything github.py defines is in scope here; `gh` itse
 _PR_JSON = {"number": ["number"], "title": ["title"], "body": ["body"], "state": ["state"], "head": ["headRefName"],
             "head_sha": ["headRefOid"], "base": ["baseRefName"], "mergeable": ["mergeable"],
             "created_at": ["createdAt"], "merged_at": ["mergedAt"], "closed_at": ["closedAt"], "url": ["url"],
-            "draft": ["isDraft"], "fork": ["isCrossRepository"]}
+            "draft": ["isDraft"], "fork": ["isCrossRepository"], "auto_merge": ["autoMergeRequest"], "labels": ["labels"]}
 _PR_KEYS = set(_PR_JSON) | {"author"}
 
 
@@ -81,9 +81,21 @@ def _pr_row(self, r, keys):
             out[k] = _time(r.get(_PR_JSON[k][0]))
         elif k in ("title", "body"):
             out[k] = r.get(_PR_JSON[k][0]) or ""
+        elif k == "labels":
+            out[k] = _label_names(r.get("labels"))
+        elif k == "auto_merge":
+            out[k] = _auto_merge_gql(r.get("autoMergeRequest"))
         else:
             out[k] = r.get(_PR_JSON[k][0])
     return out
+
+
+def _auto_merge_gql(am):
+    """`gh pr list --json autoMergeRequest` as auto_merge: the method and the enabler's login as GraphQL gives it. gh's --json
+    names no type, so a bot's login has no [bot] here (pr view and pr list without fields, which read REST, have it)."""
+    if not isinstance(am, dict):
+        return None
+    return {"method": str(am.get("mergeMethod") or "").lower(), "enabled_by": (am.get("enabledBy") or {}).get("login")}
 
 
 def pr_view(self, number):

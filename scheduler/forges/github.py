@@ -127,13 +127,31 @@ def _pr(o):
             "head_sha": (o.get("head") or {}).get("sha"), "base": (o.get("base") or {}).get("ref"), "author": _user(o.get("user"), o.get("author_association")),
             "mergeable": {True: "MERGEABLE", False: "CONFLICTING"}.get(o.get("mergeable"), "UNKNOWN"),
             "created_at": o.get("created_at"), "merged_at": o.get("merged_at"), "closed_at": o.get("closed_at"),
-            "url": o.get("html_url") or "", "draft": bool(o.get("draft")), "fork": _fork(o)}
+            "url": o.get("html_url") or "", "draft": bool(o.get("draft")), "fork": _fork(o),
+            "auto_merge": _auto_merge(o.get("auto_merge")), "labels": _label_names(o.get("labels"))}
 
 
 def _fork(o):
     """The PR's head is in another repository than its base (a deleted fork's head repository is null: still a fork)."""
     base = ((o.get("base") or {}).get("repo") or {}).get("full_name")
     return bool(base) and ((o.get("head") or {}).get("repo") or {}).get("full_name") != base
+
+
+def _auto_merge(am):
+    """A PR's auto-merge from the REST answer (`auto_merge`: enabled_by {login, type} and merge_method), or None when it is off.
+    A bot's login gets its [bot] suffix when the answer lacks it."""
+    if not isinstance(am, dict):
+        return None
+    by = am.get("enabled_by") or {}
+    login = by.get("login")
+    if login and by.get("type") == "Bot" and not login.endswith("[bot]"):
+        login += "[bot]"
+    return {"method": am.get("merge_method"), "enabled_by": login}
+
+
+def _label_names(labels):
+    """The names of a PR's labels (REST and gh's --json give dicts with a name, sorted; a label without one is left out)."""
+    return sorted(n for n in ((l.get("name") if isinstance(l, dict) else l) for l in labels or []) if n)
 
 
 def _issue(o):
@@ -160,6 +178,7 @@ _PARTS = {
               "label_ensure", "label_add", "label_remove", "_labels", "commit_checks"),
     "artifact": ("ci_artifact",),
     "misc": ("ci_runs", "ci_rerun", "ci_dispatch", "ci_logs", "site_publish", "branch_push", "branch_delete"),
+    "gate": ("pr_auto_merge", "pr_auto_merge_off", "pr_files", "_auto_merge_call"),
 }
 _PART_OF = {m: p for p, ms in _PARTS.items() for m in ms}
 _LOADED = set()

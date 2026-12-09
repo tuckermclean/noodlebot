@@ -8,6 +8,8 @@ CLI:     python3 -I forge.py [--repo SPEC] <family> <op> [--opt value ...]   pri
          forge.py ops   the operations as JSON;   forge.py [--repo SPEC] caps   the forge's capabilities as JSON.
 pr review, pr dismiss-review and pr head-ref (G12): a review in one call with its inline comments (CLI: --comments-file, a JSON list),
          its dismissal, and the ref `git fetch` reads a PR's head from.
+pr auto-merge, pr auto-merge-off and pr files (G14): squash auto-merge on at a PR's given head and off, and a PR's changed files over
+         every page; `pr view` and `pr list` give `auto_merge` (null, or the method and who turned it on) and `labels` (sorted names).
 Exit codes: 0 done; 1 a call failed (one line on stderr, nothing on stdout, never an empty result); 2 usage error,
 unknown forge, unknown profile or a value the operation rejects (forge.BadValue, checked before any call); 3 the forge lacks a
 capability the operation needs (stderr: `forge <name> lacks <capability>`); 4 the profile refuses the operation (forge.Refused).
@@ -58,6 +60,9 @@ _OPS = [
     ("pr review", None, {"number": "int!", "commit": "str!", "event": "str!", "body": "text!", "comments": "json"}),
     ("pr dismiss-review", None, {"number": "int!", "review": "int!", "message": "text!"}),
     ("pr head-ref", None, {"number": "int!"}),
+    ("pr auto-merge", "auto_merge", {"number": "int!", "head": "str!"}),
+    ("pr auto-merge-off", "auto_merge", {"number": "int!"}),
+    ("pr files", None, {"number": "int!"}),
     ("issue list", None, {"label": "str", "state": "str", "oldest_first": "bool"}),
     ("issue view", None, {"number": "int!"}),
     ("issue comments", None, {"number": "int!", "since": "str"}),
@@ -96,7 +101,8 @@ _REVIEWER_OWN = frozenset(("pr reply", "pr resolve-thread", "pr dismiss-review")
 _CAP = {o[0]: o[1] for o in _OPS}
 _ARGS = {o[0]: o[2] for o in _OPS}
 _METHODS = {o.replace(" ", "_").replace("-", "_"): o for o in OPERATIONS}
-CAPABILITIES = ("visibility", "pin", "resolve_threads", "site", "ci_logs", "ci_dispatch", "ci_artifact", "branch_delete")
+CAPABILITIES = ("visibility", "pin", "resolve_threads", "site", "ci_logs", "ci_dispatch", "ci_artifact", "branch_delete",
+                "auto_merge", "commit_status")
 BACKENDS = {"github": os.path.join(HERE, "forges", "github.py"),
             "fake": os.path.join(HERE, "testdata", "forge", "fake.py")}
 
