@@ -311,6 +311,84 @@ ck "S25-AC-1: tracked link: the tracked .agents/skills/noodlebot-node still poin
 	sh -c '[ -L "$1" ] && [ "$(readlink "$1")" = ../../docs ]' sh "$lk"
 ck "S25-AC-1: tracked link: git status --porcelain of that worktree is empty after the start" clean "$wt2"
 
+# --- slice 3: the recorded harness, the choice of the backend by it, the README lines ----------------------------------------
+echo "--- S25-AC-7: a Codex session records its harness and profile"
+ck "S25-AC-7: a start through run-session.sh under SCHED_HARNESS=codex wrote codex to <state>/harness" \
+	sh -c '[ "$(cat "$1/harness" 2>/dev/null)" = codex ]' sh "$st"
+ck "S25-AC-7: ... and codex to <state>/profile" sh -c '[ "$(cat "$1/profile" 2>/dev/null)" = codex ]' sh "$st"
+startsprof() { grep '"type": "start"' "$1/events.jsonl" >"$tmp/starts.ev" && [ -s "$tmp/starts.ev" ] && ! grep -v '"profile": "codex"' "$tmp/starts.ev" | grep -q .; }
+ck "S25-AC-7: every start event of that session carries profile codex" startsprof "$st"
+rm -f "$st/harness" "$st/session.rc"
+l4=$tmp/log4
+runs "$l4" resumed-2.jsonl "$wt" "$st" '$node B03' "$sid" >>"$st/session.jsonl" 2>>"$st/err"
+ck "S25-AC-7: a resume through run-session.sh writes codex to <state>/harness again" \
+	sh -c '[ "$(cat "$1/harness" 2>/dev/null)" = codex ]' sh "$st"
+
+# hany <harness|""> <harness.py arguments>: harness.py with SCHED_HARNESS set to the name (empty: unset).
+hany() { s=$1; shift; env -u SCHED_HARNESS ${s:+SCHED_HARNESS=$s} HOME="$home" python3 -I "$src/harness.py" "$@"; }
+typesof() { python3 -I -c 'import json, sys
+print(" ".join(json.loads(l)["type"] for l in open(sys.argv[1]) if l.strip()))' "$1"; }
+# sametypes <harness|""> <state dir> <expected .events>: harness.py events --no-write gives those event types in that order.
+sametypes() {
+	hany "$1" events --no-write "$2" >"$tmp/ev.out" 2>"$tmp/ev.err" || { cat "$tmp/ev.err"; return 1; }
+	a=$(typesof "$tmp/ev.out") e=$(typesof "$3")
+	[ -n "$e" ] && [ "$a" = "$e" ] || { echo "types: $a"; echo "expected: $e"; return 1; }
+}
+# statok <harness|""> <state dir>: log-stat prints JSON with the path <dir>/session.jsonl and its size.
+statok() {
+	hany "$1" log-stat "$2" >"$tmp/ls.out" 2>"$tmp/ls.err" || { cat "$tmp/ls.err"; return 1; }
+	python3 -I -c 'import json, os, sys
+d = json.load(open(sys.argv[1]))
+p = os.path.join(sys.argv[2], "session.jsonl")
+if d.get("path") != p or d.get("size") != os.path.getsize(p):
+    sys.exit("log-stat: %r, expected path %s size %d" % (d, p, os.path.getsize(p)))' "$tmp/ls.out" "$2"
+}
+cdir=$tmp/s7-claude
+mkdir -p "$cdir" && cp "$src/testdata/harness/normal.jsonl" "$cdir/session.jsonl" && echo claude-code >"$cdir/harness"
+nhdir=$tmp/s7-nofile
+mkdir -p "$nhdir" && cp "$src/testdata/harness/normal.jsonl" "$nhdir/session.jsonl"
+xdir=$tmp/s7-codex
+mkdir -p "$xdir" && cp "$fx/normal.jsonl" "$xdir/session.jsonl" && echo codex >"$xdir/harness"
+ck "S25-AC-7: a Claude Code folder (harness file claude-code) read under SCHED_HARNESS=codex gives the Claude Code events" \
+	sametypes codex "$cdir" "$src/testdata/harness/normal.events"
+ck "S25-AC-7: a folder with no harness file read under SCHED_HARNESS=codex is read as claude-code" \
+	sametypes codex "$nhdir" "$src/testdata/harness/normal.events"
+ck "S25-AC-7: a Codex folder (harness file codex) read with SCHED_HARNESS unset gives the Codex events" \
+	sametypes "" "$xdir" "$fx/normal.events"
+ck "S25-AC-7: a Codex folder read under SCHED_HARNESS=fake gives the Codex events" sametypes fake "$xdir" "$fx/normal.events"
+ck "S25-AC-7: log-stat of the Claude Code folder under SCHED_HARNESS=codex" statok codex "$cdir"
+ck "S25-AC-7: log-stat of the Claude Code folder with SCHED_HARNESS unset" statok "" "$cdir"
+ck "S25-AC-7: log-stat of the Codex folder under SCHED_HARNESS=codex" statok codex "$xdir"
+ck "S25-AC-7: log-stat of the Codex folder with SCHED_HARNESS unset" statok "" "$xdir"
+# D6: the pickup's small-start records the harness it ran under, so its events are read back through the same backend
+sd=$tmp/s7-small
+mkdir -p "$sd" && echo 'pick one' >"$sd/prompt.md"
+SCHED_HARNESS=fake FAKE_HARNESS_SCRIPT="$src/testdata/harness/normal.events" HOME="$home" \
+	python3 -I "$src/harness.py" small-start "$sd" "$sd/prompt.md" >"$sd/session.jsonl" 2>"$sd/err"
+ck "S25-AC-7: harness.py small-start under SCHED_HARNESS=fake writes fake to <state>/harness" \
+	sh -c '[ "$(cat "$1/harness" 2>/dev/null)" = fake ]' sh "$sd"
+
+echo "--- S25-AC-8: the README lines"
+hr=$src/harnesses/README.md
+# every one of the four harness cells (columns 3 to 6 when a row is split on |) of the op:capabilities row names roles
+rolecells() {
+	awk -F'|' '/^\| *`op:capabilities`/ { found = 1; for (i = 3; i <= 6; i++) if ($i !~ /roles/) { print "column " i " lacks roles"; bad = 1 } }
+		END { exit (found && !bad) ? 0 : 1 }' "$hr"
+}
+ck "S25-AC-8: the op:capabilities row of scheduler/harnesses/README.md names roles in each of its four harness cells" rolecells
+codexline() { grep -i 'SCHED_HARNESS' "$src/../README.md" | grep -i codex | grep -qi role; }
+ck "S25-AC-8: README.md has a SCHED_HARNESS line naming codex and saying role-dispatching sessions do not run under it" codexline
+
+echo "--- S25-AC-10: the README's Codex column holds the effort table"
+# The format the implementer writes in the Codex cell (column 4) of the op:start row of scheduler/harnesses/README.md: five
+# pairs, each a backticked Codex-side name, a space, the arrow (U+2192), a space and a backticked level:
+#   `low` → `low`, `medium` → `medium`, `high` → `high`, `xhigh` → `xhigh`, `max` → `xhigh`
+codexcell() { awk -F'|' '/^\| *`op:start`/ { print $4 }' "$hr"; }
+cellhas() { codexcell | grep -qF -- "$1"; }
+for pair in '`low` → `low`' '`medium` → `medium`' '`high` → `high`' '`xhigh` → `xhigh`' '`max` → `xhigh`'; do
+	ck "S25-AC-10: the Codex cell of the op:start row holds $pair" cellhas "$pair"
+done
+
 
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
