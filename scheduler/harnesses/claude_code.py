@@ -40,7 +40,9 @@ READ_ONLY_DENY = ("Edit", "Write", "NotebookEdit", "MultiEdit",
                   "Bash(git checkout:*)", "Bash(git switch:*)", "Bash(git branch:*)", "Bash(git tag:*)",
                   "Bash(git update-ref:*)", "Bash(git fetch:*)", "Bash(gh:*)", "Bash(curl:*)",
                   "Read(~/.config/noodlebot/**)", "Bash(*.config/noodlebot*)",
-                  "Read(**/scheduler/forge-cli.sh)", "Read(**/scheduler/forge.py)", "Bash(*forge-cli.sh*)", "Bash(*forge.py*)")
+                  "Read(**/scheduler/forge-cli.sh)", "Read(**/scheduler/forge.py)",
+                  "Read(//**/scheduler/forge-cli.sh)", "Read(//**/scheduler/forge.py)",
+                  "Bash(*forge-cli.sh*)", "Bash(*forge.py*)")
 
 
 class ProfileError(Exception):
