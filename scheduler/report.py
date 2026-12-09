@@ -669,17 +669,118 @@ def priority_line(a):
         return None
 
 
+def read_ago(x, t):
+    """', read 2h ago' for a window whose observation usage.py kept (T06-AC-2), else nothing."""
+    o = x.get("observed")
+    if not isinstance(o, (int, float)) or isinstance(o, bool):
+        return ""
+    s = max(0, int(t - o))
+    return ", read %s ago" % ("%dh" % (s // 3600) if s >= 3600 else "%dm" % (s // 60))
+
+
+def profile_reasons(r, t):
+    """Why profile r of the capacity record cannot start a session at t: its reasons, [] when it is eligible (T06-AC-8).
+    capacity.py writes into the record "refuse", the reasons a plain selection is refused for (the admission check and the
+    session cap among them), and those are what the report shows, so that it never says eligible where select refuses. The
+    cooldown is read at t, and the record's soft hold counts as a reason too. A record without "refuse" (written before
+    it) gives the reasons its fields give."""
+    cool = r.get("cooldown_until")
+    in_cool = cool is not None and cool > t
+    soft = r.get("soft") or []
+    if not isinstance(soft, list):
+        raise TypeError("soft")
+    refuse = r.get("refuse")
+    if isinstance(refuse, list):
+        why = ["cooldown until %s" % local(cool)] if in_cool else []
+        for x in [x for x in refuse if isinstance(x, str) and not x.startswith("cooldown until ")] + soft:
+            if x not in why:
+                why.append(x)
+        return why
+    why = []
+    if in_cool:
+        why.append("cooldown until %s" % local(cool))
+    elif not r.get("available"):
+        why.append("balance hold" if r.get("balance_hold") else "a hard hold, or an unreadable credential or profile")
+    why += soft
+    lim, running = r.get("max_sessions"), r.get("running") or 0
+    if lim is not None and running >= lim:
+        why.append("MAX_SESSIONS %d reached" % lim)
+    limit = r.get("admission_limit_usd")
+    if r.get("metered") and limit is None:
+        why.append("no finite SPEND_LIMIT_USD")
+    for key, lab in (("provider_cap_usd", "provider cap"), ("balance_usd", "provider balance")):
+        if r.get("metered") and limit is not None and r.get(key) is not None and r[key] < limit:
+            why.append("%s %.2f below the admission budget %.2f" % (lab, r[key], limit))
+    return why
+
+
+def profile_text(r, t):
+    """One profile's facts from its capacity record r at time t (T06-AC-8, T06-AC-13): its windows with each reading's age;
+    eligible, or ineligible with its reasons (profile_reasons); running/max; and, when metered, its spend against the
+    admission budget and the provider's own cap or balance, labelled apart."""
+    parts = []
+    wins = r.get("windows") or {}
+    for k, lab in (("five_hour", "5-hour"), ("seven_day", "7-day")):
+        w = wins.get(k)
+        if w:
+            how = "" if w.get("status") in (None, "allowed") else "%s; " % w["status"]
+            parts.append("%s %.0f%% (%sresets %s%s)" % (lab, w["utilization"] * 100, how, local(w["resetsAt"]), read_ago(w, t)))
+    if not parts:
+        parts.append("no readings")
+    why = profile_reasons(r, t)
+    parts.append("ineligible (%s)" % "; ".join(why) if why else "eligible")
+    lim, running = r.get("max_sessions"), r.get("running") or 0
+    parts.append("running %d%s" % (running, "/%d" % lim if lim is not None else ""))
+    limit = r.get("admission_limit_usd")
+    if r.get("metered"):
+        parts.append("settled %.2f, unknown %.2f, reserved %.2f, exposure %.2f" % (
+            r["settled_usd"], r["unknown_usd"], r["reserved_usd"], r["exposure_usd"]))
+        parts.append("admission budget %s" % ("%.2f" % limit if limit is not None else "unset"))
+        for key, lab in (("provider_cap_usd", "provider cap"), ("balance_usd", "provider balance")):
+            if r.get(key) is not None:
+                parts.append("%s %.2f" % (lab, r[key]))
+    return "; ".join(parts)
+
+
+def profile_list(state, t):
+    """(name, text, reasons) for each profile of the capacity record beside usage.json, in name order: profile_text's text
+    and profile_reasons' reasons (none: eligible). Nothing when the record is missing, unreadable or names no profile: the
+    Usage section is then as it was (T06-AC-8). An entry that cannot be read is ineligible."""
+    try:
+        items = sorted(json.load(open(os.path.join(os.path.dirname(state), "capacities.json")))["profiles"].items())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    out = []
+    for n, r in items:
+        try:
+            out.append((n, profile_text(r, t), profile_reasons(r, t)))
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+            out.append((n, "unreadable record", ["unreadable record"]))
+    return out
+
+
+def profile_states(state, t=None):
+    """(name, text) for each profile of the capacity record beside usage.json, in name order (T06-AC-8; see profile_list)."""
+    t = now().timestamp() if t is None else t
+    return [(n, text) for n, text, _ in profile_list(state, t)]
+
+
 def usage_lines(state, a=None):
-    """The plan's usage from usage.py's file (shared by every repository's loop), or nothing."""
+    """The plan's usage from usage.py's file (shared by every repository's loop), or nothing; then each profile's line of
+    the capacity record (T06-AC-8). With a capacity record the Throttle line is the profiles': open while one is eligible,
+    else holding with each profile's reasons."""
     scoped, issues = [], recorded_scope(state)
     if issues is not None:
         scoped = ["- **Work scope:** `SCHED_SCOPE_ISSUES` " + (
             "allows only %s; other units wait" % ", ".join("#%d" % n for n in issues) if issues
             else "names no issue: every start is held")]
+    t = now().timestamp()
+    listed = profile_list(state, t)
+    profiles = ["- **Profile %s:** %s" % (n, text) for n, text, _ in listed]
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
-        return ["## Usage", ""] + scoped + [""] if scoped else []
+        return (["## Usage", ""] + scoped + profiles + [""]) if scoped or profiles else []
     w = u.get("windows") or {}
     out = ["## Usage", ""]
     names = {"five_hour": "5-hour", "seven_day": "7-day"}
@@ -688,13 +789,21 @@ def usage_lines(state, a=None):
             continue
         x = w[k]
         line = "- **%s** %s %.0f%%, resets %s" % (names[k], bar(x["utilization"]), x["utilization"] * 100, local(x["resetsAt"]))
+        line += read_ago(x, t)
         if k == "five_hour" and u.get("projected5h") is not None:
             line += " (projected %.0f%% at the reset)" % (min(u["projected5h"], 9.99) * 100)
         if k == "seven_day" and u.get("weekElapsed") is not None:
             line += " (%.0f%% of the week gone)" % (u["weekElapsed"] * 100)
         out.append(line)
-    out.append("- **Throttle:** " + ("**holding new sessions**: " + u["reason"] if u.get("hold")
-                                    else "open (new sessions start)"))
+    if listed:   # the profiles' eligibility is the throttle (T06-AC-8); usage.json's hold is one profile's, not the plan's
+        if any(not why for _, _, why in listed):
+            thr = "open (new sessions start)"
+        else:
+            thr = "**holding new sessions**: no profile can start: " + "; ".join(
+                "%s (%s)" % (n, "; ".join(why)) for n, _, why in listed)
+    else:
+        thr = "**holding new sessions**: " + u["reason"] if u.get("hold") else "open (new sessions start)"
+    out.append("- **Throttle:** " + thr)
     pl = priority_line(a) if a is not None else None
     if pl:
         out.append(pl)
@@ -706,7 +815,7 @@ def usage_lines(state, a=None):
                        % (lim.get("seven_day_margin", 0.10) * 100))
         else:
             out.append("- **Weekly pace hold:** off (`USAGE_7D_PACE=0`)")
-    return out + [""]
+    return out + profiles + [""]
 
 
 def mtime_key_of(a, task):

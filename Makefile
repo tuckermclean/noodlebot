@@ -54,11 +54,26 @@ TESTS = \
 	scheduler/report-s20.test.sh \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
+	scheduler/report-t06.test.sh \
+	scheduler/status-t06.test.sh \
+	scheduler/readme-t06.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \
 	scheduler/priority-t07.test.sh \
 	scheduler/usage.test.sh \
+	scheduler/usage-t06.test.sh \
+	scheduler/capacity.test.sh \
+	scheduler/loop-t06.test.sh \
+	scheduler/loop-t06-probe.test.sh \
+	scheduler/loop-t06-held.test.sh \
+	scheduler/loop-t06-spend.test.sh \
+	scheduler/loop-t06-claims.test.sh \
+	scheduler/loop-t06-pickup.test.sh \
+	scheduler/loop-t06-policy.test.sh \
+	scheduler/loop-t06-policy2.test.sh \
+	scheduler/loop-t06-policy3.test.sh \
+	scheduler/loop-t06-quiet.test.sh \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t07.test.sh \
 	scheduler/loop-t07-order.test.sh \
