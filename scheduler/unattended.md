@@ -113,6 +113,10 @@ UNATTENDED RUN. The noodlebot scheduler (@LOOP@) started this session to build n
   An approval of a frozen test line, or of a change to a file outside the node's Owns, is applied on
   the node branch, test-first, never in a spec PR; so is a deviation to record. If the answers include
   both a spec change and such approvals, first open the spec PR and stop; do the rest after.
+- Model policy: the model policy file the run names is "$NOODLEBOT_MODELS", the session's validated copy of the owner's
+  model policy, when that variable is set. With the file, each role dispatch passes its policy pair as the dispatch's
+  model and effort parameters (the implementer's attempt k passes rung k of its ladder), as the skill says. When
+  "$NOODLEBOT_MODELS" is unset or empty, the run names no model policy file and the skill's rules for that case apply.
 - Forge: every forge operation (a PR, an issue, a comment, a label, a CI run, a push) goes through the forge CLI,
   "$NOODLEBOT_FORGE" <family> <op> --opt value, which fetches credentials itself and prints JSON (a failed call
   exits non-zero). The skill's nodes.py needs no credentials of its own. Examples: "$NOODLEBOT_FORGE" pr create
