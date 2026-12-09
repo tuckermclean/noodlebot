@@ -263,5 +263,18 @@ s24_sen "S24-AC-4: every attempt gets the SHA of every failed diff of the slice 
 	'(not|never) (only|just|merely)|not the last|rather than (only )?(the )?last' 'slice' \
 	'sha of every failed diff of the slice'
 
+# --- Template checks (added after the fourth slice review, at ff94c5f): each template's own sentence says the model policy
+# file the run names is "$NOODLEBOT_MODELS" (the unset sentence, "the run names no model policy file", no longer satisfies the
+# earlier check alone), and no template sentence states 4 as the implementer budget or the strongest-model attempt unless it
+# is the no-file case ---
+for f in "$root"/scheduler/unattended*.md; do
+	[ -f "$f" ] || continue
+	b=${f#$root/}
+	s24_sen "S24-AC-2: $b says in one sentence that the model policy file the run names is \$NOODLEBOT_MODELS" "$f" \
+		'model policy file the run names is "?[$]noodlebot_models'
+	s24_none "S24-AC-2: $b names no fixed implementer budget of 4 or strongest-model attempt unless it is the no-file case" "$f" \
+		'at most (4|four)|up to (4|four) (implementer )?attempts|(4|four) (implementer )?attempts|(budget|attempts)( is| of| are|:)? (4|four)([^0-9]|$)|attempt 4|strongest model' "$nofile"
+done
+
 if [ "$fails" -gt 0 ]; then echo "$fails of $total checks failed"; exit 1; fi
 echo "all $total checks passed"
