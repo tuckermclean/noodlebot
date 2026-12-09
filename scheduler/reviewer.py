@@ -279,9 +279,11 @@ def validate(rev, diff, prior, ci, checks):
         if isinstance(t, str) and any(x.lstrip().startswith("Frozen lines approved") for x in t.splitlines()):
             probs.append("%s: a line begins \"Frozen lines approved\", which only the owner's approval writes" % what)
     status = {}
+    count = {}
     prior_ids = {t.get("id") for t in prior if isinstance(t, dict) and isinstance(t.get("id"), str)}
     for t in rev.get("threads", []) if isinstance(rev.get("threads"), list) else []:
         if isinstance(t, dict) and isinstance(t.get("id"), str):
+            count[t["id"]] = count.get(t["id"], 0) + 1
             if t["id"] not in prior_ids:
                 probs.append("thread %r: not a thread of prior.json" % t["id"])
             elif t.get("status") in ("addressed", "outstanding"):
@@ -290,13 +292,20 @@ def validate(rev, diff, prior, ci, checks):
                 probs.append("thread %r: status must be addressed or outstanding" % t["id"])
         else:
             probs.append("threads: an entry has no id")
+    for tid, k in count.items():
+        if k > 1:
+            probs.append("thread %r: listed more than once in threads (repeated; each thread id takes one status)" % tid)
     for t in prior:
         tid = t.get("id") if isinstance(t, dict) else None
         if isinstance(tid, str) and tid not in status and not any(
                 isinstance(x, dict) and x.get("id") == tid for x in rev.get("threads", []) if isinstance(rev.get("threads"), list)):
             probs.append("thread %r: no status (addressed or outstanding)" % tid)
     failing = {}
-    for x in (ci.get("failing") or []) if isinstance(ci, dict) and isinstance(ci.get("failing") or [], list) else []:
+    failing_entries = ci.get("failing") if isinstance(ci, dict) else None
+    if not isinstance(failing_entries, list):
+        probs.append("ci.json: failing is missing or not a list (the failing CI jobs cannot be read)")
+        failing_entries = []
+    for x in failing_entries:
         if isinstance(x, dict) and scalar(x.get("job")):
             failing[x.get("job")] = x
         else:
