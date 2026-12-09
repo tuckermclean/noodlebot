@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"sess-perr-403","timestamp":"2026-12-09T10:00:00Z"}
+{"type":"assistant","timestamp":"2026-12-09T10:00:01Z","error":"authentication_failed","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 403 {\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"Request not allowed\"}}"}]}}
+{"type":"result","subtype":"success","timestamp":"2026-12-09T10:00:02Z","is_error":true,"result":"API Error: 403 {\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"Request not allowed\"}}","total_cost_usd":0,"num_turns":1}
