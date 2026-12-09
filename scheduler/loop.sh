@@ -255,6 +255,7 @@ sel_profile=${SCHED_PROFILE:-anthropic}
 cap_order=${SCHED_PROFILES:-${SCHED_PROFILE:-}} cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof=''
 lprof='' probe_on=-1 probe_failed=0
 declare -A cap_said=()
+# cap_said_t holds one entry per distinct line: a small set per profile and reason, so it has no prune (an unset of a line's text would evaluate it as a subscript)
 declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
 declare -A pol_unit_said=()   # S7: pol_held's memory per unit dir: the profile and tier its held line said last (unset when the unit's check passes or its claim is not made)
 # The harness's capabilities, read once per loop start; each one lacking is said once and its feature is off.
@@ -784,7 +785,7 @@ print(int(reset), sid or "-")' "$here" "$@"
 # capacity <capacity.py arguments>: one capacity.py call: its output in cap_out, its status returned. Its status lines (stderr) go to the
 # status log, each line once, and again every $quiet_s seconds (not note: that would alternate with the other notes).
 capacity() {
-	local rc l now t k
+	local rc l now t
 	cap_out=$(NOODLEBOT_DATA=$root USAGE_7D_PACE=${USAGE_7D_PACE:-1} timeout 60 python3 -I "$here/capacity.py" "$@" 2>"$state/capacity.err")
 	rc=$?
 	while IFS= read -r l; do
@@ -793,8 +794,6 @@ capacity() {
 		t=${cap_said_t[$l]:-}
 		if [ -z "$t" ] || [ $((now - t)) -ge "$quiet_s" ]; then
 			say "${saw:+$saw; }$l"; cap_said_t[$l]=$now
-			# more than 200 lines held: drop those older than $quiet_s (said again anyway, so nothing changes)
-			if [ "${#cap_said_t[@]}" -gt 200 ]; then for k in "${!cap_said_t[@]}"; do t=${cap_said_t[$k]}; [ $((now - t)) -lt "$quiet_s" ] || unset "cap_said_t[$k]"; done; fi
 		fi
 	done <"$state/capacity.err"
 	return $rc
