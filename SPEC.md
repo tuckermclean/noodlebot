@@ -33,6 +33,12 @@ way.
 7. **Forge- and harness-agnostic.** The scheduler, the skills and the session templates reach the code
    forge and the agent harness only through backend interfaces. GitHub and Claude Code are backends like
    any other, chosen per loop (default `github`, `claude-code`).
+8. **An inference market, not a model hierarchy.** Models, harnesses, pools, reasoning efforts, role ladders and
+   budgets are the owner's configuration, never code. Each role starts at the least expensive qualified tier with
+   capacity and moves up only on an attempt's actual failure or a reviewer's findings. An exhausted pool moves the work
+   sideways, not up. Subscription allowances are used before metered inference, metered spend stays within the owner's
+   monthly budget, and no single provider can stop the work. Durable work and evidence survive every change of model or
+   harness, and verified throughput, first-pass success, rework and effective cost are measured.
 
 ## 2. Architecture
 
@@ -109,6 +115,20 @@ way.
   without role-agent dispatch (`roles`) runs no node build, update or feedback session, so the roles' rules are never
   weakened to fit it; which roles and session kinds run under Codex is decided by a recorded real run, not assumed. Its
   capacity is its own profile's, held by its usage limits and never metered.
+- **Inference market** (nodes S30–S34, T08, C05). The owner's catalog (`~/.config/noodlebot/catalog.json`) lists each
+  model the machine may run: its pool (an inference profile, whose capacity record is the pool's and whose harness is
+  the model's), its model id there, the efforts it supports, its provisional tier 0–6 and its marginal cost
+  (subscription or a price). A version 2 model policy gives every role a ladder of rungs, each a tier range and an
+  effort, and the role `difficult` one rung for a problem a ladder did not resolve. The router picks, for a role's rung,
+  the best-value qualified model whose pool has capacity now (subscription allowance first, then the cheapest metered
+  price), claims the pool through the capacity selection and records why. The loop starts each session on its role's
+  pick; inside a node build, each tester, implementer and reviewer run is a role request the loop serves as its own
+  role session on any pool, held to its role by the role guard, while the orchestrator keeps the brief, every handoff
+  check, the frozen-test lines, fresh reviewers and the retry budget. A unit or a role run climbs a rung only on its
+  own failure; a limit, provider error or refused model moves it sideways within the rung. One monthly budget bounds
+  admissions across every metered pool, and the routing figures (throughput, first-pass success, rework, effective
+  cost) inform the owner, who alone changes tiers, ladders, prices and budgets. Version 1 policies and a machine with
+  no catalog work as before.
 
 ## 3. Node spec template
 
