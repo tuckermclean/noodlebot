@@ -16,7 +16,11 @@ session.pid in the PR's unit folder). A head is reviewed when S/review/N/<sha>/r
 review by the reviewer's login on that commit. The only file written is S/review/N/seen ("<sha> <epoch>").
 
 prepare N refuses (exit 1, one line on stderr) a PR whose state is not `eligible`, before anything is fetched or run.
-For an eligible PR the job folder is not made yet: exit 3.
+For an eligible PR it writes the job folder S/review/N/<sha>/ (context/: pr.md, diff.patch, commits.txt, discussion.md,
+ci.json; draft; prompt.md) and the detached worktree <root>/worktrees/<name>/review-N at the head, then prints the job
+folder and the worktree, one per line (exit 0). <root> is $NOODLEBOT_DATA when set, else the grandparent of S; <name> is
+S's basename; the clone is <root>/repos/<name>. A failure after the eligibility check is exit 1 with one line on stderr,
+and what the run made is removed. prior.json and checks.md are not written yet.
 
 draft JOB FILE validates the review JSON FILE against JOB/context/{diff.patch,prior.json,ci.json,checks.md}. Valid: it
 writes JOB/review.json (a byte copy of FILE) and exits 0. Otherwise it exits 1, writes nothing and prints one line per
@@ -27,6 +31,9 @@ import glob
 import json
 import os
 import re
+import shlex
+import shutil
+import subprocess
 import sys
 import time
 
@@ -34,6 +41,12 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 os.environ["NOODLEBOT_FORGE_PROFILE"] = "reviewer"
 import forge   # the one interface to the code forge (G04)
+
+DEPLOYED = os.path.realpath(__file__)  # the job's draft runs this file (prepare's own), never the head's reviewer.py
+HERE = os.path.dirname(DEPLOYED)
+FAILED_CONCLUSIONS = ("failure", "timed_out", "cancelled", "startup_failure")  # the jobs of ci.json's `failing`
+GIT_LOCATION = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")  # variables that would move git off the clone
 
 
 def log(msg):
@@ -49,10 +62,11 @@ def read_text(path):
 
 
 def write_atomic(path, text):
+    """Writes text (a str, as UTF-8, or bytes as they are) to path by a rename."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp%d" % os.getpid()
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
+    with open(tmp, "wb") as f:
+        f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
     os.replace(tmp, path)
 
 
@@ -146,17 +160,193 @@ def cmd_candidates(a):
     return 0
 
 
+# --- prepare: the job folder, the worktree and the prompt of an eligible PR
+
+class PrepareError(Exception):
+    """A step of prepare failed; the message is the one line reported."""
+
+
+def one_line(text):
+    return " ".join(str(text).split())[:400]
+
+
+def git(clone, *args):
+    """git -C CLONE ARGS, as an argument list (no shell), with no terminal prompt and none of GIT_LOCATION; its stdout as bytes.
+    A failure is a PrepareError carrying git's first message."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    r = subprocess.run(["git", "-C", clone] + list(args), stdin=subprocess.DEVNULL, capture_output=True, env=env)
+    if r.returncode:
+        raise PrepareError("git %s failed: %s" % (args[0], one_line(r.stderr.decode("utf-8", "replace")) or "exit %d" % r.returncode))
+    return r.stdout
+
+
+def full_ref(clone, ref):
+    """The ref the forge gave, if it is a full ref name git accepts (else PrepareError)."""
+    if isinstance(ref, str) and ref.startswith("refs/"):
+        try:
+            git(clone, "check-ref-format", ref)
+            return ref
+        except PrepareError:
+            pass
+    raise PrepareError("the forge gave an invalid ref name %r" % (ref,))
+
+
+def fetch(clone, url, ref, dest):
+    """Fetches the ref of the forge's clone URL into the clone's ref dest (forced); gives the commit it names."""
+    git(clone, "fetch", "--no-tags", "--quiet", url, "+%s:%s" % (full_ref(clone, ref), dest))
+    return git(clone, "rev-parse", "--verify", "--quiet", dest + "^{commit}").decode("utf-8").strip()
+
+
+def paths(a, sha):
+    """The clone, the review worktree and the job folder of PR a.number at sha. The root is $NOODLEBOT_DATA when set, else the
+    grandparent of the state folder (S is <root>/state/<name>). The sha must be a commit id: it names a folder that is removed."""
+    if not re.fullmatch(r"[0-9a-fA-F]{4,64}", sha or ""):
+        raise PrepareError("candidates gave %r as the head of PR %d, which is not a commit id" % (sha, a.number))
+    state = os.path.abspath(a.state)
+    root = os.path.abspath(os.environ.get("NOODLEBOT_DATA") or os.path.dirname(os.path.dirname(state)))
+    name = os.path.basename(state)
+    if not name:
+        raise PrepareError("the state folder %s has no name to take the clone and the worktrees by" % a.state)
+    return {"clone": os.path.join(root, "repos", name),
+            "wt": os.path.join(root, "worktrees", name, "review-%d" % a.number),
+            "job": os.path.join(state, "review", str(a.number), sha)}
+
+
+def remove_path(path):
+    """Removes the file, link or folder tree at path; nothing when there is none."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
+def drop_worktree(clone, wt):
+    """Removes the worktree wt: `git worktree remove --force`, a folder git does not know removed as it is, then prune."""
+    if os.path.lexists(wt):
+        try:
+            git(clone, "worktree", "remove", "--force", wt)
+        except PrepareError:
+            pass
+        remove_path(wt)
+    git(clone, "worktree", "prune")
+
+
+def login_of(item):
+    return (item.get("author") or {}).get("login") or "unknown"
+
+
+def pr_markdown(pr):
+    """pr.md: the title as a heading, a blank line, then the body (ending in a newline)."""
+    body = pr.get("body") or ""
+    if body and not body.endswith("\n"):
+        body += "\n"
+    return "# %s\n\n%s" % (pr.get("title") or "", body)
+
+
+def discussion(fg, number):
+    """discussion.md: every conversation comment, review (with its commit) and line comment (with its path and line) so far,
+    each under a heading with its author's login, in time order."""
+    items = [(c.get("created_at"), "conversation comment by %s" % login_of(c), c.get("body"))
+             for c in fg.pr_comments(number=number)]
+    items += [(r.get("submitted_at"), "review %s by %s at commit %s" % (r.get("state") or "?", login_of(r), r.get("commit") or "?"),
+               r.get("body")) for r in fg.pr_reviews(number=number)]
+    items += [(c.get("created_at"), "line comment by %s on %s:%s" % (login_of(c), c.get("path") or "?", c.get("line") or "?"),
+               c.get("body")) for c in fg.pr_line_comments(number=number)]
+    items.sort(key=lambda it: it[0] or "")
+    return "".join("## %s, %s\n\n%s\n\n" % (t or "time unknown", what, body or "") for t, what, body in items)
+
+
+def ci_json(fg, head):
+    """ci.json: the runs at the head (integer ids, no log text) with their jobs and conclusions, and `failing`: every job at the
+    head whose conclusion is one of FAILED_CONCLUSIONS, as {check, run, job}. The forge's runs give no name: a run's name is null."""
+    runs, failing = [], []
+    for r in fg.ci_runs(sha=head):
+        run = int(r["id"])
+        jobs = []
+        for j in fg.ci_logs(run=run):
+            jobs.append({"id": int(j["id"]), "name": j["name"], "conclusion": j["conclusion"]})
+            if j["conclusion"] in FAILED_CONCLUSIONS:
+                failing.append({"check": j["name"], "run": run, "job": jobs[-1]["id"]})
+        runs.append({"id": run, "name": None, "status": r.get("status"), "conclusion": r.get("conclusion"),
+                     "url": fg.repo_url(kind="run", ref=run), "jobs": jobs})
+    return {"head": head, "runs": runs, "failing": failing}
+
+
+def make_job(a, sha, p, made):
+    """Writes the job folder p["job"] and the worktree p["wt"] of PR a.number at sha. Every read (the forge, the fetches, the
+    git reads) comes before anything is removed or written. `made` lists what this run touched, for undo when a step fails."""
+    clone, wt, job = p["clone"], p["wt"], p["job"]
+    if not os.path.isdir(clone):
+        raise PrepareError("no clone at %s (the loop keeps one per repository)" % clone)
+    fg = forge.open(a.repo)
+    pr = fg.pr_view(number=a.number)
+    url = fg.repo_clone_url()
+    refs = "refs/noodlebot/review/%d" % a.number
+    head = fetch(clone, url, fg.pr_head_ref(number=a.number), refs + "/head")
+    if head.lower() != sha.lower():
+        raise PrepareError("the head moved: PR %d is at %s on its head ref, not %s (candidates)" % (a.number, head, sha))
+    base = fetch(clone, url, "refs/heads/" + (pr.get("base") or ""), refs + "/base")
+    mb = git(clone, "merge-base", head, base).decode("utf-8").strip()
+    texts = {"pr.md": pr_markdown(pr),
+             "diff.patch": git(clone, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", mb, head),
+             "commits.txt": git(clone, "log", "--reverse", "--format=%H %s", "%s..%s" % (mb, head)),
+             "discussion.md": discussion(fg, a.number),
+             "ci.json": json.dumps(ci_json(fg, head), indent=2) + "\n"}
+    with open(os.path.join(HERE, "unattended-review.md"), "rb") as f:
+        prompt = f.read().decode("utf-8").replace("{job}", job).replace("{worktree}", wt)
+    made.append(("worktree", wt))
+    drop_worktree(clone, wt)  # an earlier review worktree of this PR
+    made.append(("job", job))
+    remove_path(job)  # an earlier job folder at this head
+    for name, data in texts.items():
+        write_atomic(os.path.join(job, "context", name), data)
+    draft = os.path.join(job, "draft")
+    write_atomic(draft, "#!/bin/sh\nexec python3 -I %s draft %s \"$1\"\n" % (shlex.quote(DEPLOYED), shlex.quote(job)))
+    os.chmod(draft, 0o755)
+    write_atomic(os.path.join(job, "prompt.md"), prompt)
+    os.makedirs(os.path.dirname(wt), exist_ok=True)
+    git(clone, "worktree", "add", "--quiet", "--detach", wt, head)
+    return job, wt
+
+
+def undo(clone, made):
+    """Removes what this run touched, newest first (best effort: the failure itself is reported by the caller)."""
+    for kind, path in reversed(made):
+        try:
+            if kind == "worktree":
+                drop_worktree(clone, path)
+            else:
+                remove_path(path)
+        except (OSError, PrepareError):
+            pass
+    try:
+        git(clone, "worktree", "prune")
+    except (OSError, PrepareError):
+        pass
+
+
 def cmd_prepare(a):
-    found = {n: s for n, _, s in candidates(a)}
-    state = found.get(a.number)
-    if state is None:
+    found = {n: (sha, s) for n, sha, s in candidates(a)}
+    if a.number not in found:
         log("PR %d is not an open PR awaiting review" % a.number)
         return 1
+    sha, state = found[a.number]
     if state != "eligible":
         log("PR %d is not eligible: %s" % (a.number, state))
         return 1
-    log("prepare is not implemented yet")
-    return 3
+    made, p = [], None
+    try:
+        p = paths(a, sha)
+        job, wt = make_job(a, sha, p, made)
+    except Exception as e:  # noqa: BLE001 (any failure after the eligibility check: one line, and what this run made is removed)
+        if made:
+            undo(p["clone"], made)
+        log("prepare of PR %d failed: %s" % (a.number, one_line(e) or type(e).__name__))
+        return 1
+    print(job)
+    print(wt)
+    return 0
 
 
 # --- draft: the review JSON against the job folder
