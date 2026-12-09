@@ -142,6 +142,10 @@
 # With the file, each session start hands run-session.sh its role (SCHED_MODEL_ROLE: orchestrator for a node, a follow-up, an update,
 # a feedback or an adoption, triage for an issue's triage; a resume keeps the role recorded in the unit's model.role), and run-session.sh
 # gives the session its own copy of the file (NOODLEBOT_MODELS) and the role (NOODLEBOT_MODEL_ROLE). Without the file neither is passed.
+# The pickup run takes the pickup role the same way: pickup() copies the file to <state>/pickup/models.json (a temp file, then renamed),
+# checks that copy under the selected profile, and gives pickup.py NOODLEBOT_MODELS and NOODLEBOT_MODEL_ROLE=pickup on its command line,
+# so its small session gets the pickup pair (pickup.py itself takes no change). A failed or invalid copy runs no pickup that tick, and
+# report.log names the path; without the file pickup.py gets neither variable.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -1676,14 +1680,22 @@ report() {
 
 # pickup: after report, one pickup run when report.py left items for it (pickup.py run; its budget and ceiling decide whether it starts). Each
 # stdout line is one status event; its stderr goes to report.log. Returns 3 when the run recorded an answer, so the loop ticks again
-# at once. A failure never stops the tick.
+# at once. A failure never stops the tick. S23: with the owner's policy file the run takes the pickup role (see the header).
 pickup() {
 	[ "$pol_hold" = 1 ] && return 0   # S23: under a policy hold no small session runs
 	[ "$pickup_on" = 1 ] && [ "${SCHED_REPORT:-1}" = 1 ] && [ -n "$tick_forge" ] || return 0
-	local out line rc=0
+	local out line rc=0 pm pmt mrc pmenv=()
 	compgen -G "$state/pickup/pending/*.json" >/dev/null || return 0   # report.py left nothing for it (a pending file stays until its item is handled)
 	rm -f "$state/pickup/answered"
-	out=$(NOODLEBOT_DATA=$root timeout 150 python3 -I "$here/pickup.py" --repo "$repo" --state "$state" --owner "$owner" --clone "$clone" \
+	if [ -e "$HOME/.config/noodlebot/models.json" ]; then   # S23: the copy is made and checked here; pickup.py reads only the copy
+		pm=$state/pickup/models.json pmt=$state/pickup/models.json.$$.tmp
+		{ cp "$HOME/.config/noodlebot/models.json" "$pmt" && mv -f "$pmt" "$pm"; } 2>/dev/null; mrc=$?
+		if [ "$mrc" != 0 ]; then rm -f "$pmt"; echo "$(date -u +%FT%TZ) pickup: the model policy file cannot be copied to $pm (exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
+		python3 -I "$here/models.py" check "$pm" --profile "$sel_profile" >/dev/null 2>&1; mrc=$?
+		if [ "$mrc" != 0 ]; then echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
+		pmenv=(NOODLEBOT_MODELS="$pm" NOODLEBOT_MODEL_ROLE=pickup)
+	fi
+	out=$(env NOODLEBOT_DATA="$root" "${pmenv[@]}" timeout 150 python3 -I "$here/pickup.py" --repo "$repo" --state "$state" --owner "$owner" --clone "$clone" \
 		--worktrees "$wtroot" --version "$version" --signature "$signature" run 2>>"$state/report.log") || rc=$?
 	while IFS= read -r line; do [ -z "$line" ] || say "$line"; done <<<"$out"
 	[ "$rc" = 0 ] || [ "$rc" = 1 ] || echo "$(date -u +%FT%TZ) pickup.py exited $rc" >>"$state/report.log"
