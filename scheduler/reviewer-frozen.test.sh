@@ -201,5 +201,85 @@ if [ "$rc" -eq 0 ] && [ "$nl" -eq 1 ] && [ "$cnt" = unreadable ] && grep -qF "th
 	pass "S16-AC-2: a base AGENTS.md without the sentence gives 'frozen-line count: unreadable' and a line naming 'the base's AGENTS.md names no frozen paths'"
 else fail "S16-AC-2: a base AGENTS.md without the sentence gives 'frozen-line count: unreadable' and a line naming 'the base's AGENTS.md names no frozen paths' (rc=$rc, $nl count lines, value '$cnt': $(head -n 1 "$G/p.err"))"; fi
 
+# ---- more cases (S16-AC-2, the count's edges): a mixed PR, content that starts with dashes, C-quoted names, no AGENTS.md at the base
+# q1: SPEC.md changes AND one line of a.test.sh is removed: a mixed PR is not spec-only -> 1
+br q1 main
+printf 'S1\ns2\n' >"$w/SPEC.md"
+printf 'l1\nl2\nl3\nl4\nl5\n' >"$w/a.test.sh"
+cm 'q1'
+# main4: the base holds a test file whose content starts with dashes; q2 removes the lines `-- x` and `--- y` of it (diff lines
+# `--- x` and `---- y`, which are removed lines of a hunk, not file headers) -> 2
+g checkout -q -b main4 main
+printf '%s\n' '-- x' '--- y' 'z' >"$w/d.test.sh"
+cm 'base four: a file with dash-led lines'
+br q2 main4
+printf '%s\n' 'z' >"$w/d.test.sh"
+cm 'q2'
+# main5: the frozen paths are three exact names, one with a non-ASCII byte pair, one with a double quote, one with a space (git
+# prints the first two C-quoted in the diff); q3, q4 and q5 each remove one line of one of them -> 1 each
+e=$(printf '\303\251')
+g checkout -q -b main5 main
+cat >"$w/AGENTS.md" <<EOT
+# AGENTS
+
+## Building a node
+
+- **Tests:** Tests are \`$e.test.sh\`, \`a"q.test.sh\` and \`sp ace.test.sh\` (the frozen paths). Run \`make test\` first.
+EOT
+printf 'e1\ne2\ne3\n' >"$w/$e.test.sh"
+printf 'q1\nq2\nq3\n' >"$w/a\"q.test.sh"
+printf 'w1\nw2\nw3\n' >"$w/sp ace.test.sh"
+cm 'base five: quoted names'
+br q3 main5
+printf 'e1\ne3\n' >"$w/$e.test.sh"
+cm 'q3'
+br q4 main5
+printf 'q1\nq3\n' >"$w/a\"q.test.sh"
+cm 'q4'
+br q5 main5
+printf 'w1\nw3\n' >"$w/sp ace.test.sh"
+cm 'q5'
+# main6: no AGENTS.md at all; q6 removes a line of a.test.sh -> unreadable
+g checkout -q -b main6 main
+g rm -q AGENTS.md && g commit -q -m 'base six: no AGENTS.md'
+br q6 main6
+printf 'l1\nl2\nl3\nl4\nl5\n' >"$w/a.test.sh"
+cm 'q6'
+g push -q "$bare" --all 2>/dev/null
+for b in main4 main5 main6 q1 q2 q3 q4 q5 q6; do
+	git -C "$bare" rev-parse -q --verify "refs/heads/$b" >/dev/null || { echo "FAIL: the git world was not made ($b)"; exit 1; }
+done
+: >"$G/prs2.tsv"
+n=30
+for b in q1 q2 q3 q4 q5 q6; do
+	n=$((n + 1))
+	case $b in q2) base=main4 ;; q3|q4|q5) base=main5 ;; q6) base=main6 ;; *) base=main ;; esac
+	printf '%s\t%s\t%s\t%s\n' "$n" "$b" "$base" "$(git -C "$bare" rev-parse "refs/heads/$b")" >>"$G/prs2.tsv"
+	eval "N_$b=$n"
+done
+"$real_py" -I - "$G/world" "$G/prs2.tsv" <<'PY'
+import json, os, sys
+world, tsv = sys.argv[1:3]
+OWNER = {"login": "acme", "is_bot": False, "is_owner": True}
+pj = os.path.join(world, "prs.json")
+prs = json.load(open(pj))
+for line in open(tsv):
+    n, head, base, sha = line.rstrip("\n").split("\t")
+    prs.append({"number": int(n), "title": "PR " + head, "body": "body of " + head, "state": "open", "head": head, "head_sha": sha,
+                "base": base, "author": OWNER, "mergeable": "MERGEABLE", "created_at": "2026-05-03T10:00:00Z", "merged_at": None,
+                "closed_at": None, "draft": False, "fork": False})
+with open(pj, "w") as f:
+    json.dump(prs, f)
+PY
+expect q1 1 "a PR that changes SPEC.md and removes a line of a test file is not spec-only and counts 1"
+expect q2 2 "removed lines whose text starts with dashes ('-- x', '--- y') count in a hunk"
+expect q3 1 "a removed line of a file whose name has a non-ASCII character (C-quoted in the diff) counts 1"
+expect q4 1 "a removed line of a file whose name has a double quote (C-quoted in the diff) counts 1"
+expect q5 1 "a removed line of a file whose name has a space counts 1"
+prep "$N_q6"
+if [ "$rc" -eq 0 ] && [ "$nl" -eq 1 ] && [ "$cnt" = unreadable ] && grep -qF "the base's AGENTS.md names no frozen paths" "$checks" 2>/dev/null; then
+	pass "S16-AC-2: a base without any AGENTS.md and a non-spec PR give 'frozen-line count: unreadable', the line naming it, and prepare exits 0"
+else fail "S16-AC-2: a base without any AGENTS.md and a non-spec PR give 'frozen-line count: unreadable', the line naming it, and prepare exits 0 (rc=$rc, $nl count lines, value '$cnt': $(head -n 1 "$G/p.err"))"; fi
+
 [ "$fails" -eq 0 ] || exit 1
 echo "reviewer-frozen.test.sh: all passed"
