@@ -1905,6 +1905,8 @@ probe_step() {
 # (T06) the run first takes a profile's capacity (a priority selection: a soft hold does not
 # refuse it; with none eligible no run starts and the item stays pending; the loop holds the claim, a running session until its end), runs
 # under that profile and is settled at its end like a session (a run that started and has no result is charged as unknown).
+# With the policy file, its copy is checked under that profile too when it is not the selected one; a copy not valid under it
+# releases the claim and starts no run (S23-AC-5 with T06-AC-14).
 pickup() {
 	[ "$pol_hold" = 1 ] && return 0   # S23: under a policy hold no small session runs
 	[ "$pickup_on" = 1 ] && [ "${SCHED_REPORT:-1}" = 1 ] && [ -n "$tick_forge" ] || return 0
@@ -1926,6 +1928,10 @@ pickup() {
 		unset "cap_said[$key]"
 		prof=$cap_prof
 		: >"$mark"
+		if [ "${#pmenv[@]}" != 0 ] && [ "$prof" != "$sel_profile" ]; then   # the copy is checked under the profile the run takes (S23-AC-5)
+			python3 -I "$here/models.py" check "$pm" --profile "$prof" >/dev/null 2>&1; mrc=$?
+			if [ "$mrc" != 0 ]; then cap_release "$key" "$prof"; rm -f "$mark"; echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
+		fi
 	fi
 	rm -f "$state/pickup/answered"
 	out=$(env NOODLEBOT_DATA="$root" ${prof:+SCHED_PROFILE=$prof} "${pmenv[@]}" timeout 150 python3 -I "$here/pickup.py" --repo "$repo" --state "$state" --owner "$owner" --clone "$clone" \
