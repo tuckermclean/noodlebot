@@ -59,7 +59,7 @@ p = u.get("projected5h")
 lim = u.get("limits") or {}
 profiles = report.profile_list(sys.argv[3], time.time())
 if profiles:   # with a capacity record the throttle follows the profiles, as the status issue shows it: open while one is eligible (T06-AC-8)
-    thr = "open" if any(not why for _, _, why in profiles) else "HOLDING: no profile can start: " + "; ".join("%s (%s)" % (n, "; ".join(why)) for n, _, why in profiles)
+    thr = "open" if any(not why for _, _, why in profiles) else "HOLDING: no profile can start"   # the reasons of each profile are on its own line below: one screen line names a profile
 else:
     thr = "HOLDING: " + u["reason"] if u.get("hold") else "open"
 print("usage:   5-hour %s%s, 7-day %s; throttle %s" % (f("five_hour"), ", projected %.0f%%" % (p * 100) if p is not None else "", f("seven_day"), thr) +
