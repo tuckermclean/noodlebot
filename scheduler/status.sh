@@ -47,17 +47,26 @@ fhead=${fout%%$'\n'*}
 case $fout in *$'\n'*) prs=${fout#*$'\n'} ;; *) prs= ;; esac
 [ "${fhead:0:1}" = + ] && echo "on GitHub: ${fhead#+} (reply there to answer a question)"
 [ "$state/report.log" -nt "$state/report.json" ] && echo "status issue: FAILING: $(tail -n 1 "$state/report.log" | cut -c1-140)"
-python3 -I -c '
+python3 -I -B -c '
 import json, sys, time
 try: u = json.load(open(sys.argv[1]))
 except Exception: sys.exit(0)
+sys.path.insert(0, sys.argv[2])
+import report   # read_ago: the reading age of a window, as the status issue shows it (T06-AC-2)
 w = u.get("windows") or {}
-f = lambda k: "%.0f%% (resets %s)" % (w[k]["utilization"] * 100, time.strftime("%a %H:%M", time.localtime(w[k]["resetsAt"]))) if k in w else "?"
+f = lambda k: "%.0f%% (resets %s%s)" % (w[k]["utilization"] * 100, time.strftime("%a %H:%M", time.localtime(w[k]["resetsAt"])), report.read_ago(w[k], time.time())) if k in w else "?"
 p = u.get("projected5h")
 lim = u.get("limits") or {}
 print("usage:   5-hour %s%s, 7-day %s; throttle %s" % (f("five_hour"), ", projected %.0f%%" % (p * 100) if p is not None else "", f("seven_day"),
       "HOLDING: " + u["reason"] if u.get("hold") else "open") +
-      ((", weekly pace hold on (margin %.0f%%)" % (lim.get("seven_day_margin", 0.10) * 100) if lim["seven_day_pace"] else ", weekly pace hold off") if "seven_day_pace" in lim else ""))' "$(dirname "$state")/usage.json"
+      ((", weekly pace hold on (margin %.0f%%)" % (lim.get("seven_day_margin", 0.10) * 100) if lim["seven_day_pace"] else ", weekly pace hold off") if "seven_day_pace" in lim else ""))' "$(dirname "$state")/usage.json" "$here"
+# each profile of the capacity record: its line of the status issue's Usage section (T06-AC-8, T06-AC-13); none without a record
+python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import report
+for n, text in report.profile_states(sys.argv[2]):
+    print("profile %s: %s" % (n, text))' "$here" "$state"
 # the work scope, as the loop recorded it at its start (no file: no scope)
 if [ -e "$state/scope" ]; then
 	sc=$(cat "$state/scope" 2>/dev/null)

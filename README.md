@@ -201,6 +201,15 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `NOODLEBOT_DATA` | `~/.local/share/noodlebot` | The runtime root ([Where things are](#where-things-are)). Every loop and tool must see the same one. |
 | `USAGE_5H_LIMIT` | `0.90` | **The throttle:** no new session starts while the 5-hour usage window is projected to pass this by its reset. Running sessions are never stopped. |
 | `USAGE_7D_PACE`, `USAGE_7D_MARGIN` | `1` (on), `0.10` | The throttle also holds while the 7-day window is more than the margin ahead of pace; `USAGE_7D_PACE=0` turns that weekly pace hold off. |
+| `USAGE_PROBE` | `1` | When the throttle holds for a soft reason, a probe: one small session that refreshes a profile's usage reading; `0` turns the probes off. It takes the profile's capacity like a session. |
+| `USAGE_PROBE_AGE` | `900` | A probe starts only when the newest reading of the held profile is older than this many seconds. |
+| `USAGE_PROBE_EVERY` | `300` | At most one probe starts across the machine per this many seconds. |
+| `METERED` | `0` | Profile key (in the profile's file, [Inference profiles](#inference-profiles)): `1` bills each call, so its sessions reserve against the admission budget. |
+| `SPEND_LIMIT_USD` | none | Profile key: the **admission budget**. No session is admitted whose reservation would take the profile's settled, unknown and reserved spend past it. It is not the provider's own cap or balance. |
+| `SPEND_UNKNOWN_USD` | `1.00` | Profile key: the charge for a result whose cost is unknown, and for a session that ends with no result. |
+| `SPEND_RESERVE_USD` | `1.00` | Profile key: the reservation each admitted session makes, released when its result settles its actual cost. |
+| `MAX_SESSIONS` | none | Profile key: the most sessions running under the profile at once, across every repository. |
+| `COOLDOWN` | `300` | Profile key: seconds the profile stays out of use after a provider error. |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
 | label `noodlebot-priority` | none | Not a variable: the owner's label on an issue orders that issue's units (triage, nodes, feedback, updates) ahead of the others, and they respect the throttle: while it holds for any reason (the 5-hour projection, the 7-day pace, or a rejected window) they wait, with one status line per wait. The API mark does the same. With `SCHED_RAMP=0` priority changes nothing. |
 | label `noodlebot-priority-no-throttle` | none | Not a variable: the owner's override. It lets that issue's units start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace), ahead of the `noodlebot-priority` ones. It passes the soft holds only, never a hard hold (a rejected window, the 5-hour `allowed_warning` hold, or an unknown reading), `SCHED_MAX` or the machine budget. Create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`. |
@@ -251,6 +260,15 @@ Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh s
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
+
+Each profile's capacity is kept in `state/capacities.json` under the runtime root: its windows and when each reading was
+observed, whether it is available, its cooldown, its running count and cap, and, when `METERED=1`, its settled, unknown,
+reserved and exposure spend. `capacity.py` replaces it under a lock, and a restarted `capacity.py` reads it back to the
+same eligibility. The admission budget (`SPEND_LIMIT_USD`) is noodlebot's own ceiling: it admits a session only while the
+session's reservation (`SPEND_RESERVE_USD`) fits within it, and a session already running is never cut off, though it may
+spend more than its reservation. A provider's own cap or balance is a different number, recorded beside the budget with
+`scheduler/capacity.py provider`; a cap or balance below the admission budget makes the profile ineligible. The provider's
+own limit is the only hard one, and the report and `scheduler/status.sh` label which of the two numbers is which.
 
 ## Work scope
 
