@@ -276,5 +276,10 @@ for f in "$root"/scheduler/unattended*.md; do
 		'at most (4|four)|up to (4|four) (implementer )?attempts|(4|four) (implementer )?attempts|(budget|attempts)( is| of| are|:)? (4|four)([^0-9]|$)|attempt 4|strongest model' "$nofile"
 done
 
+# --- Node skill (added after the whole-node review, at 71abe53): no sentence of the node skill names attempts 1-3, attempt 4 or the
+# strongest model unless it is the no-file case (the earlier budget check barred only the budget forms) ---
+s24_none "S24-AC-3: no sentence of the node skill names attempts 1-3, attempt 4 or the strongest model unless it is the no-file case" "$nsk" \
+	'attempt 4|strongest model|attempts 1( to |[^a-z0-9]+)3' "$nofile"
+
 if [ "$fails" -gt 0 ]; then echo "$fails of $total checks failed"; exit 1; fi
 echo "all $total checks passed"
