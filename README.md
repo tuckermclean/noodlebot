@@ -218,6 +218,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
 | `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in: `claude-code` (the default, Claude Code on its own login) or `codex` (Codex on the owner's ChatGPT login, checked by `codex login status`, never an OpenAI API key). Under `codex`, role-dispatching sessions (node builds, updates and feedback) do not run yet: the loop starts none of them, and triage and adoption sessions run. |
 | `SCHED_PROFILE` | `anthropic` | The [inference profile](#inference-profiles) the sessions run under: its endpoint, credential and model aliases. Unset means the built-in `anthropic` profile. |
+| `HARNESS` | unset: the profile's own harness, else `SCHED_HARNESS` | Profile key (in the profile's file, [Inference profiles](#inference-profiles)): the harness that runs the profile's sessions, `claude-code`, `codex` or `fake`. |
 | `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
 | `PICKUP`, `PICKUP_RUNS`, `PICKUP_CEILING` | `1`, `12`, `90%` | The small-model step that places owner comments the log can't: on or off, runs per 5-hour window, no run above this usage. |
@@ -232,6 +233,7 @@ A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=va
 
 | Key | What it is |
 |---|---|
+| `HARNESS` | The harness that runs the profile's sessions: `claude-code`, `codex` or `fake`. Unset, it is `SCHED_HARNESS` (default `claude-code`). A profile whose harness is `codex` takes no `AUTH`, `BASE_URL`, `TOKEN_FILE`, `MODEL` or `MODEL_SUBAGENT`. |
 | `AUTH` | `oauth`, `api-key` or `none`: where the credential comes from. |
 | `BASE_URL` | The Anthropic-compatible endpoint (`api-key` and `none` need it). |
 | `TOKEN_FILE` | For `AUTH=api-key`: an absolute path to the credential file, outside any repository. |
@@ -239,8 +241,9 @@ A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=va
 | `MODEL_HAIKU`, `MODEL_SONNET`, `MODEL_OPUS` | The three tiers' model aliases (a missing one falls back to `MODEL`). |
 | `MODEL_SUBAGENT` | The model subagents run on (missing: `MODEL_SONNET`). |
 
-The credential lives in `~/.config/noodlebot/` only: it is never part of a repository, and never in an argv, an event
-log or a state file. `AUTH=oauth` reads `~/.config/noodlebot/oauth-token` (the built-in `anthropic` profile's own file
+The credential lives in `~/.config/noodlebot/` only (a Codex profile's login is Codex's own, see below): it is never
+part of a repository, and never in an argv, an event log or a state file. `AUTH=oauth` reads
+`~/.config/noodlebot/oauth-token` (the built-in `anthropic` profile's own file
 is never read); `AUTH=api-key` reads its `TOKEN_FILE`; `AUTH=none` sends no credential. A missing or unreadable
 credential, an unreadable profile or an unknown name stops the loop at its start, naming the profile.
 
@@ -257,6 +260,30 @@ The tested DeepSeek Flash configuration, with the DeepSeek key in `~/.config/noo
     MODEL_SUBAGENT=deepseek-flash[1m]
 
 Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh start`.
+
+**Codex profile.** `SCHED_PROFILE=codex` runs the sessions under Codex on the owner's ChatGPT login; the built-in `codex`
+profile needs no file, and its harness is `codex`. The login is made with `codex login` on the ChatGPT account, and
+`codex login status` checks it: an API key is never used. Codex reads the login from its own login folder (`$CODEX_HOME`,
+default `~/.codex`), and it is never copied into a repository, a state folder, a log or a prompt, never printed and never
+sent to another provider. A profile file with `HARNESS=codex` (under any name) does the same. The credentials stay apart:
+a Codex session never sees the Claude token, a provider's token or a forge credential, and a Claude session never sees
+Codex's login.
+
+A profile file with `HARNESS=codex` takes the tier keys `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS`, each naming a GPT
+model; a file named `codex` gives the built-in `codex` profile its tier keys. The model policy needs every tier it names
+mapped under the codex profile: a tier the profile leaves unmapped holds new starts before any session runs, and
+`models.py check --profile` reports it. A key a codex profile does not take (`AUTH`, `BASE_URL`, `TOKEN_FILE`, `MODEL` or
+`MODEL_SUBAGENT`) is an error at the loop's start, naming the profile and the key. An example file, with placeholder model
+names for the owner's GPT models:
+
+    # ~/.config/noodlebot/profiles/codex (mode 0600)
+    HARNESS=codex
+    MODEL_HAIKU=gpt-example-small
+    MODEL_SONNET=gpt-example-medium
+    MODEL_OPUS=gpt-example-large
+
+Role-dispatching sessions (node builds, updates and feedback) do not run on Codex yet: the loop starts none of them until
+S29's recorded run shows they can. Triage and adoption sessions run under Codex.
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
