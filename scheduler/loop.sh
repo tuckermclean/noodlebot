@@ -138,7 +138,7 @@
 # the last one's end (state/probe.last, under flock on state/capacities.lock); USAGE_PROBE=0 turns it off. It takes no start, no queue turn
 # and no SCHED_MAX slot; with profiles it takes the profile's capacity like a session (claimed with the loop as the claim's holder, so it
 # counts as a running session until its end, then settled as a session's end is). A failed probe is one status line per streak and
-# keeps the hold. A pickup run with profiles selects its profile first (a priority selection, held the same way; with none no run
+# keeps the hold. Under a policy hold (S23) no probe starts (S7). A pickup run with profiles selects its profile first (a priority selection, held the same way; with none no run
 # starts and the item stays pending), runs under it and is settled at its end.
 # Roles (S25 D7): under a harness whose `harness.py roles` exits 1 (codex), no node build, node-PR or spec/adoption-PR update
 # or feedback starts or resumes, fresh or resumed, and the loop says once at start `harness <name> lacks roles: node builds,
@@ -161,9 +161,12 @@
 # skipped is named from state/issues.json. The loop records the parsed setting in state/scope ("scope <n> ..." or
 # "hold"; removed when unset) for report.py and status.sh; pickup.py reads the environment.
 # Model policy (S23): ~/.config/noodlebot/models.json, when it exists (tested with -e), is checked at the start of every tick
-# by models.py check under the selected profile. An invalid or unreadable file holds every new start of any kind (a node, a
+# by models.py check under the selected profile (SCHED_PROFILE, else anthropic). An invalid or unreadable file holds every new start of any kind (a node, a
 # follow-up, a triage, an update, a feedback, an adoption, a resume and the pickup run) and leaves running sessions alone; one
 # status line names the file and its first problem, once per change of that problem. A valid file, or none, changes nothing.
+# With profiles (T06) a start or a resume is also checked under the profile capacity.py selected for that start (S7: launch, after the claim,
+# and resume_idle, under the session's own profile): a file not valid under it holds that unit only (its claim is released, one line names
+# the profile and the role's tier); no probe starts under a policy hold.
 # With the file, each session start hands run-session.sh its role (SCHED_MODEL_ROLE: orchestrator for a node, a follow-up, an update,
 # a feedback or an adoption, triage for an issue's triage; a resume keeps the role recorded in the unit's model.role), and run-session.sh
 # gives the session its own copy of the file (NOODLEBOT_MODELS) and the role (NOODLEBOT_MODEL_ROLE). Without the file neither is passed.
@@ -252,6 +255,7 @@ sel_profile=${SCHED_PROFILE:-anthropic}
 cap_order=${SCHED_PROFILES:-${SCHED_PROFILE:-}} cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof='' cap_last='' cap_last_t=0
 lprof='' probe_on=-1 probe_failed=0
 declare -A cap_said=()
+declare -A pol_unit_said=()   # S7: pol_held's memory per unit dir: the profile and tier its held line said last (unset when the unit's check passes or its claim is not made)
 # The harness's capabilities, read once per loop start; each one lacking is said once and its feature is off.
 hname=${SCHED_HARNESS:-claude-code}
 caps_failed=0
@@ -808,6 +812,18 @@ cap_sel() {
 }
 # cap_release <claim key> <profile>: the claim and its reservation are dropped (nothing started).
 cap_release() { capacity release --profile "$2" --claim "$1"; }
+# pol_held <unit dir> <profile> <role> <text>: S7 (S23-AC-7, T06-AC-14): a unit's start or resume under <profile> is held while the owner's policy
+# file is not valid under it. One status line per change: pol_unit_said[<dir>] keeps the profile and the tier the line said last, and the line is
+# said again only when either changes (unset when the unit's check passes or its claim is not made). The line names the profile and the role's
+# tier, the tier read from the file's role and printed only when it is haiku, sonnet or opus; it carries no text of any file.
+pol_held() {
+	local tier=''
+	[ -f "$HOME/.config/noodlebot/models.json" ] && tier=$(timeout 10 python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["model"])' "$HOME/.config/noodlebot/models.json" "$3" 2>/dev/null)
+	[[ $tier =~ ^(haiku|sonnet|opus)$ ]] || tier=''
+	[ "${pol_unit_said[$1]:-}" = "$2 $tier" ] && return 0
+	pol_unit_said[$1]="$2 $tier"
+	say "$4 (held: the model policy file is not valid under profile $2, for the $3 role${tier:+, tier $tier}; nothing started)"
+}
 # cap_end <claim key> <profile> <dir>: the session whose log is in <dir> ended (a unit's, a probe's or a pickup run's): its claim is
 # settled on its profile with every attempt of the session (capacity.py settle: a reported cost is spent, any other basis and no result
 # are charged as unknown, and a last attempt with no result keeps its reservation as exposure); a unit's log may also hold its earlier
@@ -1136,6 +1152,14 @@ resume_idle() {
 			[ -n "$only" ] && return 1
 			continue
 		fi
+		# S7 (S23-AC-7, T06-AC-14): with profiles the owner's policy file is checked under the session's own profile before the session is stopped or
+		# resumed. A file not valid under it leaves the session as it is (still idle, not stopped, not resumed, no start used) and one line says so
+		if [ -n "$cap_order" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! timeout 10 python3 -I "$here/models.py" check "$HOME/.config/noodlebot/models.json" --profile "$sp" >/dev/null 2>&1; then
+			pol_held "$d" "$sp" "$(unit_role "$d")" "$saw; session $name was idle by the usage limit and is not resumed"
+			[ -n "$only" ] && return 1
+			continue
+		fi
+		unset "pol_unit_said[$d]"
 		mapfile -d '' -t a <"/proc/$p/cmdline"
 		wt=$(readlink "/proc/$p/cwd")
 		stop_idle "$d" "$p" || { note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue; }
@@ -1215,7 +1239,9 @@ stop_done() {
 # With profiles (T06) the unit first claims a profile from capacity.py (a priority
 # selection while the throttle holds: a released or no-throttle start), sets lprof to it and runs under it; with none eligible nothing
 # starts, the reasons are said once per streak, and launch returns 1 (the callers fail the start like any other). Once the session is
-# launched it returns 0: a start count that cannot be written does not undo the start.
+# launched it returns 0: a start count that cannot be written does not undo the start. S7: with profiles, a role and the policy file, the
+# claimed profile is checked against the owner's file before the start is counted; a file not valid under it releases the claim, removes the
+# profile record and returns 1 the same way (pol_held says one line per change), so no start is used and no FAILED is written.
 launch() {
 	local mrole=${4:-}
 	lprof=''
@@ -1223,12 +1249,22 @@ launch() {
 		local pri=''
 		[ "$throttled" != 1 ] || pri=priority
 		cap_sel "$2" $pri || {
+			unset "pol_unit_said[$2]"   # S7: no claim is made, so the next held check says its line again
 			[ "${cap_said[$2]:-}" = "$cap_why" ] || { cap_said[$2]=$cap_why; say "${saw:+$saw; }$(task_name "$2"): not started, no profile can take it: $cap_why"; }
 			return 1
 		}
 		unset "cap_said[$2]"
 		lprof=$cap_prof
 		printf '%s\n' "$lprof" >"$2/profile"   # run-session.sh writes it too; the claim's end is settled on it even if that never ran
+		# S7 (S23-AC-7, T06-AC-14): the owner's policy file under the profile just claimed, before the start is counted (run-session.sh checks its own
+		# copy under the same profile when the session starts). A file not valid under it releases the claim, removes the profile record and starts
+		# nothing: the unit waits with no start used and no FAILED, and one line names the profile and the role's tier
+		if [ -n "$mrole" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! timeout 10 python3 -I "$here/models.py" check "$HOME/.config/noodlebot/models.json" --profile "$lprof" >/dev/null 2>&1; then
+			rm -f "$2/profile"; cap_release "$2" "$lprof"
+			pol_held "$2" "$lprof" "$mrole" "${saw:+$saw; }$(task_name "$2"): not started"; lprof=''
+			return 1
+		fi
+		unset "pol_unit_said[$2]"
 	fi
 	rm -f "$2/session.rc" "$2/session.unit" "$2/resumed" "$2/resume.starts" "$2/resume.size" "$2/force-limit" "$2/session.kind" "$2/claim.starts" "$2/model.role"
 	if [ -n "$mrole" ] && [ -e "$HOME/.config/noodlebot/models.json" ]; then echo "$mrole" >"$2/model.role"; else mrole=; fi
@@ -1859,6 +1895,7 @@ probe_gate() {
 # cap_end settles it like a session's end: a probe that started and has no result is charged as unknown; one that never ran is released).
 # It takes no start, no queue turn and no SCHED_MAX slot. A failed probe is one status line per streak; it keeps the hold and the age.
 probe_step() {
+	[ "$pol_hold" = 1 ] && return 0   # S7 (S23-AC-7, T06-AC-14): under a policy hold no probe starts and no profile is claimed for one
 	[ "$throttled" = 1 ] && [ "${USAGE_PROBE:-1}" != 0 ] && [ "$probe_on" != 0 ] || return 0
 	local saw=$1 src who='' age max=${USAGE_PROBE_AGE:-900} every=${USAGE_PROBE_EVERY:-300} dir prof='' rc=0 key=$state/probe
 	if [ -n "$cap_order" ]; then
