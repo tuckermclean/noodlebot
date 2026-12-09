@@ -48,6 +48,7 @@ TESTS = \
 	scheduler/loop-t06-probe.test.sh \
 	scheduler/loop-t06-held.test.sh \
 	scheduler/loop-t06-spend.test.sh \
+	scheduler/loop-t06-claims.test.sh \
 	scheduler/loop-t06-pickup.test.sh \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t07.test.sh \
