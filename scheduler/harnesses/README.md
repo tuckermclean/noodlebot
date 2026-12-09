@@ -88,6 +88,11 @@ its own and its `start` is kept by a rebuild too.
 `claude -p <prompt> --model haiku --tools "" --max-turns 1 --strict-mcp-config --disable-slash-commands --output-format stream-json --verbose`,
 run in the state directory with the session credential, no plugin, no permission mode and no added system prompt. The raw stream goes
 to stdout, `events.jsonl` is written as `start` does. `small_capable()` says whether the backend has it; it is not in `capabilities()`.
+S23: with `NOODLEBOT_MODELS` (the session's copy of the model policy file) and `NOODLEBOT_MODEL_ROLE` set, the small start uses the
+pair of that role in the copy (the pickup run's role is `pickup`) in place of `--model haiku`: `--model <tier> --effort <effort>`.
+`start` and `resume` add the role's `--model <tier> --effort <effort>` in the same way, and with `NOODLEBOT_MODELS` set their child
+environment and the small start's have no `CLAUDE_CODE_SUBAGENT_MODEL` (S18 sets it otherwise), so the Agent tool's own model
+parameter of each dispatch is what runs. Without the two variables the argv and the environment are the ones above.
 
 ## Across harnesses
 

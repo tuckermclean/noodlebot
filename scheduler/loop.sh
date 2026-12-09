@@ -135,6 +135,17 @@
 # node is left in place. One status line per unit per streak says the scope holds it; a labelled issue issues.py next
 # skipped is named from state/issues.json. The loop records the parsed setting in state/scope ("scope <n> ..." or
 # "hold"; removed when unset) for report.py and status.sh; pickup.py reads the environment.
+# Model policy (S23): ~/.config/noodlebot/models.json, when it exists (tested with -e), is checked at the start of every tick
+# by models.py check under the selected profile. An invalid or unreadable file holds every new start of any kind (a node, a
+# follow-up, a triage, an update, a feedback, an adoption, a resume and the pickup run) and leaves running sessions alone; one
+# status line names the file and its first problem, once per change of that problem. A valid file, or none, changes nothing.
+# With the file, each session start hands run-session.sh its role (SCHED_MODEL_ROLE: orchestrator for a node, a follow-up, an update,
+# a feedback or an adoption, triage for an issue's triage; a resume keeps the role recorded in the unit's model.role), and run-session.sh
+# gives the session its own copy of the file (NOODLEBOT_MODELS) and the role (NOODLEBOT_MODEL_ROLE). Without the file neither is passed.
+# The pickup run takes the pickup role the same way: pickup() copies the file to <state>/pickup/models.json (a temp file, then renamed),
+# checks that copy under the selected profile, and gives pickup.py NOODLEBOT_MODELS and NOODLEBOT_MODEL_ROLE=pickup on its command line,
+# so its small session gets the pickup pair (pickup.py itself takes no change). A failed or invalid copy runs no pickup that tick, and
+# report.log names the path; without the file pickup.py gets neither variable.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -162,6 +173,9 @@ export NOODLEBOT_FORGE_REPO=$repo NOODLEBOT_FORGE_TOKEN_SCRIPT=$HOME/.config/noo
 # the session scope (S12): run-session.sh puts the first stage in a systemd scope when SCHED_UNITS=1, which says ~/.config/noodlebot/units exists;
 # given to run-session.sh only (deploy.sh's tests and the other children never see it)
 unset SCHED_UNITS; units=; [ -e "$HOME/.config/noodlebot/units" ] && units=1
+# S23: the model policy's variables are set per session by run-session.sh (from the role each start passes in SCHED_MODEL_ROLE): none
+# is inherited by the loop or its children
+unset SCHED_MODEL_ROLE NOODLEBOT_MODELS NOODLEBOT_MODEL_ROLE
 log=$state/status.log
 tick_s=${SCHED_TICK:-60} poll_s=${SCHED_POLL:-2} quiet_s=600 ramp=${SCHED_RAMP:-1} turn_note='' mhold=0
 declare -A relheld=()   # released nodes the machine budget holds (their line is written once)
@@ -958,8 +972,10 @@ stop_idle() {
 # With the start queue (SCHED_RAMP=1) such a session is a waiting unit (want, kind resumed) and is left
 # untouched; resume_idle <saw> <dir> then does it, when turn.py grants the turn (returns 1 if it failed).
 resume_idle() {
-	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp
+	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole
 	[ "$throttled" = 1 ] && [ "$ramp" != 1 ] && return
+	# S23: under a policy hold no limit-idle session is stopped, resumed or handed to the queue (running ones go on)
+	if [ "$pol_hold" = 1 ]; then [ -n "$only" ] && return 1; return 0; fi
 	for f in "$state"/node/*/session.pid "$state"/issue/*/session.pid "$state"/pr/*/session.pid "$state"/adopt/*/session.pid; do
 		[ -e "$f" ] || continue
 		d=$(dirname "$f") id=$(basename "$d") p=$(cat "$f")
@@ -1020,7 +1036,8 @@ resume_idle() {
 		{ cat "$here/limit-resume.md"; printf '\nThe limit window reset at %s UTC (epoch %s).\n' "$(date -u -d "@$reset" +%H:%M:%S)" "$reset"; } >"$d/resume-prompt.md"
 		hev starts "$d" >"$d/resume.starts"
 		rm -f "$d/session.rc" "$d/session.unit"
-		SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")   # S23: the session keeps its role
+		SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
@@ -1069,15 +1086,26 @@ stop_done() {
 	ended "$d" "$saw"
 }
 
-# launch <worktree> <dir> <prompt>: start a session in the background; sets pid and node (the
-# prompt's last word: a node ID or an issue number).
+# launch <worktree> <dir> <prompt> <role>: start a session in the background; sets pid and node (the
+# prompt's last word: a node ID or an issue number). S23: <role> is the session's model role (orchestrator or triage); with the
+# policy file it is recorded in <dir>/model.role for a resume and handed to run-session.sh, without the file it is not.
 launch() {
-	rm -f "$2/session.rc" "$2/session.unit" "$2/resumed" "$2/resume.starts" "$2/resume.size" "$2/force-limit" "$2/session.kind"
+	local mrole=${4:-}
+	rm -f "$2/session.rc" "$2/session.unit" "$2/resumed" "$2/resume.starts" "$2/resume.size" "$2/force-limit" "$2/session.kind" "$2/model.role"
+	if [ -n "$mrole" ] && [ -e "$HOME/.config/noodlebot/models.json" ]; then echo "$mrole" >"$2/model.role"; else mrole=; fi
 	# 9>&-: the session must not hold the loop's lock.
-	SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
+	SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
 	pid=$! node=${3##* }
 	echo "$pid" >"$2/session.pid"
 	set_starts "$2" $(($(starts_of "$2") + 1))
+}
+# unit_role <unit dir>: S23: the role a resumed session of the unit keeps: the one launch recorded in <dir>/model.role; a unit started
+# before that record existed has its kind's role (an issue's triage, else the orchestrator, as its start gives).
+unit_role() {
+	local r
+	r=$(cat "$1/model.role" 2>/dev/null)
+	if [ -n "$r" ]; then echo "$r"; return 0; fi
+	case $1 in "$state"/issue/*) echo triage ;; *) echo orchestrator ;; esac
 }
 
 # The adoption (A07). Each tick adopt_step reads docs/graph.yaml at origin/main: origin/main not resolving starts nothing (said
@@ -1192,6 +1220,7 @@ adopt_step() {
 	fi
 	[ -r "$here/unattended-adopt.md" ] || { asay tpl "$saw; adoption not started: no unattended-adopt.md in this checkout, nothing to start a session from"; return 0; }
 	asay_clear tpl
+	[ "$pol_hold" = 1 ] && return 0   # S23: a policy hold starts no adoption
 	[ -z "$triaging" ] && ! full || return 0
 	if [ "$ramp" = 1 ]; then want "adopt-$key" adopt - "$d" "adopt|$key"
 	else start_adopt "$key" "$saw" && { live+=("$pid $d"); triaging=adopt-$key; }; fi
@@ -1228,7 +1257,7 @@ start_adopt() {
 		-e "s|@PLUGIN@|$(sedesc "$nb/plugin")|g" -e "s|@BRANCH@|$(sedesc "$br")|g" -e "s|@REPO@|$(sedesc "$repo")|g" \
 		-e "s|@DIR@|$(sedesc "$d")|g" -e "s|@WT@|$(sedesc "$wt")|g" \
 		-e "s|@LOOP@|$here/loop.sh|g" -e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/unattended-adopt.md" >"$d/unattended.md"
-	launch "$wt" "$d" "$skill"
+	launch "$wt" "$d" "$skill" orchestrator
 	say "$saw; started adopt/$key in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
 }
 
@@ -1245,7 +1274,7 @@ start_triage() {
 	skill=$(python3 -I -B "$here/harness.py" skill-command triage "$n") || { note "$saw; #$n: the harness gave no skill command; not started"; return 1; }
 	sed "${ssed[@]}" -e "s|@CMD@|$(sedesc "$skill")|g" -e "s|@N@|$n|g" -e "s|@REPO@|$repo|g" -e "s|@DIR@|$d|g" -e "s|@WT@|$wt|g" \
 		-e "s|@LOOP@|$here/loop.sh|g" -e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/unattended-triage.md" >"$d/unattended.md"
-	launch "$wt" "$d" "$skill"
+	launch "$wt" "$d" "$skill" triage
 	say "$saw; started triage of #$n in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
 }
 
@@ -1381,7 +1410,7 @@ start_update() {
 		-e "s|@LOOP@|$here/loop.sh|g" -e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/$tmpl" >"$d/unattended.md"
 	echo "$mainc $head" >"$d/from"
 	[ -z "$nid" ] || echo "$nid" >"$d/node"
-	launch "$wt" "$d" "$cmd"
+	launch "$wt" "$d" "$cmd" orchestrator
 	say "$saw; started update of PR #$n in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
 }
 
@@ -1517,7 +1546,7 @@ start_feedback() {
 		{ rm -f "$blk"; fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
 	rm -f "$blk"
 	unset "fb_said[$name]"
-	launch "$wt" "$d" "$cmd"
+	launch "$wt" "$d" "$cmd" orchestrator
 	echo feedback >"$d/session.kind"
 	if [ "$t" = node ]; then live+=("$pid $key"); pn="feedback session of $name on PR #$n"
 	else live+=("$pid $n"); triaging=$n; pn="feedback session of $name"; fi
@@ -1651,13 +1680,22 @@ report() {
 
 # pickup: after report, one pickup run when report.py left items for it (pickup.py run; its budget and ceiling decide whether it starts). Each
 # stdout line is one status event; its stderr goes to report.log. Returns 3 when the run recorded an answer, so the loop ticks again
-# at once. A failure never stops the tick.
+# at once. A failure never stops the tick. S23: with the owner's policy file the run takes the pickup role (see the header).
 pickup() {
+	[ "$pol_hold" = 1 ] && return 0   # S23: under a policy hold no small session runs
 	[ "$pickup_on" = 1 ] && [ "${SCHED_REPORT:-1}" = 1 ] && [ -n "$tick_forge" ] || return 0
-	local out line rc=0
+	local out line rc=0 pm pmt mrc pmenv=()
 	compgen -G "$state/pickup/pending/*.json" >/dev/null || return 0   # report.py left nothing for it (a pending file stays until its item is handled)
 	rm -f "$state/pickup/answered"
-	out=$(NOODLEBOT_DATA=$root timeout 150 python3 -I "$here/pickup.py" --repo "$repo" --state "$state" --owner "$owner" --clone "$clone" \
+	if [ -e "$HOME/.config/noodlebot/models.json" ]; then   # S23: the copy is made and checked here; pickup.py reads only the copy
+		pm=$state/pickup/models.json pmt=$state/pickup/models.json.$$.tmp
+		{ [ -f "$HOME/.config/noodlebot/models.json" ] && cp "$HOME/.config/noodlebot/models.json" "$pmt" && mv -f "$pmt" "$pm"; } 2>/dev/null; mrc=$?   # a regular file only: cp would block on a FIFO
+		if [ "$mrc" != 0 ]; then rm -f "$pmt"; echo "$(date -u +%FT%TZ) pickup: the model policy file cannot be copied to $pm (exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
+		python3 -I "$here/models.py" check "$pm" --profile "$sel_profile" >/dev/null 2>&1; mrc=$?
+		if [ "$mrc" != 0 ]; then echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
+		pmenv=(NOODLEBOT_MODELS="$pm" NOODLEBOT_MODEL_ROLE=pickup)
+	fi
+	out=$(env NOODLEBOT_DATA="$root" "${pmenv[@]}" timeout 150 python3 -I "$here/pickup.py" --repo "$repo" --state "$state" --owner "$owner" --clone "$clone" \
 		--worktrees "$wtroot" --version "$version" --signature "$signature" run 2>>"$state/report.log") || rc=$?
 	while IFS= read -r line; do [ -z "$line" ] || say "$line"; done <<<"$out"
 	[ "$rc" = 0 ] || [ "$rc" = 1 ] || echo "$(date -u +%FT%TZ) pickup.py exited $rc" >>"$state/report.log"
@@ -1873,7 +1911,7 @@ start_node() {
 	shipped=0
 	git -C "$clone" cat-file -e origin/main:.claude/skills/node/SKILL.md 2>/dev/null && shipped=1
 	skill=$(python3 -I -B "$here/harness.py" skill-command node "$id" "$shipped") || { note "$saw; $id: the harness gave no skill command; not started"; return 1; }
-	launch "$wt" "$d" "$skill"
+	launch "$wt" "$d" "$skill" orchestrator
 	[ "$resume" = 1 ] && rm -f "$d/leftover.pending"
 	live+=("$pid $id")
 	say "$saw; started $id ($name)${kind:+ as a follow-up on $br} in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
@@ -2163,6 +2201,9 @@ queue_round() {
 	local saw=$1 f d out key tries=0 targs=(--root "$root" --repo "$rtname") keep=() lines=("${wlist[@]}") l narrowed='' nxt
 	local -a rest
 	local -A ptried=()
+	# S23: under a policy hold the loop lists no unit and asks for no turn. tick() then drops its waiting.json, so no held
+	# unit sits at the head of the machine's order; the waiting records stay, so a unit keeps the time it has waited.
+	[ "$pol_hold" = 1 ] && return 0
 	scope_hb   # the queue is asked at the end of a possibly slow tick: the loop is alive
 	# pnext: nxt = the waiting priority unit not yet tried that comes first in priority.json's order ('' if none)
 	pnext() {
@@ -2301,6 +2342,7 @@ spec_scope() {
 # place, is not acted on, and is said once per streak.
 take_releases() {
 	local f id
+	[ "$pol_hold" = 1 ] && return 0   # S23: under a policy hold the markers wait for the tick after the fix
 	for f in "$state"/node/*/RELEASE; do
 		[ -e "$f" ] || continue
 		id=$(basename "$(dirname "$f")")
@@ -2309,10 +2351,29 @@ take_releases() {
 	done
 }
 
+# policy_check (S23): the owner's model policy file, checked at the start of every tick, before any start. Without the file
+# nothing changes, and neither does a valid one. An invalid file, or one models.py cannot read (exit 2, its message the
+# problem), sets pol_hold: the tick starts and resumes nothing, and running sessions go on. The status line is said once per
+# change of the first problem; a tick that finds the file valid or absent forgets it, so a later break of the file is said again.
+# models.py gets timeout 10 as a backstop: a check that does not return (exit 124) holds the tick the same way, its line says so.
+pol_hold=0 pol_said=''
+policy_check() {
+	local pf=$HOME/.config/noodlebot/models.json out rc first
+	if [ ! -e "$pf" ]; then pol_hold=0 pol_said=''; return 0; fi
+	out=$(timeout 10 python3 -I "$here/models.py" check "$pf" --profile "$sel_profile" 2>&1); rc=$?
+	if [ "$rc" = 0 ]; then pol_hold=0 pol_said=''; return 0; fi
+	pol_hold=1
+	[ "$rc" != 124 ] || out="models.py check timed out"
+	first=$(printf '%s\n' "$out" | head -n 1); first=${first#models.py: }
+	[ -n "$first" ] || first="models.py check exit $rc"
+	[ "$first" = "$pol_said" ] || { say "model policy $pf is invalid: $first; no new session starts until it is fixed"; pol_said=$first; }
+}
+
 tick_run() {
 	local f
 	fb_ok=0
 	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
+	policy_check   # S23: before any start of this tick
 	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
 	# With the work scope they are taken after the fetch, on the fetched origin/main (a failed fetch leaves them).
 	rels=()
@@ -2420,14 +2481,14 @@ tick_run() {
 		local scopeargs=(); [ "$scope_set" = 0 ] || scopeargs=(--scope "$SCHED_SCOPE_ISSUES")   # unset never reaches scope code
 		if n=$(python3 -I -S "$here/issues.py" next --repo "$repo" --state "$state" --owner "$owner" "${nopri[@]}" "${scopeargs[@]}" 2>>"$state/report.log"); then
 			scope_triage_issues   # a labelled issue the scope skipped still gets its line (from issues.json)
-			if [ -z "$n" ] || full || [ -n "$triaging" ]; then :
+			if [ -z "$n" ] || full || [ -n "$triaging" ] || [ "$pol_hold" = 1 ]; then :   # S23: no triage under a policy hold
 			elif [ "$ramp" = 1 ]; then want "#$n" triage - "$state/issue/$n" "triage|$n"   # a candidate for the slot, not holding it
 			else start_triage "$n" "$saw" && live+=("$pid $n") && triaging=$n; fi
 		else inext_failed=1; fi
 	fi
 	# A bot's spec PR that needs an update: one session at a time, sharing the triage's slot. A bot's node PR
 	# that needs one does not take the slot: it counts toward SCHED_MAX like a node session.
-	if ! full; then
+	if ! full && [ "$pol_hold" != 1 ]; then   # S23: no update under a policy hold
 		local un ub um uh ui
 		while read -r un ub um uh ui; do
 			[ -n "$un" ] || continue
@@ -2488,7 +2549,7 @@ tick_run() {
 		else continue; fi
 		[ -n "${fbnew[$fn]:-}" ] || [ -e "$fdir/FEEDBACK.md" ] || continue
 		fb_blocked "$fdir" "$fn" && continue
-		full && continue
+		{ full || [ "$pol_hold" = 1 ]; } && continue   # S23: no feedback session under a policy hold
 		if [ "$fk" = spec ]; then
 			[ -z "$triaging" ] && [ -z "${wspec[PR#$fn]:-}" ] || continue
 			if [ "$ramp" = 1 ]; then want "PR#$fn" update - "$fdir" "fbspec|$fn|$fbr"; else start_feedback spec "$fn" "$fn" "$fbr" "$saw"; fi
@@ -2519,6 +2580,7 @@ tick_run() {
 	for id in "${!relheld[@]}"; do [ -n "${isrel[$id]:-}" ] || unset "relheld[$id]"; done   # a release that ended another way: its next hold is a new line
 	while read -r id name kind; do [ -z "$id" ] || isready[$id]=1; done <<<"$ready"   # all of them, also past a break below
 	while read -r id name kind; do
+		[ "$pol_hold" = 1 ] && break   # S23: under a policy hold no node is started or queued
 		[ -n "$id" ] || continue
 		[ -e "$state/node/$id/session.pid" ] && continue   # its session is running
 		# the scope holds it here before any branch below: no turn, no RELEASE, no priority start (S20-AC-3)
@@ -2609,6 +2671,7 @@ tick_run() {
 	scope_tidy   # a unit the scope held that no gate consulted this tick is gone: its streak starts anew if it returns
 
 	local held=''; [ "$throttled" = 1 ] && held="; throttle holding new sessions"
+	[ "$pol_hold" = 1 ] && held="$held; the policy file holds new sessions"
 	if [ "${#live[@]}" = 0 ]; then note "$saw; nothing ready$held"
 	else
 		local l=() e k
