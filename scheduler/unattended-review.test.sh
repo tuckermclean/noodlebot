@@ -220,4 +220,12 @@ sentx S16-AC-7 "the verdict rule (whole sentence)" '(^|- )The verdict is request
 sentx S16-AC-7 "the session stops once draft has accepted the review and says nothing more (whole sentence)" 'Stop once draft has accepted your review, and say nothing more'
 nosent S16-AC-7 "no sentence has the session go on after draft accepted the review" 'after draft has accepted[^.]*(continue|go on|add|summari[sz]e)|say more'
 
+# Round 5: template-wide guards against a reversal that the whole-sentence pins above (substring greps) let through:
+# an exception appended to a sentence, or a negation put in front of an instruction.
+nosent S16-AC-7 "no sentence or list item holds an exception word (except, unless, apart from, though, only when, only if, instead, however, but not)" '\b(except|unless|apart from|though|only when|only if|instead|however|but not)\b'
+nosent S16-AC-7 "no sentence or list item begins with a negation of leave, keep, stop, judge, read or submit (Do not / Never)" '^(- )?(do not|never) (leave|keep|stop|judge|read|submit)\b'
+nosent S16-AC-7 "no sentence or list item begins Do not / Never write, but the one about the words Frozen lines approved" '^(- )?(do not|never) write\b' '!Frozen lines approved'
+
+sentx S16-AC-7 "a failed check of checks.md needs a finding of severity blocker and no other severity (sentence ends there)" 'The checks in checks\.md are the code.s own checks, and a failed one needs a finding of severity blocker\.? ?$'
+
 exit $fail
