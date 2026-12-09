@@ -13,9 +13,14 @@ pr auto-merge, pr auto-merge-off and pr files (G14): squash auto-merge on at a P
 commit status, commit statuses and branch protection (G14): one status set on a commit (and printed), each context's latest status at a
          commit with its creator, and a branch's required checks (the App each must come from), approvals, dismissal and the repository's
          auto-merge and squash settings. The reviewer profile refuses all six: none is in its reads (_READS) or its writes.
+         The accepted forms of their arguments (and of the others that are checked) are in forges/README.md, Accepted forms.
+Session mark (G14): NOODLEBOT_FORGE_SESSION=1, which forge-cli.sh sets for a session's own forge.py process whatever the caller set
+         (read at each call), makes `pr auto-merge` and `commit status` with the context noodlebot/auto-gate exit 4 (`session refuses
+         <op>`) after the arguments are checked and before the backend is called. The loop calls forge.py without the mark.
 Exit codes: 0 done; 1 a call failed (one line on stderr, nothing on stdout, never an empty result); 2 usage error,
 unknown forge, unknown profile or a value the operation rejects (forge.BadValue, checked before any call); 3 the forge lacks a
-capability the operation needs (stderr: `forge <name> lacks <capability>`); 4 the profile refuses the operation (forge.Refused).
+capability the operation needs (stderr: `forge <name> lacks <capability>`); 4 the profile or the session mark refuses the operation
+(forge.Refused).
 Profiles (G12), read from the environment at each open() / CLI start: NOODLEBOT_FORGE_PROFILE unset or empty is the default
 profile, `reviewer` is the reviewer App's, any other value is `unknown forge profile <value>` (exit 2, before any call or token script).
 The reviewer profile writes only `pr review`, `pr reply`, `pr resolve-thread` and `pr dismiss-review`; any other operation that is not
@@ -127,7 +132,7 @@ class BadValue(ForgeError):
 
 
 class Refused(ForgeError):
-    """The profile refuses the operation (the CLI's exit 4); raised before the backend is called."""
+    """The profile or the session mark refuses the operation (the CLI's exit 4); raised before the backend is called."""
 
 
 class CapabilityOff(ForgeError):
@@ -188,6 +193,16 @@ def _sha(v):
     return isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{4,64}", v) is not None
 
 
+def _sha_7_40(v):
+    """A commit's sha as the gate takes it (a PR's head, a status's commit): 7 to 40 hex digits, fullmatch (a line break is none)."""
+    return isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", v) is not None
+
+
+def _description(v):
+    """commit status --description: at most 140 characters, none a control character (C0, DEL or C1: Unicode's category Cc)."""
+    return isinstance(v, str) and len(v) <= 140 and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in v)
+
+
 def _pos(v):
     """A number of 1 or more (an int or a digit string): a PR number or a review id in a request path."""
     return (isinstance(v, int) and not isinstance(v, bool) and v >= 1) or (isinstance(v, str) and re.fullmatch(r"[0-9]+", v) is not None and int(v) >= 1)
@@ -239,6 +254,14 @@ _CHECKS = {
     ("pr dismiss-review", "number"): _pos,
     ("pr dismiss-review", "review"): _pos,
     ("pr head-ref", "number"): _pos,
+    ("pr auto-merge", "head"): _sha_7_40,
+    ("commit status", "sha"): _sha_7_40,
+    ("commit statuses", "sha"): _sha_7_40,
+    ("commit status", "context"): _str_ok(r"[A-Za-z0-9._/-]{1,100}"),
+    ("commit status", "state"): _str_ok(r"(success|failure|pending|error)"),
+    ("commit status", "description"): _description,
+    ("branch protection", "branch"): _branch,
+    ("branch protection", "app"): _str_ok(r"[a-z0-9][a-z0-9-]{0,99}"),
 }
 _CHECKS[("ci dispatch", "workflow")] = _CHECKS[("ci runs", "workflow")]  # the same form: a file name or a numeric id
 _CHECKS[("ci dispatch", "input")] = lambda v: (isinstance(v, list) and all(isinstance(s, str) and "=" in s and not s.startswith("=") for s in v)
@@ -291,6 +314,8 @@ class Forge:
             if cap and cap not in self.capabilities:
                 raise CapabilityOff(self.name, cap)
             _check(op, args, kwargs)
+            if _session_refuses(op, dict(zip(_ARGS[op], args), **kwargs)):
+                raise Refused("session refuses %s" % op)
             if op == "branch delete":
                 name = dict(zip(_ARGS[op], args), **kwargs).get("branch")
                 if not isinstance(name, str) or not _ref_name(name):
@@ -307,6 +332,17 @@ class Forge:
                 raise ForgeError("%s %s failed: %s" % (self.name, attr.replace("_", " ", 1), type(e).__name__))
         call.__name__ = attr
         return call
+
+
+GATE_CONTEXT = "noodlebot/auto-gate"  # the commit status the gate reads: only the loop sets it (G14-AC-7)
+
+
+def _session_refuses(op, kw):
+    """The session mark (NOODLEBOT_FORGE_SESSION=1, which forge-cli.sh sets for its own process; read at each call): a session may
+    not turn auto-merge on, nor set the gate's status. No mark refuses nothing; every other operation and context is allowed."""
+    if os.environ.get("NOODLEBOT_FORGE_SESSION") != "1":
+        return False
+    return op == "pr auto-merge" or (op == "commit status" and kw.get("context") == GATE_CONTEXT)
 
 
 def _profile():

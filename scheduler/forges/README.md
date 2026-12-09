@@ -11,7 +11,7 @@ Python: `f = forge.open(spec)`, then `f.<family>_<op>(**kwargs)`. CLI: `python3 
 <family> <op> [--opt value ...]` prints one JSON document (the CLI's code is `forges/cli.py`, compiled into forge.py when
 it runs: a process that uses only the Python interface does not compile it). Exit 1: the call failed (one line on stderr, nothing on
 stdout, never an empty result); 2: usage error, unknown forge or a rejected value (`forge.BadValue`, see Accepted forms); 3: the forge lacks a capability
-(`forge <name> lacks <capability>`); 4: the reviewer profile refuses the operation (`forge.Refused`, see The reviewer profile). Capabilities: `visibility` (repo visibility), `pin` (issue pin, issue unpin),
+(`forge <name> lacks <capability>`); 4: the reviewer profile, or a session's mark, refuses the operation (`forge.Refused`, see The reviewer profile and Accepted forms). Capabilities: `visibility` (repo visibility), `pin` (issue pin, issue unpin),
 `resolve_threads` (pr resolve-thread), `site` (site publish), `auto_merge` (pr auto-merge, pr auto-merge-off), `commit_status` (commit status); every other operation is always available, and the core
 refuses an operation whose capability is off before the backend is called.
 
@@ -179,9 +179,19 @@ naming the option, nothing on stdout; `remote-commit-link URL SHA` too).
 - `branch delete` `--branch`: `/`-separated segments of `[A-Za-z0-9._-]`, none empty, none starting with `.`, containing `..` or ending in `.lock`, and the name not ending in `.`; a well-formed name outside the throwaway prefix (`ci-probe/`) is refused (exit 1) before any call.
 - `pr review` `--number`, `pr dismiss-review` `--number` and `--review`, `pr head-ref` `--number`: 1 or more (an int or a digit string).
 - `pr review` `--commit`: 4 to 64 hex digits, as `commit checks --sha`. `--event`: `APPROVE`, `REQUEST_CHANGES` or `COMMENT`, nothing else. `--comments` (Python: `comments`, the CLI's `--comments-file` names a JSON file; kind `json`): a list of `{path, line, side, body}`, `path` and `body` strings, `line` 1 or more, `side` `LEFT` or `RIGHT` (default `RIGHT`).
+- `pr auto-merge` `--head`, `commit status` and `commit statuses` `--sha`: 7 to 40 hex digits (a line break is refused).
+- `commit status` `--context`: `[A-Za-z0-9._/-]`, 1 to 100 characters. `--state`: exactly `success`, `failure`, `pending` or `error`.
+- `commit status` `--description`: at most 140 characters, none a control character (C0, DEL or C1: a tab, a line break or DEL is refused); any other character is kept as given.
+- `branch protection` `--app`: `[a-z0-9][a-z0-9-]{0,99}`, the slug of a GitHub App (lower case, digits and hyphens, no leading hyphen). `--branch`: the form of `branch push` `--branch`.
 
 An argument that names a local file or folder (`site publish --input`, `branch push --path`) has the kind `path` in the
 operation table (`forge.py`'s `_OPS`); the CLI parses it as a string and it is not checked as a value.
+
+The session mark (G14): `forge-cli.sh` sets `NOODLEBOT_FORGE_SESSION=1` for its own `forge.py` process whatever the caller set,
+and with the mark (read at each call) `forge.py` refuses `pr auto-merge`, and `commit status` whose `--context` is
+`noodlebot/auto-gate`, with exit 4 and stderr `session refuses <op>`, after the values are checked and before the backend is
+called. So a session's forge-cli.sh refuses both, and no other: `pr auto-merge-off` and `commit status` with another context
+work through it. The loop calls `forge.py` directly, without the mark, so it is not refused.
 
 ## Operations
 
