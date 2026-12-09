@@ -22,6 +22,30 @@ plugin=$(cd "$here/../plugin" && pwd -P)
 # before the harness starts, and the backend builds the child's provider environment from the same setting; an unknown
 # profile or an unreadable one fails here, naming the profile, and nothing starts.
 prof=$(python3 -I "$here/harness.py" profile) || { echo 2 >"$dir/session.rc"; exit 2; }
+# S23: the session's model policy. With a role (the loop's SCHED_MODEL_ROLE) and the owner's policy file present, the session gets its
+# own copy of the file in its state folder, written to a temp file and renamed into place, and the copy is checked (the copy is what the
+# session reads: an edit of the file after the start changes nothing). NOODLEBOT_MODELS names the copy (an absolute path) and
+# NOODLEBOT_MODEL_ROLE the role. An invalid or unreadable copy fails the start as an unknown profile does: nothing starts, and the
+# check's text is not printed (it can hold the file's values). Without a role or without the file neither variable is set (never
+# inherited) and nothing else changes.
+role=${SCHED_MODEL_ROLE:-} pf=${HOME:-}/.config/noodlebot/models.json
+unset SCHED_MODEL_ROLE NOODLEBOT_MODELS NOODLEBOT_MODEL_ROLE
+if [ -n "$role" ] && [ -e "$pf" ]; then
+	mcopy=$dir/models.json
+	case $mcopy in /*) ;; *) mcopy=$PWD/$mcopy ;; esac
+	mtmp=$dir/models.json.$$.tmp
+	if ! cp "$pf" "$mtmp" 2>/dev/null || ! mv -f "$mtmp" "$mcopy"; then
+		rm -f "$mtmp"
+		echo "run-session.sh: the model policy file cannot be copied to $mcopy: no session starts" >&2
+		echo 2 >"$dir/session.rc"; exit 2
+	fi
+	python3 -I "$here/models.py" check "$mcopy" --profile "$prof" >/dev/null 2>&1; mrc=$?
+	if [ "$mrc" != 0 ]; then
+		echo "run-session.sh: the model policy copy $mcopy is not valid (models.py check exit $mrc): no session starts" >&2
+		echo 2 >"$dir/session.rc"; exit 2
+	fi
+	export NOODLEBOT_MODELS=$mcopy NOODLEBOT_MODEL_ROLE=$role
+fi
 printf '%s\n' "$prof" >"$dir/profile"
 # the unit's profiles record: one "<time> <profile>" line per attempt, appended before the harness starts, so that a
 # later read pairs each start event of the raw log with its attempt's profile, live or rebuilt (S18-AC-4, S18-AC-10).

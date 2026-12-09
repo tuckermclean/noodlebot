@@ -161,6 +161,16 @@ def check(path, name):
     return 0
 
 
+def role_pair(path, role):
+    """(model, effort) of the session role ROLE in the policy file at PATH: the pair a session of that role runs with
+    (S23, the backend's; the same rules as resolve). ValueError, with no text of the file in it, when the file is not
+    valid or ROLE is not a session role (the implementer has a ladder, not one pair); Unreadable when it cannot be read."""
+    d, problems = file_problems(path)
+    if problems or role not in ROLES:
+        raise ValueError("no session pair")
+    return d[role]["model"], d[role]["effort"]
+
+
 def resolve(path, role):
     d, problems = file_problems(path)
     if problems:
