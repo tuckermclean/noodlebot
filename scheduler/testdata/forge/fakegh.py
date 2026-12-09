@@ -1095,4 +1095,27 @@ def route(w, method, path, qs, body):  # noqa: F811
     return _route_before_g14b(w, method, path, qs, body)
 
 
+# --- G14 (fix of slice 1): `gh pr list --json autoMergeRequest` in gh's real `Author` shape (added) ---
+# Real gh writes `enabledBy` of autoMergeRequest as its Author: a bot is {"is_bot": true, "login": "app/<slug>"} (no id, no [bot]), a
+# user {"id", "is_bot": false, "login", "name"}. A PR of prs.json with "auto_merge_by_app": true is served so (the slug is the stored
+# enabled_by without its [bot]); a PR whose auto_merge enabled_by is a user's login (no [bot]) gets the user shape; any other PR (a
+# stored login with [bot] and no auto_merge_by_app) keeps the bare-login form the older cases were written against.
+_g_prlist_before_g14c = g_prlist
+
+
+def g_prlist(w, p):  # noqa: F811
+    d = _g_prlist_before_g14c(w, p)
+    am = p.get("auto_merge")
+    if am:
+        login = am["enabled_by"]
+        if p.get("auto_merge_by_app"):
+            who = {"is_bot": True, "login": "app/" + (login[:-5] if login.endswith("[bot]") else login)}
+        elif not login.endswith("[bot]"):
+            who = {"id": "MDQ6VXNlcjE=", "is_bot": False, "login": login, "name": login}
+        else:
+            who = d["autoMergeRequest"]["enabledBy"]
+        d["autoMergeRequest"] = dict(d["autoMergeRequest"], enabledBy=who)
+    return d
+
+
 main()
