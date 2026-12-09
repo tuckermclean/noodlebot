@@ -52,14 +52,18 @@ import json, sys, time
 try: u = json.load(open(sys.argv[1]))
 except Exception: sys.exit(0)
 sys.path.insert(0, sys.argv[2])
-import report   # read_ago: the reading age of a window, as the status issue shows it (T06-AC-2)
+import report   # read_ago: the reading age of a window, as the status issue shows it (T06-AC-2); profile_list: the capacity record
 w = u.get("windows") or {}
 f = lambda k: "%.0f%% (resets %s%s)" % (w[k]["utilization"] * 100, time.strftime("%a %H:%M", time.localtime(w[k]["resetsAt"])), report.read_ago(w[k], time.time())) if k in w else "?"
 p = u.get("projected5h")
 lim = u.get("limits") or {}
-print("usage:   5-hour %s%s, 7-day %s; throttle %s" % (f("five_hour"), ", projected %.0f%%" % (p * 100) if p is not None else "", f("seven_day"),
-      "HOLDING: " + u["reason"] if u.get("hold") else "open") +
-      ((", weekly pace hold on (margin %.0f%%)" % (lim.get("seven_day_margin", 0.10) * 100) if lim["seven_day_pace"] else ", weekly pace hold off") if "seven_day_pace" in lim else ""))' "$(dirname "$state")/usage.json" "$here"
+profiles = report.profile_list(sys.argv[3], time.time())
+if profiles:   # with a capacity record the throttle follows the profiles, as the status issue shows it: open while one is eligible (T06-AC-8)
+    thr = "open" if any(not why for _, _, why in profiles) else "HOLDING: no profile can start: " + "; ".join("%s (%s)" % (n, "; ".join(why)) for n, _, why in profiles)
+else:
+    thr = "HOLDING: " + u["reason"] if u.get("hold") else "open"
+print("usage:   5-hour %s%s, 7-day %s; throttle %s" % (f("five_hour"), ", projected %.0f%%" % (p * 100) if p is not None else "", f("seven_day"), thr) +
+      ((", weekly pace hold on (margin %.0f%%)" % (lim.get("seven_day_margin", 0.10) * 100) if lim["seven_day_pace"] else ", weekly pace hold off") if "seven_day_pace" in lim else ""))' "$(dirname "$state")/usage.json" "$here" "$state"
 # each profile of the capacity record: its line of the status issue's Usage section (T06-AC-8, T06-AC-13); none without a record
 python3 -I -B -c '
 import sys
