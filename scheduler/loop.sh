@@ -3090,7 +3090,6 @@ pause() {
 # only, never a session), reap it and clear its files.
 declare -A fbcarry=()   # PRs with new feedback from the last whole run, not yet handed over (PR -> branch)
 rm -rf "$state"/feedback-run.* "$state/feedback-carry" "$state"/priority-sync.* "$state"/housekeeping-run.*
-rm -rf "$state"/feedback-run.* "$state/feedback-carry" "$state"/priority-sync.*
 # fb_review: the reviewer App's options for feedback.py (G13), read each time a run starts: with ~/.config/noodlebot/reviewer-login
 # (its first line is the login, its trailing blanks and CR trimmed) --reviewer LOGIN and --rounds-max M in the array fbrv, M being
 # SCHED_REVIEW_ROUNDS (default 3; 0 holds every reviewer-started set from the first round). A value that is not a non-negative integer
