@@ -255,6 +255,62 @@ echo chatgpt >"$ch/fake-login"
 ck "S25-AC-5: another profile (SCHED_PROFILE=anthropic) fails the preflight (non-zero)" notpf anthropic
 ck "S25-AC-5: the other-profile failure names Codex" namescodex pfout anthropic
 
+echo "--- S25-AC-4: every provider variable of the Claude Code backend, and the token variables, stay out of the codex child"
+# The names come from PROVIDER_VARS of harnesses/claude_code.py (loaded by path), so the test follows that list.
+python3 -I -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("s25_claude_code", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+names = list(m.PROVIDER_VARS) + ["FAKE_HARNESS_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "NOODLEBOT_FORGE_TOKEN_SCRIPT"]
+print("\n".join(dict.fromkeys(names)))
+' "$src/harnesses/claude_code.py" >"$tmp/allvars" 2>"$tmp/allvars.err"
+ck "S25-AC-4: the provider variable names were read from claude_code.py (at least the 10 of PROVIDER_VARS)" \
+	sh -c '[ "$(wc -l <"$1")" -ge 10 ]' sh "$tmp/allvars"
+allassign=$(sed 's/.*/&=MK-ALL-&/' "$tmp/allvars" | tr '\n' ' ')
+# runall <logdir> <output file> <run-session.sh arguments>: one session under the fake codex, every one of those variables set.
+runall() {
+	l=$1 o=$2; shift 2
+	mkdir -p "$l"
+	( cd "$tmp" && env $allassign HOME="$home" PATH="$fakebin:$PATH" SCHED_HARNESS=codex CODEX_HOME="$ch" FAKE_CODEX_LOG="$l" \
+		FAKE_CODEX_OUTPUT="$fx/$o" bash "$src/run-session.sh" "$@" )
+}
+# noneall <log dir>: none of the names at a line start of the recorded env, none of the markers in the env or the argv.
+noneall() {
+	[ -s "$1/env" ] || { echo "no recorded env"; return 1; }
+	[ -s "$tmp/allvars" ] || { echo "no names"; return 1; }
+	if grep -aE 'MK-ALL-' "$1/env" "$1/argv" >"$tmp/leak" 2>&1; then cat "$tmp/leak"; return 1; fi
+	while read -r vn; do
+		if grep -aq "^$vn=" "$1/env"; then echo "$vn is in the child env"; return 1; fi
+	done <"$tmp/allvars"
+	return 0
+}
+rm -f "$st/session.rc"
+la=$tmp/log-all-start
+runall "$la" normal.jsonl "$wt" "$st" '$node B03' >"$st/session-all.jsonl" 2>"$st/err-all"
+ck "S25-AC-4: all variables set: a start ran codex" test -s "$la/argv"
+ck "S25-AC-4: all variables set: no name and no marker in the child env of a start" noneall "$la"
+lb=$tmp/log-all-resume
+runall "$lb" resumed-2.jsonl "$wt" "$st" '$node B03' "$sid" >>"$st/session-all.jsonl" 2>>"$st/err-all"
+ck "S25-AC-4: all variables set: a resume ran codex" test -s "$lb/argv"
+ck "S25-AC-4: all variables set: no name and no marker in the child env of a resume" noneall "$lb"
+
+echo "--- S25-AC-1: a tracked skill link of the worktree is left alone"
+wt2=$tmp/wt2
+st2=$tmp/state2
+mkdir -p "$wt2/docs" "$wt2/.agents/skills" "$st2"
+echo docs >"$wt2/docs/README.md"
+cp "$st/unattended.md" "$st2/unattended.md"
+git -C "$wt2" init -q && ln -s ../../docs "$wt2/.agents/skills/noodlebot-node" \
+	&& git -C "$wt2" add -A && git -C "$wt2" -c user.name=t -c user.email=t@t commit -q -m tracked-link
+lk=$wt2/.agents/skills/noodlebot-node
+l3=$tmp/log3
+runs "$l3" normal.jsonl "$wt2" "$st2" '$node B03' >"$st2/session.jsonl" 2>"$st2/err"
+ck "S25-AC-1: tracked link: a start in that worktree ran codex" test -s "$l3/argv"
+ck "S25-AC-1: tracked link: the tracked .agents/skills/noodlebot-node still points to ../../docs" \
+	sh -c '[ -L "$1" ] && [ "$(readlink "$1")" = ../../docs ]' sh "$lk"
+ck "S25-AC-1: tracked link: git status --porcelain of that worktree is empty after the start" clean "$wt2"
+
 
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
