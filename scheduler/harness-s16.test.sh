@@ -177,6 +177,13 @@ ck "S16-AC-3: a read-only exec-start through the codex harness exits 2" test "$c
 ck "S16-AC-3: that codex refusal is one stderr line naming the backend" sh -c "[ \"\$(wc -l <'$S/codex.err')\" = 1 ] && grep -qi codex '$S/codex.err'"
 ck "S16-AC-3: that codex refusal started nothing, no pidfile" test ! -e "$S/codex.pid" -a ! -s "$S/codex.out"
 
+# Round two (slice D): reading the forge scripts is denied for a checkout anywhere, not only under the cwd. A Read rule with
+# no root is relative to the cwd; `//` roots a rule at the filesystem and `~/` at the home directory.
+ck "S16-AC-3: the read-only start denies reading forge-cli.sh of a checkout outside the cwd, a //- or ~/-rooted Read rule" \
+	named "$S/r-ro" '^Read\((//|~/)[^)]*scheduler/forge-cli\.sh\)$'
+ck "S16-AC-3: the read-only start denies reading forge.py of a checkout outside the cwd, a //- or ~/-rooted Read rule" \
+	named "$S/r-ro" '^Read\((//|~/)[^)]*scheduler/forge\.py\)$'
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
