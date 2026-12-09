@@ -34,6 +34,9 @@ TESTS = \
 	scheduler/report-s20.test.sh \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
+	scheduler/report-t06.test.sh \
+	scheduler/status-t06.test.sh \
+	scheduler/readme-t06.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \

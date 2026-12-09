@@ -1,0 +1,52 @@
+# T06 S4 fixture (sourced by report-t06.test.sh and status-t06.test.sh): a capacities.json made by scheduler/capacity.py's own
+# commands, then the fields no command sets (a window's reading and its observation, the running count, a soft hold's
+# reason) put into it, as capacity.py's record has them.
+#   t06_ledger <src> <data root> <scratch> <T>   <src> is the scheduler folder, <T> the epoch the readings are relative to
+# Profiles (no prompt text is pinned, only the facts below):
+#   alpha  not metered, MAX_SESSIONS=2, 1 running; 5-hour 62% and 7-day 40%, observed 2 hours before <T>; eligible
+#   paid   METERED=1, admission budget 5.00 (SPEND_LIMIT_USD), SPEND_RESERVE_USD=0.40, SPEND_UNKNOWN_USD=0.25,
+#          MAX_SESSIONS=3, 0 running; settled 0.60, unknown 0.25, reserved 0.40, exposure 1.25; the provider's own cap
+#          is 3.00 (below the budget, so the profile is ineligible); no readings
+#   cooly  not metered; a cooldown until <T> + 900; 5-hour 15% and 7-day 25%, observed 50 minutes before <T>
+#   delta  not metered; 5-hour 95% and 7-day 30%, observed 10 minutes before <T>; a soft hold, "projected 95%"
+t06_ledger() {
+	_src=$1 _root=$2 _w=$3 _T=$4
+	_home=$_w/home
+	mkdir -p "$_home/.config/noodlebot/profiles" "$_root/state" || return 1
+	printf 'k\n' >"$_w/key"
+	_base="AUTH=api-key
+TOKEN_FILE=$_w/key"
+	printf '%s\nMAX_SESSIONS=2\n' "$_base" >"$_home/.config/noodlebot/profiles/alpha"
+	printf '%s\nMETERED=1\nSPEND_LIMIT_USD=5.00\nSPEND_RESERVE_USD=0.40\nSPEND_UNKNOWN_USD=0.25\nMAX_SESSIONS=3\n' "$_base" >"$_home/.config/noodlebot/profiles/paid"
+	printf '%s\n' "$_base" >"$_home/.config/noodlebot/profiles/cooly"
+	printf '%s\n' "$_base" >"$_home/.config/noodlebot/profiles/delta"
+	_cap() { NOODLEBOT_DATA=$_root HOME=$_home SCHED_START_GAP=60 python3 -I "$_src/capacity.py" --now "$_T" "$@" >/dev/null 2>&1; }
+	_cap refresh --profile alpha || return 1
+	_cap refresh --profile delta || return 1
+	_cap select --profiles paid --claim "$_w/u/k1" || return 1   # reserved 0.40
+	_cap select --profiles paid --claim "$_w/u/k2" || return 1
+	_cap settle --profile paid --claim "$_w/u/k2" --basis reported --cost 0.60 || return 1   # settled 0.60
+	_cap select --profiles paid --claim "$_w/u/k3" || return 1
+	_cap settle --profile paid --claim "$_w/u/k3" --basis unknown || return 1   # unknown 0.25
+	_cap provider --profile paid --cap 3.00 || return 1
+	_cap hold --profile cooly --kind cooldown --until $((_T + 900)) || return 1
+	python3 -I - "$_root/state/capacities.json" "$_T" <<'PY' || return 1
+import json, sys
+p, T = sys.argv[1], int(sys.argv[2])
+d = json.load(open(p))
+def win(five, seven, obs):
+    return {"five_hour": {"utilization": five, "resetsAt": T + 4 * 3600, "status": "allowed", "observed": T - obs},
+            "seven_day": {"utilization": seven, "resetsAt": T + 3 * 86400, "status": "allowed", "observed": T - obs}}
+P = d["profiles"]
+P["alpha"].update(windows=win(0.62, 0.40, 7200), running=1)
+P["delta"].update(windows=win(0.95, 0.30, 600), soft=["5-hour window projected 95% at the reset"])
+P["cooly"].update(windows=win(0.15, 0.25, 3000))
+P["paid"].update(running=0)
+json.dump(d, open(p, "w"), indent=1, sort_keys=True)
+PY
+}
+# the facts of the fixture's profiles, as the checks ask for them (ERE, matched case-insensitively on the profile's line)
+# a reading age of 2 hours, of 10 minutes, of 50 minutes: in hours, minutes or seconds, with a unit
+t06_age_2h='(^|[^0-9.])(2(\.[0-9])? ?(h|hr|hours?)|12[01] ?(m|min|minutes?)|72[0-9][0-9] ?(s|sec|seconds?))([^a-z]|$)'
+t06_age_10m='(^|[^0-9.])(10(\.[0-9])? ?(m|min|minutes?)|6[0-9][0-9] ?(s|sec|seconds?))([^a-z]|$)'
+t06_age_50m='(^|[^0-9.])(50(\.[0-9])? ?(m|min|minutes?)|30[0-9][0-9] ?(s|sec|seconds?))([^a-z]|$)'
