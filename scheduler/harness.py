@@ -26,6 +26,8 @@ backend for a start (as small-start does) and the folder's backend for a resume 
 The CLI resume is refused (exit 2, no command run) when the backend its folder's harness file names (state_backend, so a
 name that is no backend is claude-code) is not the selected profile's backend (S26 Changes 4; a missing or empty file is
 never refused): a conversation is never resumed under another harness. exec-resume keeps the folder's backend (S25 D6).
+Codex (S26 Changes 8): with NOODLEBOT_MODELS and NOODLEBOT_MODEL_ROLE set, its start, resume and exec forms get the role's
+effort and, as model, the profile's MODEL_<TIER> key for its tier (models.role_pair); a bad key or copy exits 2 before codex.
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
   harness.py resume <worktree> <state-dir> <session-id> <prompt>        (the state folder's backend; refused as above)
@@ -56,6 +58,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BACKENDS = {"claude-code": os.path.join(HERE, "harnesses", "claude_code.py"),
             "codex": os.path.join(HERE, "harnesses", "codex.py"),
             "fake": os.path.join(HERE, "testdata", "harness", "fake.py")}
+MODELS_PY = os.path.join(HERE, "models.py")   # S26 Changes 8: a Codex session's role pair (models.role_pair), loaded by path
 
 
 _LOADED = {}
@@ -226,6 +229,39 @@ def _scrub_env():
                 os.environ.pop(var, None)
 
 
+def _session_kwargs(be):
+    """S26 Changes 8: the keyword arguments that give a Codex session its role's model and effort; {} for any other case.
+    With the codex backend and both NOODLEBOT_MODELS (the session's policy copy) and NOODLEBOT_MODEL_ROLE set, the role's
+    pair comes from models.role_pair, and the model is the selected profile's MODEL_<TIER> key. The profile's name and file
+    are read here, before _codex_profile names codex. A missing or empty key, a copy that cannot be used, a role without a
+    pair, and a key that holds a tier alias or a claude- id, exit 2 through _refuse: the message names the kind of problem,
+    never a value, and codex does not run. A profile that is not a codex one maps no GPT model, so its file is not read; a
+    codex backend that refuses the profile name is left to refuse it."""
+    if be.NAME != "codex":
+        return {}
+    path, role = os.environ.get("NOODLEBOT_MODELS"), os.environ.get("NOODLEBOT_MODEL_ROLE")
+    if not path or not role:
+        return {}
+    on = _names_codex(be)
+    if not on and os.environ.get("SCHED_PROFILE"):
+        return {}
+    prof = profile_name()
+    try:
+        spec = importlib.util.spec_from_file_location("noodlebot_models", MODELS_PY)
+        models = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(models)
+        tier, effort = models.role_pair(path, role)
+    except Exception as e:
+        _refuse("model policy: no usable pair for role %s in the session's copy (%s)" % (role, type(e).__name__))
+    key = models.TIER_KEY[tier]
+    model = (_profile_settings(prof) if on else {}).get(key, "")
+    if not model:
+        _refuse("profile %s maps no model for tier %s (%s is missing or empty)" % (prof, tier, key))
+    if model in models.TIERS or model.startswith("claude-"):
+        _refuse("profile %s: %s names no GPT model (a tier alias or a claude- id)" % (prof, key))
+    return {"model": model, "effort": effort}
+
+
 def name(check=False):
     """The selected backend's NAME; check: the start's selection (a refused profile file exits 2), see selection()."""
     return backend(check=check).NAME
@@ -282,8 +318,9 @@ def profile():
 def start(worktree, state_dir, prompt, system_prompt, plugin):
     _scrub_env()
     be = backend(check=True)
+    kw = _session_kwargs(be)   # S26 Changes 8, before _codex_profile names codex for the profile's name and file
     with _codex_profile(_names_codex(be)):
-        return be.start(worktree, state_dir, prompt, system_prompt, plugin)
+        return be.start(worktree, state_dir, prompt, system_prompt, plugin, **kw)
 
 
 def resume(worktree, state_dir, session_id, prompt):
@@ -291,8 +328,9 @@ def resume(worktree, state_dir, session_id, prompt):
     (resume_refusal); the exec form that run-session.sh runs does not."""
     _scrub_env()
     be = state_backend(state_dir)
+    kw = _session_kwargs(be)   # S26 Changes 8, as start() does
     with _codex_profile(_names_codex(be)):
-        return be.resume(worktree, state_dir, session_id, prompt)
+        return be.resume(worktree, state_dir, session_id, prompt, **kw)
 
 
 def resume_refusal(state_dir):
@@ -409,8 +447,9 @@ def main(argv):
             return main([real] + a)
         _scrub_env()
         on = _names_codex(be)
+        kw = _session_kwargs(be)   # S26 Changes 8: the session's model and effort, read before _codex_profile names codex
         with _codex_profile(on) as saved:
-            argv, env, cwd = be.command(real, *a)
+            argv, env, cwd = be.command(real, *a, **kw)
         if on and env is not None:   # the child keeps the caller's SCHED_PROFILE, not the codex name command() saw
             if saved is None:
                 env.pop("SCHED_PROFILE", None)
