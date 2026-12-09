@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | R01, S23 | none | M |
+| now | R01, S23 | S34 | M |
 
 **Owns:** in `plugin/skills/node/SKILL.md`, the dispatch sentences of the tester (step 2), the slice reviewer (step 4), the whole-node reviewer of the fresh review and of its re-review at a new head (step 6) and the resolution review, and the model and effort each is given; the implementer retry rule of the slice procedure (the budget, the rung each attempt uses, what each attempt is given), the sentence that names the strongest-model attempt, and the attempt rule of the role section where it repeats the budget; in `plugin/skills/triage/SKILL.md` (update procedure, step 4) and `plugin/skills/adopt/SKILL.md`, the resolution review's dispatch sentence and the model and effort it is given; in `scheduler/unattended*.md`, the same sentence wherever a session template repeats the budget, and the sentence of each template whose session runs the node, triage or adopt skill that names `$NOODLEBOT_MODELS` as the model policy file the run names; `plugin/skills/node/ladder.test.sh` (new) and its line in the `Makefile`'s `TESTS`.
 **Resolves:** #323

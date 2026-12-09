@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S25, S18, S23 | S21, S27 | M |
+| now | S25, S18, S23 | S21, S27, S30, S36 | M |
 
 **Owns:** in `scheduler/harness.py` and `scheduler/run-session.sh`, the per-profile backend selection (the profile's
 harness: the built-in `codex` profile's, a profile file's `HARNESS` key, else `SCHED_HARNESS`), the check of a profile

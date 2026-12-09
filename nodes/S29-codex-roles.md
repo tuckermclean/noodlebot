@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S25 | none | M |
+| now | S25 | S36 | M |
 
 **Owns:** the recorded run's command and record, kept in the PR; the real Codex output it records, under
 `scheduler/testdata/harness/codex/real/` (new), and its cases in `scheduler/harness-s29.test.sh` (new) and its line in

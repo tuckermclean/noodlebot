@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | C04, P01 | none | S |
+| now | C04, P01 | C05 | S |
 
 **Owns:** in `scheduler/api.py`, the `GET /v1/stats` and `GET /v1/repos/<owner>/<name>/stats` routes and their lines in the header comment; the schema `scheduler/api-schema/v1/stats.json` (new); `scheduler/api-p05.test.sh` (new) and its line in the `Makefile`'s `TESTS`; the fixtures `scheduler/testdata/api/p05/` (new); the stats line of the README's API section.
 **Resolves:** #296
