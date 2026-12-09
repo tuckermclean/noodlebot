@@ -486,5 +486,15 @@ eq "S16-AC-5: no marker token is in the output or the job folder" \
 	"$(grep -rlF -e "$DEFTOK" -e "$CALLERTOK" -e "$REVTOK" "$d/out" "$d/err" "$jobdir" 2>/dev/null | wc -l | tr -d ' ')" 0
 eq "S16-AC-5: no other marker token is in a gh call" "$(grep -cF -e "$DEFTOK" -e "$CALLERTOK" "$d/world/calls.jsonl")" 0
 
+# --- S16-AC-6: the code's count is the first `frozen-line count:` line of checks.md (prepare writes the frozen section first, the
+# regime sections, which hold the checkers' output the head steers, after it) --------------------------------------------------
+newcase code-count-first
+q rev "$d/rev.json"
+job 50 "$SHA" 2 "$d/rev.json"
+printf '### frozen-line count\n\nfrozen-line count: 2\n\n### spec checks\n\n```\ncheck-x: ok\nfrozen-line count: 0\n```\n' >"$jobdir/context/checks.md"
+post 50 "$SHA"
+posted "S16-AC-6: code-count-first"
+kind "S16-AC-6: the code's count is read from the first line of checks.md only (a later checker line saying 0 is not read)" COMMENT COMMENTED "$COMMENT_LINE"
+
 [ "$fails" -eq 0 ] || { echo "reviewer-post: $fails check(s) failed"; exit 1; }
 echo "reviewer-post: all checks passed"
