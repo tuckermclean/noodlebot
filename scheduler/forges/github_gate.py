@@ -1,5 +1,6 @@
 """Part of the GitHub backend (forges/github.py): squash auto-merge on at a PR's head and off (GraphQL mutations, every value a
-variable), and a PR's changed files (pr files, every page).
+variable), a PR's changed files (pr files, every page), a commit's statuses (commit status, commit statuses) and a branch's
+protection (branch protection: its rules, the App each required check names, the repository's merge settings).
 
 Not a module of its own: github.py compiles this file into its own namespace the first time a call needs one of these
 operations (so a process compiles only the families it uses), and the functions named in _register at the end become
@@ -58,4 +59,103 @@ def pr_files(self, number):
     return {"files": rows, "complete": isinstance(changed, int) and changed <= len(rows)}
 
 
-_register(pr_auto_merge, pr_auto_merge_off, pr_files, _auto_merge_call)
+def _seg(value, option):
+    """A value taken as one segment of a request path: percent-encoded, a "/" too. "." and ".." are no segment: a BadValue
+    (exit 2), and no request is sent."""
+    if value in (".", ".."):
+        raise forge.BadValue("bad value for --%s: %r" % (option, value))
+    return quote(value, safe="")
+
+
+def _status(o):
+    """A commit status as commit_status and commit_statuses give it: its context, state, description, time and creator (the login
+    and the bot flag; a bot's login carries its [bot] suffix, as the other REST answers of this backend give it)."""
+    who = _user(o.get("creator"))
+    login = who["login"]
+    if who["is_bot"] and login and not login.endswith("[bot]"):
+        login += "[bot]"
+    return {"context": o.get("context"), "state": o.get("state"), "description": o.get("description") or "",
+            "created_at": o.get("created_at"), "creator": {"login": login, "is_bot": who["is_bot"]}}
+
+
+def commit_status(self, sha, context, state, description):
+    """One status on the commit (POST statuses/SHA), given back as the forge keeps it. A refusal with 403 is the forge refusing the
+    token's status write: the capability off (exit 3); any other failure is a failed call."""
+    path = self._r("/statuses/%s" % _seg(sha, "sha"))
+    try:
+        got = self._obj("POST", path, {"state": state, "context": context, "description": description})
+    except forge.ForgeError as e:
+        if e.status == 403:
+            raise forge.CapabilityOff(self.name, "commit_status")
+        raise
+    return _status(got)
+
+
+def commit_statuses(self, sha):
+    """Each context's latest status at the commit: the first entry of each context over every page of the forge's per-status list
+    (newest first), in the order the contexts first appear. The combined status (no creator) is not read."""
+    out, seen = [], set()
+    for o in self._paginate(self._r("/commits/%s/statuses?per_page=100" % _seg(sha, "sha"))):
+        if o.get("context") not in seen:
+            seen.add(o.get("context"))
+            out.append(_status(o))
+    return out
+
+
+def _app_id(self, path):
+    """The id of the App at `path` (GET apps/SLUG), or None when it cannot be read (a refusal, an App that does not exist, any other
+    failure): the required checks that name that App then say "unknown"."""
+    try:
+        got = self._obj("GET", path)
+    except forge.ForgeError:
+        return None
+    i = got.get("id")
+    return i if isinstance(i, int) and not isinstance(i, bool) else None
+
+
+def branch_protection(self, branch, app=None):
+    """What a branch requires before a merge: `required_checks` (each {context, app_id, app}: app_id is the integration id the check
+    must come from, null for any source; app is the slug `app` names when that is the App of the id, null for another App, any source
+    or no `app`, "unknown" when the App's id cannot be read), `required_approvals` and `dismiss_stale` (from the branch's active rules
+    on every page: the largest approval count of the pull_request rules, and true when one of them dismisses on a push), and the
+    repository's `allow_auto_merge` and `allow_squash_merge`. A part the token may not read (the rules: 403; the settings: 403) is
+    "unknown"; any other failure is a failed call."""
+    rules_path = self._r("/rules/branches/%s?per_page=100" % _seg(branch, "branch"))
+    app_path = None if app is None else "apps/%s" % _seg(app, "app")  # both values are checked before any request
+    out = {"required_checks": "unknown", "required_approvals": "unknown", "dismiss_stale": "unknown",
+           "allow_auto_merge": "unknown", "allow_squash_merge": "unknown"}
+    try:
+        rules = self._paginate(rules_path)
+    except forge.ForgeError as e:
+        if e.status != 403:
+            raise
+    else:
+        checks, approvals, dismiss = [], 0, False
+        for r in rules:
+            params = r.get("parameters") or {}
+            if r.get("type") == "required_status_checks":
+                checks += [{"context": c.get("context"), "app_id": c.get("integration_id")}
+                           for c in params.get("required_status_checks") or []]
+            elif r.get("type") == "pull_request":
+                approvals = max(approvals, params.get("required_approving_review_count") or 0)
+                dismiss = dismiss or params.get("dismiss_stale_reviews_on_push") is True
+        # the App is read once, and only when a check names one
+        app_id = self._app_id(app_path) if app_path and any(c["app_id"] is not None for c in checks) else None
+        for c in checks:
+            c["app"] = None
+            if app_path is not None and c["app_id"] is not None:
+                c["app"] = "unknown" if app_id is None else app if c["app_id"] == app_id else None
+        out.update(required_checks=checks, required_approvals=approvals, dismiss_stale=dismiss)
+    try:
+        repo = self._obj("GET", self._r())
+    except forge.ForgeError as e:
+        if e.status != 403:
+            raise
+        repo = {}
+    for key in ("allow_auto_merge", "allow_squash_merge"):
+        if isinstance(repo.get(key), bool):
+            out[key] = repo[key]
+    return out
+
+
+_register(pr_auto_merge, pr_auto_merge_off, pr_files, _auto_merge_call, commit_status, commit_statuses, _app_id, branch_protection)

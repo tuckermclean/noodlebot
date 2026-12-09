@@ -178,7 +178,8 @@ _PARTS = {
               "label_ensure", "label_add", "label_remove", "_labels", "commit_checks"),
     "artifact": ("ci_artifact",),
     "misc": ("ci_runs", "ci_rerun", "ci_dispatch", "ci_logs", "site_publish", "branch_push", "branch_delete"),
-    "gate": ("pr_auto_merge", "pr_auto_merge_off", "pr_files", "_auto_merge_call"),
+    "gate": ("pr_auto_merge", "pr_auto_merge_off", "pr_files", "_auto_merge_call", "commit_status", "commit_statuses",
+             "branch_protection", "_app_id"),
 }
 _PART_OF = {m: p for p, ms in _PARTS.items() for m in ms}
 _LOADED = set()

@@ -10,6 +10,9 @@ pr review, pr dismiss-review and pr head-ref (G12): a review in one call with it
          its dismissal, and the ref `git fetch` reads a PR's head from.
 pr auto-merge, pr auto-merge-off and pr files (G14): squash auto-merge on at a PR's given head and off, and a PR's changed files over
          every page; `pr view` and `pr list` give `auto_merge` (null, or the method and who turned it on) and `labels` (sorted names).
+commit status, commit statuses and branch protection (G14): one status set on a commit (and printed), each context's latest status at a
+         commit with its creator, and a branch's required checks (the App each must come from), approvals, dismissal and the repository's
+         auto-merge and squash settings. The reviewer profile refuses all six: none is in its reads (_READS) or its writes.
 Exit codes: 0 done; 1 a call failed (one line on stderr, nothing on stdout, never an empty result); 2 usage error,
 unknown forge, unknown profile or a value the operation rejects (forge.BadValue, checked before any call); 3 the forge lacks a
 capability the operation needs (stderr: `forge <name> lacks <capability>`); 4 the profile refuses the operation (forge.Refused).
@@ -63,6 +66,9 @@ _OPS = [
     ("pr auto-merge", "auto_merge", {"number": "int!", "head": "str!"}),
     ("pr auto-merge-off", "auto_merge", {"number": "int!"}),
     ("pr files", None, {"number": "int!"}),
+    ("commit status", "commit_status", {"sha": "str!", "context": "str!", "state": "str!", "description": "str!"}),
+    ("commit statuses", None, {"sha": "str!"}),
+    ("branch protection", None, {"branch": "str!", "app": "str"}),
     ("issue list", None, {"label": "str", "state": "str", "oldest_first": "bool"}),
     ("issue view", None, {"number": "int!"}),
     ("issue comments", None, {"number": "int!", "since": "str"}),
