@@ -375,13 +375,13 @@ def view(name, c, key=None, priority=False):
         s, perr = settings(name), None
     except Bad as e:
         s, perr = None, str(e)
-    wins = {w: dict(r) for w, r in v["windows"].items()} if usage is not None else {}
-    for w, r in (c.readings.get(name) or {}).items():
-        # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
-        if number(r["resetsAt"]) is not None and number(r["utilization"]) is not None:
-            usage.merge(wins, w, r)
-    samples, hard, soft = [], [], []
-    if usage is not None:   # no usable usage.py: no window, so no usage hold (the loop's "open: usage unknown")
+    wins = {w: dict(r) for w, r in v["windows"].items()}   # the stored windows stand when usage.py is unusable (T06-AC-4)
+    samples, hard, soft = v["samples"], [], []   # kept as stored, with no usage hold, when usage.py is unusable
+    if usage is not None:   # no usable usage.py: no reading, so no usage hold (the loop's "open: usage unknown")
+        for w, r in (c.readings.get(name) or {}).items():
+            # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
+            if number(r["resetsAt"]) is not None and number(r["utilization"]) is not None:
+                usage.merge(wins, w, r)
         samples = usage.window_samples(wins, v["samples"], c.now)
         hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
     if v["balance_hold"]:
@@ -438,10 +438,10 @@ def select(a, c, writable, state):
     """The first eligible profile of --profiles claims the selection under --claim and is the output; else "none: " and
     each refused profile's reasons (T06-AC-4 to -6, -10, -12)."""
     names = [n for n in a.profiles.split(",") if n]
+    if usage is None and names:   # said once for the selection, naming every profile it tries (T06-AC-4)
+        say("capacity: %s: no usage window is read (usage.py: %s)" % (",".join(names), USAGE_ERR))
     refused, chosen = [], None
     for name in names:
-        if usage is None:
-            say("capacity: %s: no usage window is read (usage.py: %s)" % (name, USAGE_ERR))
         fields, why, reserve = view(name, c, a.claim, a.priority)
         if fields["metered"] and c.acct is not None:
             say("capacity: %s: not eligible, capacities.json %s; it starts nothing until it is readable" % (name, c.acct))
