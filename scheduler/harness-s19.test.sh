@@ -192,6 +192,89 @@ rebuilt "$d" "$tmp/rb-recovered"
 ck "S19-AC-3: the recovered session's rebuilt events equal the live ones" cmp "$d/events.jsonl" "$tmp/rb-recovered/events.jsonl"
 ck "S19-AC-3: the recovered session's rebuilt events record the failure before the last start only" recovered "$tmp/rb-recovered/events.jsonl"
 
+echo "== S19-AC-3, S19-AC-11: the stderr fallback reads the latest attempt only (a resume appends to session.jsonl and session.stderr)"
+# Slice A rework. loop.sh appends a resumed attempt's stdout and stderr to the same two files, so the fallback must not
+# read an earlier attempt's text as the latest one's failure, nor let an earlier attempt's result hide the latest one's.
+# THE CONVENTION IS NOT PINNED, only what a reader sees: these cases make the state folder by running run-session.sh twice
+# (attempt 1 a start, attempt 2 a resume with the fake claude, stdout and stderr appended as the loop does), and whatever
+# record of each attempt's stderr start the implementation keeps (run-session.sh writes profiles.pos, the raw log's size at
+# each attempt's start, today; a stderr counterpart is the natural one) is copied with the rest of the folder to the rebuild.
+# sess2 <state dir> <stream file> <fake claude rc> [<stderr file>]: the resumed attempt, appended to the same files.
+sess2() {
+	d=$1 stream=$2 rc=$3 errf=${4:-}
+	env HOME="$home" PATH="$tmp/bin:$PATH" FAKE_CLAUDE_REC="$tmp/rec" FAKE_CLAUDE_STREAM="$stream" \
+		FAKE_CLAUDE_STDERR="$errf" FAKE_CLAUDE_RC="$rc" GH_TOKEN=ghx ANTHROPIC_API_KEY=ak \
+		timeout -k 1 10 bash "$src/run-session.sh" "$tmp/wt" "$d" "/node B03" sess-att >>"$d/session.jsonl" 2>>"$d/session.stderr"
+	SESS_RC=$?
+}
+# rebuilt_all <state dir> <out dir>: every file of the folder but the events files, then events rebuilt there.
+rebuilt_all() {
+	mkdir -p "$2"
+	for rf in "$1"/*; do
+		case ${rf##*/} in events.*|tmp) ;; *) [ ! -f "$rf" ] || cp "$rf" "$2/" ;; esac
+	done
+	hcli events "$2" >/dev/null 2>"$2/rb.err"
+}
+# seq <events file>: the start, result and provider_error events in order, one line: "start result start provider_error:network".
+seq() {
+	python3 -I -c '
+import json, sys
+out = []
+for l in open(sys.argv[1], errors="replace"):
+    try:
+        e = json.loads(l)
+    except ValueError:
+        continue
+    t = e.get("type")
+    if t == "provider_error":
+        out.append("provider_error:%s" % e.get("kind"))
+    elif t in ("start", "result"):
+        out.append(t)
+print(" ".join(out))' "$1" 2>/dev/null
+}
+# attempts <name> <want sequence> <state dir>: live events.jsonl, the rebuild and events --no-write all give the sequence.
+attempts() {
+	an_name=$1 an_want=$2 d=$3
+	ck "S19-AC-11: $an_name: the live events are: $an_want" eqout "$an_want" seq "$d/events.jsonl"
+	rebuilt_all "$d" "$d.rb"
+	ck "S19-AC-11: $an_name: the rebuild gives the same sequence" eqout "$an_want" seq "$d.rb/events.jsonl"
+	ck "S19-AC-11: $an_name: the rebuild equals the live events.jsonl" cmp "$d/events.jsonl" "$d.rb/events.jsonl"
+	hcli events --no-write "$d" >"$d.nw" 2>/dev/null
+	ck "S19-AC-11: $an_name: events --no-write gives the same sequence" eqout "$an_want" seq "$d.nw"
+	hcli events "$d" >"$d.ev" 2>/dev/null
+	ck "S19-AC-11: $an_name: events <state-dir> gives the same sequence" eqout "$an_want" seq "$d.ev"
+}
+# (a) false negative: attempt 1 ended on a limit result; the resume has a start and, on stderr, the connection reset
+for row in "reset|Error: read ECONNRESET|network" "401|API Error: 401 invalid x-api-key|auth"; do
+	IFS="|" read -r an text kind <<EOF2
+$row
+EOF2
+	printf '%s\n' "$text" >"$tmp/att-err-$an"
+	d=$tmp/att-a-$an
+	sess "$d" "$fx/perr-att-lim.jsonl" 0
+	sess2 "$d" "$fx/perr-att-start.jsonl" 1 "$tmp/att-err-$an"
+	attempts "a limit result, then a resume with only a start and $an on stderr" "start result start provider_error:$kind" "$d"
+done
+# (b) false positive: attempt 1 left the failure on stderr; the resume's stderr gave nothing new
+d=$tmp/att-b
+printf '%s\n' 'Error: read ECONNRESET' >"$tmp/att-err-b"
+sess "$d" "$fx/perr-att-text.jsonl" 1 "$tmp/att-err-b"
+sess2 "$d" "$fx/perr-att-text.jsonl" 1
+ck "S19-AC-11: the resumed attempt left session.stderr as it was (the case's premise)" test "$(grep -c ECONNRESET "$d/session.stderr")" = 1
+attempts "attempt 1's stale stderr is not attempt 2's failure" "start provider_error:network start" "$d"
+
+echo "== S19-AC-3: only a result that STARTS with \"API Error\" is a provider failure"
+d=$tmp/mid
+sess "$d" "$fx/perr-mid.jsonl" 1
+ck "S19-AC-3: an is_error result that mentions \"API Error: 500\" mid-sentence gives no provider_error (live)" \
+	eqout "" perrs "$d/events.jsonl"
+hcli events --no-write "$d" >"$d.nw" 2>/dev/null
+ck "S19-AC-3: the same text gives none with events --no-write" eqout "" perrs "$d.nw"
+d=$tmp/r500
+sess "$d" "$fx/perr-500-result.jsonl" 1
+ck "S19-AC-3: control: an is_error result that starts with \"API Error: 500\" gives one provider_error of kind server" \
+	eqout "kind=server retry=None" perrs "$d/events.jsonl"
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
