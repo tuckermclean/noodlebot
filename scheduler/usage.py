@@ -4,7 +4,7 @@
   usage.py --state-root DIR [--now EPOCH]
 
 The sessions of one inference profile share one budget: this reads every
-DIR/<repo>/{node,issue,pr,pickup,adopt}/* session whose log changed in the last 7 days and merges what it finds into
+DIR/<repo>/{node,issue,pr,pickup,adopt,probe}/* session whose log changed in the last 7 days and merges what it finds into
 DIR/usage.json. usage.json keeps one entry per profile under `profiles` (S18): each profile's windows, samples and
 holds are its own, so a persisted Claude window cannot hold a deepseek run and one profile's entry is never
 overwritten by another's. The top-level fields are the selected profile's view: with $SCHED_PROFILE=deepseek only the
@@ -15,8 +15,10 @@ attempt whose `start` event is the latest at or before it in its log (the event'
 loops by an exclusive lock on <state-root>/usage.lock, and usage.json is replaced atomically from a unique temporary
 file in the state root, so two writers lose neither profile's observations (S18-AC-15).
 
-Within a window usage only grows, so the current reading of a window is the highest
-utilization among the readings with the latest reset time; no timestamps are needed.
+A window's current reading is the latest observation among the readings with the window's latest reset time, not the
+highest utilization (T06-AC-1). A reading's observation is its event's own time when it has one, else its session log's
+mtime; two readings of one log are ordered by their position in it, and an equal observation across logs gives the
+higher utilization. usage.json keeps each window's observation as `observed`.
 
 usage.json also has `hard`: true when a window's own status is not "allowed" (rejected, or a 5-hour allowed_warning), false when every reason is soft (only the
 5-hour projection and the 7-day pace are soft holds priority may pass), absent with no hold.
@@ -29,6 +31,7 @@ It holds new sessions (running ones are never stopped) when:
   ahead of an even pace for the week. The reading is kept in usage.json either way.
 Prints one line: "open: ..." or "hold: <reason>"; exits 0 either way (1 only on an error).
 """
+import datetime
 import fcntl
 import glob
 import json
@@ -59,12 +62,24 @@ def profile_file(d):
         return ANTHROPIC
 
 
+def observation(t, mtime):
+    """When a reading was observed: its event's own time (the raw line's ISO timestamp, as harness.events gives it)
+    when it has one, else its session log's mtime (T06-AC-1). The mtime keeps its full precision."""
+    if isinstance(t, str):
+        try:
+            d = datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))
+            return (d if d.tzinfo is not None else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
+        except ValueError:
+            pass
+    return mtime
+
+
 def readings(root, now):
-    """{profile: {window: {"resetsAt", "utilization", "status"}}} from the sessions' usage events. Each reading is
-    attributed to the attempt whose `start` event is the latest at or before it in its log (the event's profile), else
-    to the session's profile file, else anthropic (S18-AC-10)."""
+    """{profile: {window: {"resetsAt", "utilization", "status", "observed"}}} from the sessions' usage events. Each
+    reading is attributed to the attempt whose `start` event is the latest at or before it in its log (the event's
+    profile), else to the session's profile file, else anthropic (S18-AC-10)."""
     out = {}
-    pats = [os.path.join(root, "*", k, "*") for k in ("node", "issue", "pr", "pickup", "adopt")]
+    pats = [os.path.join(root, "*", k, "*") for k in ("node", "issue", "pr", "pickup", "adopt", "probe")]
     for d in [d for p in pats for d in glob.glob(p)]:
         try:
             m = harness.log_stat(d).get("mtime")   # the raw log's age, not the events file's: the real clock
@@ -73,33 +88,56 @@ def readings(root, now):
             evs = harness.events(d, write=False, types={"usage", "start"})
         except Exception:
             continue
-        prof = profile_file(d)
+        prof, seen = profile_file(d), {}
         for e in evs:
             if e.get("type") == "start":
                 prof = e.get("profile") or prof   # this attempt's profile, as the backend recorded it
             elif e.get("type") == "usage" and not e.get("info_bad"):
-                wins = out.setdefault(e.get("profile") or prof, {})
+                wins = seen.setdefault(e.get("profile") or prof, {})
+                obs = observation(e.get("t"), m)
                 for name, w in (e.get("windows") or {}).items():
-                    r = {"resetsAt": w.get("reset"), "utilization": w.get("utilization")}
-                    if w.get("has_status"):
-                        r["status"] = w.get("status")
-                    merge(wins, name, r)
+                    r = reading_of(w, obs)
+                    if r is not None:
+                        later(wins, name, r)
+        for p, wins in seen.items():   # this log's latest reading of each window goes into the merge across the logs
+            for name, r in wins.items():
+                merge(out.setdefault(p, {}), name, r)
     return out
 
 
-def merge(into, name, w):
-    """Keep the reading with the latest reset; within one reset, the highest utilization."""
+def reading_of(w, obs):
+    """A window's reading from its event: its reset and utilization as numbers, its status when the event gave one
+    (else allowed), observed at obs. None when the reset or the utilization is not a number."""
     try:
-        r, u = int(w["resetsAt"]), float(w["utilization"])
-    except (KeyError, TypeError, ValueError):
-        return
+        r = {"resetsAt": int(w.get("reset")), "utilization": float(w.get("utilization")), "observed": obs}
+    except (TypeError, ValueError, OverflowError):
+        return None
+    r["status"] = w.get("status") if w.get("has_status") else "allowed"
+    return r
+
+
+def later(into, name, r):
+    """Of two readings of one log, the one with the latest reset, then the later observation, is kept. A tie goes to
+    the reading that comes later in the log: its position orders two readings that share an observation (T06-AC-1)."""
     cur = into.get(name)
-    st = w.get("status", "allowed")
-    if cur is None or r > cur["resetsAt"]:
-        into[name] = {"resetsAt": r, "utilization": u, "status": st}
-    elif r == cur["resetsAt"] and (u > cur["utilization"] or st != "allowed"):
-        into[name] = {"resetsAt": r, "utilization": max(u, cur["utilization"]),
-                      "status": st if st != "allowed" else cur["status"]}
+    if cur is None or (r["resetsAt"], r["observed"]) >= (cur["resetsAt"], cur["observed"]):
+        into[name] = r
+
+
+def merge(into, name, r):
+    """Keep a window's current reading: the one with the latest reset, then the latest observation (T06-AC-1). An equal
+    observation keeps the higher utilization, and a non-allowed status holds a tie."""
+    cur = into.get(name)
+    if cur is None or rank(r) > rank(cur):
+        into[name] = r
+
+
+def rank(r):
+    """A reading's rank among a window's readings (see merge). An entry an older usage.json kept has no observation, and
+    any observation ranks above it."""
+    obs = r.get("observed")
+    return (r["resetsAt"], obs if isinstance(obs, (int, float)) else float("-inf"), r["utilization"],
+            r.get("status", "allowed") != "allowed")
 
 
 def entries(prev):
@@ -142,6 +180,48 @@ def view(ents, reading, prof, now):
         merge(en["windows"], window, r)
     en["samples5h"] = window_samples(en["windows"], en["samples5h"], now)
     return en["windows"], en["samples5h"]
+
+
+def projection(five, samples, now):
+    """The 5-hour window's utilization at its reset: its utilization plus the burn rate of its samples in the last 30
+    minutes, or of the whole window so far when there are too few (capped at 9.99)."""
+    u, left = five["utilization"], five["resetsAt"] - now
+    recent = [s for s in samples if s[0] >= now - 1800]
+    if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 300:
+        rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
+    else:
+        elapsed = max(FIVE_H - left, 600)
+        rate = u / elapsed
+    return min(u + max(rate, 0) * left, 9.99)
+
+
+def holds(win, samples, now, lim5, margin7, pace7):
+    """The holds on one profile's windows at now, as usage.py and capacity.py both read them (T06-AC-2): (hard, soft,
+    why, proj, pace). hard: a window's own status is not "allowed" (rejected, or a 5-hour allowed_warning; a 7-day
+    allowed_warning is no hold), which refuses priority starts too. soft: the 5-hour projection past lim5, and with
+    pace7 the 7-day window more than the margin ahead of an even pace; priority starts may pass these. why: the summary
+    lines; proj and pace: the 5-hour projection and the week's elapsed share, None when that window is not current."""
+    hard, soft, why, proj, pace = [], [], [], None, None
+    for name, w in win.items():
+        if name == "seven_day" and w["status"] == "allowed_warning":
+            continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
+        if w["resetsAt"] > now and w["status"] != "allowed":
+            hard.append("%s window %s" % (name.replace("_", "-"), w["status"]))
+    five = win.get("five_hour")
+    if five and five["resetsAt"] > now:
+        u = five["utilization"]
+        proj = projection(five, samples, now)
+        why.append("5-hour %.0f%%, projected %.0f%% at its reset" % (u * 100, proj * 100))
+        if proj >= lim5:
+            soft.append("5-hour window projected to reach %.0f%% before it resets (limit %.0f%%)" % (proj * 100, lim5 * 100))
+    seven = win.get("seven_day")
+    if seven and seven["resetsAt"] > now:
+        pace = min(max(1 - (seven["resetsAt"] - now) / WEEK, 0), 1)
+        why.append("7-day %.0f%% at %.0f%% of the week" % (seven["utilization"] * 100, pace * 100))
+        if pace7 and seven["utilization"] > pace + margin7:
+            soft.append("7-day window %.0f%% used at %.0f%% of the week (more than %.0f%% ahead of pace)"
+                        % (seven["utilization"] * 100, pace * 100, margin7 * 100))
+    return hard, soft, why, proj, pace
 
 
 def lock(root):
@@ -191,38 +271,12 @@ def main():
         ents = entries(prev)
         win, samples = view(ents, readings(root, now), prof, now)
 
-        hold, why, proj, hard = [], [], None, False
-        for name, w in win.items():
-            if name == "seven_day" and w["status"] == "allowed_warning":
-                continue   # the weekly warning is not a hold (a rejected 7-day window still holds)
-            if w["resetsAt"] > now and w["status"] != "allowed":
-                hold.append("%s window %s" % (name.replace("_", "-"), w["status"]))
-                hard = True   # a window's own status is not allowed (rejected, or a 5-hour allowed_warning); only the 5-hour projection and 7-day pace are soft
-        five = win.get("five_hour")
-        if five and five["resetsAt"] > now:
-            u, left = five["utilization"], five["resetsAt"] - now
-            recent = [s for s in samples if s[0] >= now - 1800]
-            if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 300:
-                rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
-            else:
-                elapsed = max(FIVE_H - left, 600)
-                rate = u / elapsed
-            proj = min(u + max(rate, 0) * left, 9.99)
-            why.append("5-hour %.0f%%, projected %.0f%% at its reset" % (u * 100, proj * 100))
-            if proj >= lim5:
-                hold.append("5-hour window projected to reach %.0f%% before it resets (limit %.0f%%)" % (proj * 100, lim5 * 100))
-        seven = win.get("seven_day")
-        pace = None
-        if seven and seven["resetsAt"] > now:
-            pace = min(max(1 - (seven["resetsAt"] - now) / WEEK, 0), 1)
-            why.append("7-day %.0f%% at %.0f%% of the week" % (seven["utilization"] * 100, pace * 100))
-            if pace7 and seven["utilization"] > pace + margin7:
-                hold.append("7-day window %.0f%% used at %.0f%% of the week (more than %.0f%% ahead of pace)"
-                            % (seven["utilization"] * 100, pace * 100, margin7 * 100))
+        hard, soft, why, proj, pace = holds(win, samples, now, lim5, margin7, pace7)
+        hold = hard + soft
 
         state = {"updated": now, "windows": win, "samples5h": samples, "projected5h": proj, "weekElapsed": pace,
                  "hold": bool(hold), "reason": "; ".join(hold) if hold else "", "summary": "; ".join(why) or "no reading yet",
-                 **({"hard": hard} if hold else {}),
+                 **({"hard": bool(hard)} if hold else {}),
                  "profiles": ents,
                  "limits": {"five_hour": lim5, "seven_day_margin": margin7, "seven_day_pace": pace7}}
         replace(path, state)
