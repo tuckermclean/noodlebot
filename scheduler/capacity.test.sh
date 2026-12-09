@@ -752,5 +752,44 @@ if isnone && rec "$rR/state/capacities.json" nocred available false; then
 	pass "T06-AC-15: refresh does not supply a missing credential: the profile stays refused"
 else fail "T06-AC-15: refresh made a profile without its credential eligible (out [$out])"; fi
 
+echo "== T06-AC-4: an unusable usage.py keeps the stored windows, and is said once per selection"
+# A scheduler copy whose usage.py cannot be imported: capacity.py then reads no window and makes no usage hold.
+nu=$tmp/T06nousage
+mkdir -p "$nu/sched/harnesses" "$nu/data/state"
+cp "$src/capacity.py" "$nu/sched/capacity.py"
+cp "$src"/harnesses/*.py "$nu/sched/harnesses/"
+[ -f "$src/harness.py" ] && cp "$src/harness.py" "$nu/sched/harness.py"
+printf 'raise ValueError("fake")\n' >"$nu/sched/usage.py"
+# The ledger holds a rejected 5-hour window and a sample for each of two profiles; the first (no credential) is refused,
+# so the selection tries both.
+nuw='{"five_hour":{"resetsAt":'$r5',"utilization":1.0,"status":"rejected","observed":'$((T - 600))'}}'
+nus='[['$((T - 600))',1.0,'$r5']]'
+printf '{"profiles":{"nocred":{"windows":%s,"samples5h":%s},"plain":{"windows":%s,"samples5h":%s}}}\n' \
+	"$nuw" "$nus" "$nuw" "$nus" >"$nu/data/state/capacities.json"
+nuo=$(NOODLEBOT_DATA=$nu/data HOME=$home SCHED_START_GAP=60 python3 -I "$nu/sched/capacity.py" --now "$T" \
+	select --profiles nocred,plain --claim "$(unit "$nu/data" x node N1)" 2>"$nu/err.txt")
+nurc=$? nuerr=$(cat "$nu/err.txt" 2>/dev/null)
+nuj=$(python3 -I -c '
+import json, sys
+led = json.load(open(sys.argv[1]))["profiles"]
+want = json.loads(sys.argv[2])
+for n in ("nocred", "plain"):
+    en = led.get(n, {})
+    if en.get("windows") != want:
+        print("windows of %s: %s" % (n, json.dumps(en.get("windows"))))
+        sys.exit(1)
+    if en.get("samples5h") != json.loads(sys.argv[3]):
+        print("samples5h of %s: %s" % (n, json.dumps(en.get("samples5h"))))
+        sys.exit(1)
+print("kept")
+' "$nu/data/state/capacities.json" "$nuw" "$nus" 2>&1)
+if [ "$nurc" = 0 ] && [ "$nuo" = plain ] && [ "$nuj" = kept ]; then
+	pass "T06-AC-4: with usage.py unusable a selection leaves every profile's stored windows and 5-hour samples as they were"
+else fail "T06-AC-4: an unusable usage.py changed the stored windows or samples (rc [$nurc], out [$nuo], $nuj)"; fi
+nun=$(printf '%s\n' "$nuerr" | grep -c 'no usage window is read')
+if [ "$nun" = 1 ]; then
+	pass "T06-AC-4: with usage.py unusable a selection of two profiles says that no usage window is read on one line"
+else fail "T06-AC-4: lines saying that no usage window is read: $nun, want 1 (stderr [$nuerr])"; fi
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all capacity checks"
