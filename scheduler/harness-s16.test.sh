@@ -156,6 +156,27 @@ ck "S16-AC-3: a read-only start of an api-key profile exits 2" test "$pr_rc" = 2
 ck "S16-AC-3: that refusal is one stderr line saying why" sh -c "[ \"\$(wc -l <'$S/p.err')\" = 1 ] && grep -qiE 'read-only|oauth|deepseek|api-key' '$S/p.err'"
 ck "S16-AC-3: that refusal did not call claude" test ! -e "$S/p-dsro/argv"
 
+# Round two (slice D): the deny rules are prefix rules and folder-wide rules. Claude Code's permission syntax: Bash(git commit)
+# matches only that exact command, Bash(git commit:*) and Bash(git commit *) every command that starts with it; Read(~/x/**)
+# is the folder under the home directory; a Bash rule with a wildcard at each end matches any command that mentions the folder.
+for c in "git commit" "git push" "git merge" "git rebase" "git reset" "git checkout" "git switch" "git branch" "git tag" \
+	"git update-ref" "git fetch" gh curl; do
+	ck "S16-AC-3: the read-only start denies $c as a prefix rule, Bash($c:*) or Bash($c *)" \
+		named "$S/r-ro" "^Bash\\($c( \\*|:\\*)\\)\$"
+done
+ck "S16-AC-3: the read-only start denies reading the whole .config/noodlebot folder, not one file" \
+	named "$S/r-ro" '^Read\((~|//\*\*)/\.config/noodlebot/\*\*\)$'
+ck "S16-AC-3: the read-only start denies any command that mentions .config/noodlebot, not one file" \
+	named "$S/r-ro" '^Bash\(\*[^)]*\.config/noodlebot[^)]*\*\)$'
+
+# A backend that has command() but no read-only start (codex): the exec form is refused, one stderr line, nothing started.
+env -i HOME="$home" PATH="$S/bin:$PATH" SCHED_HARNESS=codex timeout -k 1 10 python3 -I "$src/harness.py" \
+	exec-start "$S/codex.pid" --read-only $args >"$S/codex.out" 2>"$S/codex.err" </dev/null
+cx_rc=$?
+ck "S16-AC-3: a read-only exec-start through the codex harness exits 2" test "$cx_rc" = 2
+ck "S16-AC-3: that codex refusal is one stderr line naming the backend" sh -c "[ \"\$(wc -l <'$S/codex.err')\" = 1 ] && grep -qi codex '$S/codex.err'"
+ck "S16-AC-3: that codex refusal started nothing, no pidfile" test ! -e "$S/codex.pid" -a ! -s "$S/codex.out"
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
