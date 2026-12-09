@@ -65,6 +65,7 @@ TESTS = \
 	scheduler/usage-t06.test.sh \
 	scheduler/capacity.test.sh \
 	scheduler/capacity-t08.test.sh \
+	scheduler/capacity-t08-month.test.sh \
 	scheduler/loop-t06.test.sh \
 	scheduler/loop-t06-probe.test.sh \
 	scheduler/loop-t06-held.test.sh \
