@@ -70,6 +70,7 @@ TESTS = \
 	scheduler/loop-t06-spend.test.sh \
 	scheduler/loop-t06-claims.test.sh \
 	scheduler/loop-t06-pickup.test.sh \
+	scheduler/loop-t06-policy.test.sh \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t07.test.sh \
 	scheduler/loop-t07-order.test.sh \
