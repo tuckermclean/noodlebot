@@ -90,6 +90,12 @@ def profile():
     return NAME
 
 
+def profile_refused():
+    """Whether SCHED_PROFILE names another profile (S25 AC-5): preflight() then gives that message first, and harness.py's
+    preflight exits 2 for it, where any other failure exits 1."""
+    return _profile_refusal() is not None
+
+
 def preflight():
     """None when `codex login status` reports a ChatGPT login, else the message. Codex's own output is never copied into the
     message: an API-key login prints its key."""

@@ -8,9 +8,10 @@ header of fake.py and the operations are described in harnesses/README.md. Befor
 inherits one of them, and a backend sets its own.
 
 The session's backend is recorded in its state folder (S25 D6): run-session.sh writes `harness.py name` to
-<state-dir>/harness before a start or a resume, and small-start writes it before its run. The operations given a state
-folder (events, log-stat, resume, exec-resume) use the backend that file names; with no such file, or a name that is no
-backend, that is claude-code. record uses the selected backend, as start and small-start do.
+<state-dir>/harness before a start, and before a resume whose folder records none (a resume keeps the file it has), and
+small-start writes it before its run. The operations given a state folder (events, log-stat, resume, exec-resume) use the
+backend that file names; with no such file, or a name that is no backend, that is claude-code. record uses the selected
+backend for a start (as small-start does) and the folder's backend for a resume (append), the one its exec-resume ran.
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
   harness.py resume <worktree> <state-dir> <session-id> <prompt>        (the state folder's backend)
@@ -23,7 +24,7 @@ backend, that is claude-code. record uses the selected backend, as start and sma
   harness.py skill-command <skill> <args> [shipped]
   harness.py matches <unit> <cmdline>
   harness.py match-pattern <unit>                      (matches as a grep -E pattern; exit 1: the backend has none)
-  harness.py preflight
+  harness.py preflight                                 (exit 2 when the backend refuses the selected profile, else 1)
   harness.py profile                                   (the resolved inference profile name: SCHED_PROFILE or anthropic)
   harness.py events [--no-write] <state-dir>           (the state folder's backend; --no-write: translate in memory, no file)
   harness.py capabilities
@@ -121,6 +122,13 @@ def match_pattern(unit):
 
 def preflight():
     return backend().preflight()
+
+
+def preflight_refused():
+    """Whether the backend refuses the selected profile (S25 AC-5): preflight then exits 2, and 1 for any other failure.
+    A backend without profile_refused() refuses none."""
+    be = backend()
+    return bool(be.profile_refused()) if hasattr(be, "profile_refused") else False
 
 
 def profile():
@@ -242,7 +250,9 @@ def main(argv):
             sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e))
             return 127
     if op == "record" and len(a) in (2, 3):
-        be = backend()
+        # a resume's stream is recorded by the backend its folder records, the one its exec-resume ran (S25 D6); a start's by
+        # the selected one, which run-session.sh has just recorded in the folder
+        be = state_backend(a[0]) if a[1] == "append" else backend()
         if not hasattr(be, "record"):
             for chunk in iter(lambda: os.read(0, 65536), b""):
                 os.write(1, chunk)   # the backend writes its own events
@@ -265,7 +275,7 @@ def main(argv):
         msg = preflight()
         if msg:
             sys.stderr.write(msg + "\n")
-            return 1
+            return 2 if preflight_refused() else 1
         return 0
     if op == "profile" and not a:
         name = profile()
