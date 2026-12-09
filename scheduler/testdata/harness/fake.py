@@ -25,6 +25,9 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
      events(state_dir) -> list[dict]             the session's events; rebuilds <state_dir>/events.jsonl from
                                                  <state_dir>/session.jsonl (and session.stderr for "cutoff") when it is
                                                  missing or behind the raw log, then returns its parsed lines
+     dispatches(state_dir) -> list[dict]         the subagent dispatches (C02): the "dispatch" events of events.jsonl,
+                                                 each with exactly the keys of harness.py dispatches (t and type removed;
+                                                 a key the event lacks is null)
    scheduler/harness.py re-exports each of them as a Python function of the same name (harness.capabilities() etc.;
    the test reads them with `import harness` and callable(getattr(harness, name))) and as a CLI subcommand, name with
    "_" written "-":
@@ -35,6 +38,7 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
      harness.py preflight                                     exit 0, or exit 1 with the message on stderr
      harness.py profile                                       prints the resolved inference profile name
      harness.py events <state-dir>                            prints events.jsonl (rebuilt first when needed)
+     harness.py dispatches <state-dir>                        prints the dispatches, one JSON object per line
      harness.py capabilities                                  prints the capabilities that are on, one per line
    scheduler/run-session.sh <worktree> <state-dir> <prompt> [<session id>] keeps its arguments; with a session id it
    resumes with the prompt in <state-dir>/resume-prompt.md, else it starts with the system prompt in
@@ -200,3 +204,25 @@ PROVIDER_VARS = ("FAKE_HARNESS_TOKEN",)
 
 def roles_capable():
     return os.environ.get("FAKE_HARNESS_ROLES") != "0"
+
+
+DISPATCH_KEYS = ("id", "label", "agent", "model_asked", "effort_asked", "model", "models", "input_tokens", "output_tokens",
+                 "cache_read_tokens", "cache_write_tokens", "cost_usd", "started", "ended", "wall_s")
+
+
+def dispatches(state_dir):
+    """The "dispatch" events of the fake's events.jsonl (its script's), each as exactly DISPATCH_KEYS: a key the event lacks
+    is null. A line that is no JSON object is skipped; [] without the file."""
+    out = []
+    try:
+        with open(os.path.join(state_dir, "events.jsonl")) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("type") == "dispatch":
+                    out.append({k: e.get(k) for k in DISPATCH_KEYS})
+    except OSError:
+        return []
+    return out

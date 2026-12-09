@@ -6,6 +6,7 @@ normalised event log events.jsonl. The contract of a backend is in scheduler/tes
 the operations and events are documented in scheduler/harnesses/README.md.
 """
 import _thread
+import datetime
 import fcntl
 import importlib.util
 import json
@@ -944,3 +945,255 @@ def small_start(state_dir, prompt):
     argv = ["claude", "-p", prompt] + model + ["--tools", "", "--max-turns", "1", "--strict-mcp-config",
             "--disable-slash-commands", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
     return _run(state_dir, state_dir, argv, True, unset=("ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "NOODLEBOT_FORGE_TOKEN_SCRIPT"))
+
+
+# --- the subagent dispatches of a session (C02) -------------------------------------------------------------------------
+
+DISPATCH_KEYS = ("id", "label", "agent", "model_asked", "effort_asked", "model", "models", "input_tokens", "output_tokens",
+                 "cache_read_tokens", "cache_write_tokens", "cost_usd", "started", "ended", "wall_s")
+DISPATCH_TOOLS = ("Agent", "Task")   # the tool uses that dispatch a subagent (Task: the older name of Agent)
+# The list prices, in $ per million tokens, of the models named here, taken on PRICES_DATE. A cache write is priced by its
+# lifetime (5 minutes or 1 hour). A model not here (Haiku) has no cost: its cost is unknown, not wrong.
+PRICES_DATE = "2026-12-08"
+PRICES = {
+    "claude-opus-5-5": {"input": 4, "output": 20, "cache_read": 0.20, "cache_write_5m": 5, "cache_write_1h": 8},
+    "claude-sonnet-5-5": {"input": 2, "output": 10, "cache_read": 0.10, "cache_write_5m": 2.5, "cache_write_1h": 4},
+}
+
+
+def _str(v):
+    return v if isinstance(v, str) else None
+
+
+def _ident(v):
+    """v when it can be a part of a file name (letters, digits, _ and -), else None: a session or agent id names a file."""
+    return v if isinstance(v, str) and re.fullmatch(r"[\w-]+", v) else None
+
+
+def _count(v):
+    """v when it is a token count (an int, not a bool, not negative), else None: the count is unknown."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _sum(vals):
+    """The sum of counts, None when one of them is unknown: an unknown count never sums to 0."""
+    return None if any(v is None for v in vals) else sum(vals)
+
+
+def _when(s):
+    """The UTC datetime of an ISO 8601 string (a Z suffix allowed), None when it is not one."""
+    if not isinstance(s, str):
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        return None
+    return t if t.tzinfo is not None else t.replace(tzinfo=datetime.timezone.utc)
+
+
+def _stamp(d):
+    """(datetime, text) of a raw line: its timestamp, else its written_at (a task notification has only that); (None, None)
+    when neither is a time."""
+    for k in ("timestamp", "written_at"):
+        t = _when(d.get(k))
+        if t is not None:
+            return t, d[k]
+    return None, None
+
+
+def _later(*pairs):
+    """The (datetime, text) pair with the latest datetime of those given; (None, None) when none has one."""
+    best = (None, None)
+    for p in pairs:
+        if p[0] is not None and (best[0] is None or p[0] > best[0]):
+            best = p
+    return best
+
+
+def _blocks(d):
+    """The content blocks (dicts) of a raw line's message, in order."""
+    msg = d.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _objects(path):
+    """The JSON objects of a file's lines, in order, one line at a time; a line that is no object (garbled, or cut short)
+    is skipped. OSError when the file cannot be read."""
+    with open(path, "rb") as f:
+        for line in f:
+            try:
+                d = json.loads(line.decode("utf-8", "replace"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(d, dict):
+                yield d
+
+
+def price_cost(model, input, output, cache_read, write_5m, write_1h):
+    """The list-price cost in dollars of one message's counts on model (PRICES, taken on PRICES_DATE); None when the table
+    has no such model or one of the counts is unknown."""
+    price = PRICES.get(model) if isinstance(model, str) else None
+    counts = (input, output, cache_read, write_5m, write_1h)
+    if price is None or any(_count(c) is None for c in counts):
+        return None
+    return (input * price["input"] + output * price["output"] + cache_read * price["cache_read"]
+            + write_5m * price["cache_write_5m"] + write_1h * price["cache_write_1h"]) / 1e6
+
+
+def _writes(usage, cc):
+    """(5-minute, 1-hour) cache writes of a message whose cache_creation_input_tokens is cc: the split its usage gives when
+    the split adds up to cc, (0, 0) when cc is 0 and there is no split, else (None, None)."""
+    split = usage.get("cache_creation")
+    split = split if isinstance(split, dict) else {}
+    w5, w1 = _count(split.get("ephemeral_5m_input_tokens")), _count(split.get("ephemeral_1h_input_tokens"))
+    if cc == 0 and not split:
+        return 0, 0
+    if cc is not None and w5 is not None and w1 is not None and w5 + w1 == cc:
+        return w5, w1
+    return None, None
+
+
+def _message_counts(model, usage, exact):
+    """One message's counts. The output count is kept only when the usage is the transcript's final one (exact): the raw
+    log's usage is the one written when the message's first block was sent, so its output count is too low. rank is the
+    output count a dispatch's model is chosen by (the raw log's, when that is all there is)."""
+    u = usage if isinstance(usage, dict) else {}
+    out, cc = _count(u.get("output_tokens")), _count(u.get("cache_creation_input_tokens"))
+    w5, w1 = _writes(u, cc)
+    return {"model": model if isinstance(model, str) else None, "input": _count(u.get("input_tokens")),
+            "output": out if exact else None, "rank": out or 0, "cache_read": _count(u.get("cache_read_input_tokens")),
+            "cache_write": cc, "w5": w5, "w1": w1}
+
+
+def _totals(msgs):
+    """The counts, cost, models and model of a dispatch from its distinct messages. A count or the cost is None when one
+    message's is unknown. models: in order of first use. model: the one with the most output tokens (the first of equals),
+    None when no message names one."""
+    def total(key):
+        return _sum([m[key] for m in msgs]) if msgs else None
+    models = []
+    for m in msgs:
+        if m["model"] and m["model"] not in models:
+            models.append(m["model"])
+    model, best = None, None
+    for name in models:
+        rank = sum(m["rank"] for m in msgs if m["model"] == name)
+        if best is None or rank > best:
+            model, best = name, rank
+    costs = [price_cost(m["model"], m["input"], m["output"], m["cache_read"], m["w5"], m["w1"]) for m in msgs]
+    return {"input_tokens": total("input"), "output_tokens": total("output"), "cache_read_tokens": total("cache_read"),
+            "cache_write_tokens": total("cache_write"), "cost_usd": None if not msgs or None in costs else sum(costs),
+            "models": models, "model": model}
+
+
+def _transcript(rec):
+    """(messages, last time) of a dispatch's transcript: Claude Code's subagents folder under $CLAUDE_CONFIG_DIR (else
+    ~/.claude), projects/<cwd with / and . written as ->/<session id>/subagents/agent-<agent id>.jsonl. messages maps each
+    message id to the (model, usage) of the last entry that has it; last time is the latest entry's. None when the
+    transcript is not there or cannot be read."""
+    sess, agent = _ident(rec["session"]), _ident(rec["agent_id"])
+    if not (sess and agent and isinstance(rec["cwd"], str)):
+        return None
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    path = os.path.join(base, "projects", re.sub(r"[/.]", "-", rec["cwd"]), sess, "subagents", "agent-%s.jsonl" % agent)
+    msgs, last = {}, (None, None)
+    try:
+        for d in _objects(path):
+            last = _later(last, _stamp(d))
+            msg = d.get("message")
+            if d.get("type") == "assistant" and isinstance(msg, dict) and _str(msg.get("id")):
+                msgs[msg["id"]] = (msg.get("model"), msg.get("usage"))
+    except (OSError, ValueError):
+        return None
+    return msgs, last
+
+
+def _new_dispatch(tid, block, sess, cwd, start):
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    return {"id": tid, "session": sess, "cwd": cwd, "label": _str(inp.get("description")),
+            "agent": _str(inp.get("subagent_type")), "model_asked": _str(inp.get("model")),
+            "effort_asked": _str(inp.get("effort")), "start": start, "agent_id": None, "notified": (None, None),
+            "returned": (None, None), "last": (None, None), "raw": {}}
+
+
+def _subagent_line(rec, d):
+    """A line of a dispatch's subagent: its time may be the dispatch's last, and an assistant message keeps the (model,
+    usage) of the last line that gives its id (the raw log repeats a message once per content block)."""
+    rec["last"] = _later(rec["last"], _stamp(d))
+    msg = d.get("message")
+    if d.get("type") == "assistant" and isinstance(msg, dict) and _str(msg.get("id")):
+        rec["raw"][msg["id"]] = (msg.get("model"), msg.get("usage"))
+
+
+def _scan(path):
+    """The dispatch records of a raw log, in order. A dispatch is an Agent or Task tool use of the main thread (no
+    parent_tool_use_id) with its session id and cwd (the last init line before it). Its agent id is its task_started's
+    task_id, else its tool_result's agentId. Its result is its task_notification, else its main-thread tool_result that is
+    not async_launched. The lines whose parent is its id are its subagent's."""
+    recs, by_id = [], {}
+    sess = cwd = None
+    for d in _objects(path):
+        kind, parent = d.get("type"), d.get("parent_tool_use_id")
+        if kind == "system" and d.get("subtype") == "init" and _str(d.get("session_id")):
+            sess, cwd = d["session_id"], _str(d.get("cwd"))
+        elif parent:
+            rec = by_id.get(_str(parent))
+            if rec is not None:
+                _subagent_line(rec, d)
+        elif kind == "assistant":
+            for b in _blocks(d):
+                tid = _str(b.get("id"))
+                if b.get("type") == "tool_use" and b.get("name") in DISPATCH_TOOLS and tid and tid not in by_id:
+                    by_id[tid] = _new_dispatch(tid, b, sess, cwd, _stamp(d))
+                    recs.append(by_id[tid])
+        elif kind == "system" and d.get("subtype") == "task_started":
+            rec = by_id.get(_str(d.get("tool_use_id")))
+            if rec is not None and rec["agent_id"] is None:
+                rec["agent_id"] = _str(d.get("task_id"))
+        elif kind == "system" and d.get("subtype") == "task_notification":
+            rec = by_id.get(_str(d.get("tool_use_id")))
+            if rec is not None:
+                rec["notified"] = _stamp(d)
+        elif kind == "user":
+            tur = d.get("tool_use_result") if isinstance(d.get("tool_use_result"), dict) else {}
+            for b in _blocks(d):
+                rec = by_id.get(_str(b.get("tool_use_id"))) if b.get("type") == "tool_result" else None
+                if rec is None:
+                    continue
+                if rec["agent_id"] is None:
+                    rec["agent_id"] = _str(tur.get("agentId"))
+                if tur.get("status") != "async_launched":
+                    rec["returned"] = _stamp(d)
+    return recs
+
+
+def _dispatch_object(rec):
+    """The dispatch's object (DISPATCH_KEYS). Its messages are its transcript's when the transcript has any (the final usage,
+    so its output count is known), else the raw log's (its input and cache counts only). ended is the latest of its result,
+    its last message's (the transcript's and the raw log's) and nothing when there is neither."""
+    tr = _transcript(rec)
+    if tr is not None and tr[0]:
+        msgs = [_message_counts(m, u, True) for m, u in tr[0].values()]
+    else:
+        msgs = [_message_counts(m, u, False) for m, u in rec["raw"].values()]
+    tot = _totals(msgs)
+    result = rec["notified"] if rec["notified"][0] is not None else rec["returned"]
+    end = _later(result, rec["last"], tr[1] if tr is not None else (None, None))
+    start = rec["start"]
+    wall = (end[0] - start[0]).total_seconds() if start[0] is not None and end[0] is not None else None
+    return {"id": rec["id"], "label": rec["label"], "agent": rec["agent"], "model_asked": rec["model_asked"],
+            "effort_asked": rec["effort_asked"], "model": tot["model"], "models": tot["models"],
+            "input_tokens": tot["input_tokens"], "output_tokens": tot["output_tokens"],
+            "cache_read_tokens": tot["cache_read_tokens"], "cache_write_tokens": tot["cache_write_tokens"],
+            "cost_usd": tot["cost_usd"], "started": start[1], "ended": end[1], "wall_s": wall}
+
+
+def dispatches(state_dir):
+    """The subagent dispatches of the session whose raw log is in state_dir, in dispatch order: one object per dispatch with
+    the keys DISPATCH_KEYS. [] when there is no raw log or it cannot be read."""
+    try:
+        recs = _scan(_paths(state_dir)[0])
+    except OSError:
+        return []
+    return [_dispatch_object(rec) for rec in recs]
