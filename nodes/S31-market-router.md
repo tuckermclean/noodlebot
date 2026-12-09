@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S23, S30 | S32 | M |
+| now | S23, S30 | S32, S35 | M |
 
 **Owns:** in `scheduler/models.py`, the version 2 format (role ladders over catalog tiers), its check against the
 catalog (`--catalog`) and the `rung` command; `scheduler/router.py` (new: `pick`, the candidates, their order, the claim
@@ -83,7 +83,8 @@ files are unchanged.
 ## Risks
 - "Least used" reads T06's latest reading of each pool, which can be minutes old; two loops picking at once may both
   lean on the same pool until its next reading. T06's claim keeps the count right, not the balance.
-- The order is static apart from the subscription readings: a metered model that keeps failing stays cheapest until
-  the owner changes its tier or price. C05's numbers are for that decision, which stays the owner's.
+- This node's order is static apart from the subscription readings: here a metered model that keeps failing stays
+  cheapest. S35 closes that loop by ordering a rung's measured models by C05's effective cost per verified slice; it
+  changes no tier, price or ladder, which stay the owner's decision, made with C05's numbers.
 - A subscription allowance is treated as free at the margin; its real cost is the work it displaces later in the
   window, which T06's pace hold, not the router, guards.

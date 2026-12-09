@@ -102,3 +102,7 @@ Version 1 and no file are unchanged.
   orchestrator's checks, which stay the real enforcement (S34).
 - A fresh restart after a limit continues over a half-done worktree; the orchestrator's checks of the result are what
   catch a partial change.
+- The Codex backend does not report `role_sessions`, so the router never picks a GPT model for a role request and the
+  plugin's role guard always holds a role session. GPT models take in-node roles (tester, implementer, reviewer) only
+  after a later node gives Codex role sessions a guard, with S29's recorded run as the evidence; until then that gap
+  stays open.

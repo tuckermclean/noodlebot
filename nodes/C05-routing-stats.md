@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | C04, P05, S33 | none | M |
+| now | C04, P05, S33 | S35 | M |
 
 **Owns:** `scheduler/routing_stats.py` (new: the figures per role, tier, model and pool, the command and its `stats`
 function); in `scheduler/role_runs.py`, filling a run's line from its role session's result and route when the run was a

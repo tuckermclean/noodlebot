@@ -115,13 +115,14 @@ way.
   without role-agent dispatch (`roles`) runs no node build, update or feedback session, so the roles' rules are never
   weakened to fit it; which roles and session kinds run under Codex is decided by a recorded real run, not assumed. Its
   capacity is its own profile's, held by its usage limits and never metered.
-- **Inference market** (nodes S30–S34, T08, C05). The owner's catalog (`~/.config/noodlebot/catalog.json`) lists each
+- **Inference market** (nodes S30–S35, T08, C05). The owner's catalog (`~/.config/noodlebot/catalog.json`) lists each
   model the machine may run: its pool (an inference profile, whose capacity record is the pool's and whose harness is
   the model's), its model id there, the efforts it supports, its provisional tier 0–6 and its marginal cost
   (subscription or a price). A version 2 model policy gives every role a ladder of rungs, each a tier range and an
   effort, and the role `difficult` one rung for a problem a ladder did not resolve. The router picks, for a role's rung,
   the best-value qualified model whose pool has capacity now (subscription allowance first, then the cheapest metered
-  price), claims the pool through the capacity selection and records why. The loop starts each session on its role's
+  price; once a model has enough recent runs of the role, its measured effective cost per verified slice orders it
+  within the rung, a subscription's runs costed by the allowance they displace), claims the pool through the capacity selection and records why. The loop starts each session on its role's
   pick; inside a node build, each tester, implementer and reviewer run is a role request the loop serves as its own
   role session on any pool, held to its role by the role guard, while the orchestrator keeps the brief, every handoff
   check, the frozen-test lines, fresh reviewers and the retry budget. A unit or a role run climbs a rung only on its
