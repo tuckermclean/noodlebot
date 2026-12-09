@@ -17,6 +17,11 @@
 # "Agent tool" under plugin/; skill.test.sh G02-AC-4 and adopt.test.sh A01-AC-1 forbid the word noodlebot in the node and
 # adopt skills outside noodlebot: and .noodlebot/). So no check requires either: the skills say "the model policy file the
 # run names" and the dispatch's "model" and "effort" parameters, and the guard checks below show the neutral rule.
+# Narrow checks (added after the slice review of the first GREEN): "without the model policy file" also matches the
+# hasfile pattern, so a with-file check below also bars a sentence that says "without" or "no (model) policy file"; each
+# with-file dispatch sentence is checked on its own for its pair, model, effort, parameter, overrid and frontmatter; the
+# post-push new reviewer is checked too. Each session template that runs the node, triage or adopt skill names
+# $NOODLEBOT_MODELS as the model policy file the run names when the variable is set, and no file when it is unset.
 # S24_ROOT (default: this checkout) names the tree read; the test only reads.
 #   sh plugin/skills/node/ladder.test.sh   (make test)
 set -u
@@ -169,6 +174,46 @@ for f in "$root"/scheduler/unattended*.md; do
 done
 if [ -z "$tpl_bad" ]; then ok "S24-AC-2: session templates scheduler/unattended*.md state no budget or strongest-model attempt without the ladder (grep matches: ${tpl_all:-none})"
 else bad "S24-AC-2: session templates state a budget or the strongest-model attempt without naming the ladder:$tpl_bad (grep matches: $tpl_all)"; fi
+
+# --- Narrow checks (S24-AC-7): each with-file dispatch sentence alone has its pair, model, effort, parameters, the
+# override of the frontmatter, and is not a without-the-file sentence ---
+wf='policy file|model policy'
+nw='!without' ; np='!no (model )?(policy )?file'
+dp='model' ; de='effort' ; dq="$params" ; dov='overrid' ; dfm='frontmatter'
+s24_sen "S24-AC-7: one sentence: with the file the tester (every tester, a pin's tester included) gets the tester pair as the dispatch's model and effort parameters, overriding the frontmatter" "$nsk" \
+	"$wf" "$nw" "$np" "$tpair" 'every tester' 'pin' "$dp" "$de" "$dq" "$dov" "$dfm"
+s24_sen "S24-AC-7: one sentence: with the file the slice reviewer gets the slice_reviewer pair as the dispatch's model and effort parameters, overriding the frontmatter" "$nsk" \
+	"$wf" "$nw" "$np" "$spair" 'slice reviewer' "$dp" "$de" "$dq" "$dov" "$dfm"
+s24_sen "S24-AC-7: one sentence: with the file the whole-node reviewer of the fresh review gets the final_reviewer pair as the dispatch's model and effort parameters, overriding the frontmatter" "$nsk" \
+	"$wf" "$nw" "$np" "$fpair" 'whole.node reviewer' 'fresh review' "$dp" "$de" "$dq" "$dov" "$dfm"
+s24_sen "S24-AC-7: one sentence: with the file the whole-node reviewer of the re-review at a new head gets the final_reviewer pair as the dispatch's model and effort parameters, overriding the frontmatter" "$nsk" \
+	"$wf" "$nw" "$np" "$fpair" 'whole.node reviewer' 're-review' 'new head' "$dp" "$de" "$dq" "$dov" "$dfm"
+s24_sen "S24-AC-7: one sentence: with the file the new reviewer after a push following the final review (the whole node or the diff) gets the final_reviewer pair as the dispatch's model and effort parameters, overriding the frontmatter" "$nsk" \
+	"$wf" "$nw" "$np" "$fpair" 'new (final )?review' 'whole node or the diff|the diff' "$dp" "$de" "$dq" "$dov" "$dfm"
+s24_sen "S24-AC-7: one sentence: with the file every resolution review (node skill) gets the final_reviewer pair as the dispatch's model and effort parameters, overriding the frontmatter" "$nsk" \
+	"$wf" "$nw" "$np" "$fpair" 'resolution review' "$dp" "$de" "$dq" "$dov" "$dfm"
+for sk in "$tsk:triage" "$ask:adopt"; do
+	f=${sk%:*}; nm=${sk#*:}
+	s24_sen "S24-AC-7: one sentence: with the file the $nm skill's resolution review gets the final_reviewer pair as the dispatch's model and effort parameters, overriding the frontmatter" "$f" \
+		"$wf" "$nw" "$np" "$fpair" 'resolution review' "$dp" "$de" "$dq" "$dov" "$dfm"
+done
+
+# --- The session templates name the policy file (S24-AC-2, Change 5): each template whose session runs the node,
+# triage or adopt skill (all of scheduler/unattended*.md) names $NOODLEBOT_MODELS as the model policy file the run
+# names when the variable is set, and no file when it is unset or empty, as it names $NOODLEBOT_FORGE ---
+tpl_n=0
+for f in "$root"/scheduler/unattended*.md; do
+	[ -f "$f" ] || continue
+	tpl_n=$((tpl_n + 1))
+	b=${f#$root/}
+	s24_sen "S24-AC-2: $b names \$NOODLEBOT_MODELS as the model policy file the run names" "$f" \
+		'[$]noodlebot_models' 'model policy file' 'the run names|run names|names the'
+	s24_sen "S24-AC-2: $b says the run names no model policy file when \$NOODLEBOT_MODELS is unset or empty" "$f" \
+		'unset|not set|is empty|or empty' '(names|has|uses|gets) no (model )?(policy )?file|no (model )?policy file|without (a|the) (model )?policy file'
+done
+total=$((total + 1))
+if [ "$tpl_n" -ge 7 ]; then ok "S24-AC-2: at least seven session templates scheduler/unattended*.md are checked for the policy file"
+else bad "S24-AC-2: expected at least seven session templates scheduler/unattended*.md, found $tpl_n"; fi
 
 if [ "$fails" -gt 0 ]; then echo "$fails of $total checks failed"; exit 1; fi
 echo "all $total checks passed"
