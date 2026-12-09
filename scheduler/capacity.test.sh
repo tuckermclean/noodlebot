@@ -783,13 +783,47 @@ for n in ("nocred", "plain"):
         sys.exit(1)
 print("kept")
 ' "$nu/data/state/capacities.json" "$nuw" "$nus" 2>&1)
-if [ "$nurc" = 0 ] && [ "$nuo" = plain ] && [ "$nuj" = kept ]; then
+# T06 Q4 (fail closed): a stored rejected window not yet reset still holds, so neither profile is selected.
+nuh='five-hour window rejected'
+if [ "$nurc" = 0 ] && [ "$nuo" = "none: nocred: credential missing or unreadable; $nuh; plain: $nuh" ] && [ "$nuj" = kept ]; then
 	pass "T06-AC-4: with usage.py unusable a selection leaves every profile's stored windows and 5-hour samples as they were"
 else fail "T06-AC-4: an unusable usage.py changed the stored windows or samples (rc [$nurc], out [$nuo], $nuj)"; fi
 nun=$(printf '%s\n' "$nuerr" | grep -c 'no usage window is read')
 if [ "$nun" = 1 ]; then
 	pass "T06-AC-4: with usage.py unusable a selection of two profiles says that no usage window is read on one line"
 else fail "T06-AC-4: lines saying that no usage window is read: $nun, want 1 (stderr [$nuerr])"; fi
+
+echo "== T06-AC-4: with usage.py unusable a stored rejected window not yet reset still holds (owner Q4, fail closed)"
+# nsel <plain's stored windows, JSON> <extra select flags> <profiles>: a fresh ledger in the no-usage scheduler copy with
+# those windows on plain (and none on rfsh), then the selection; sets nuo and nurc.
+nsel() {
+	nn=$((${nn:-0} + 1))
+	printf '{"profiles":{"plain":{"windows":%s,"samples5h":[]}}}\n' "$1" >"$nu/data/state/capacities.json"
+	nuo=$(NOODLEBOT_DATA=$nu/data HOME=$home SCHED_START_GAP=60 python3 -I "$nu/sched/capacity.py" --now "$T" \
+		select --profiles "$3" $2 --claim "$(unit "$nu/data" x node Q$nn)" 2>/dev/null)
+	nurc=$?
+}
+nrej='{"five_hour":{"resetsAt":'$r5',"utilization":1.0,"status":"rejected","observed":'$((T - 600))'}}'
+nsel "$nrej" "" plain
+if [ "$nurc" = 0 ] && [ "$nuo" = "none: plain: $nuh" ]; then
+	pass "T06-AC-4: with usage.py unusable a profile whose stored window is rejected and not yet reset is refused, the reason naming the window"
+else fail "T06-AC-4: unusable usage.py, stored rejected window: want [none: plain: $nuh], got rc [$nurc], out [$nuo]"; fi
+nsel "$nrej" "" plain,rfsh
+if [ "$nurc" = 0 ] && [ "$nuo" = rfsh ]; then
+	pass "T06-AC-4: with usage.py unusable the refused profile is passed over and the profile with no stored window is selected"
+else fail "T06-AC-4: unusable usage.py, plain held and rfsh without a window: want [rfsh], got rc [$nurc], out [$nuo]"; fi
+nsel '{"five_hour":{"resetsAt":'$((T - 100))',"utilization":1.0,"status":"rejected","observed":'$((T - 9000))'}}' "" plain
+if [ "$nurc" = 0 ] && [ "$nuo" = plain ]; then
+	pass "T06-AC-4: with usage.py unusable a stored rejected window that has already reset holds nothing"
+else fail "T06-AC-4: unusable usage.py, rejected window already reset: want [plain], got rc [$nurc], out [$nuo]"; fi
+nsel '{"five_hour":{"resetsAt":'$r5',"utilization":0.1,"status":"allowed","observed":'$((T - 600))'}}' "" plain
+if [ "$nurc" = 0 ] && [ "$nuo" = plain ]; then
+	pass "T06-AC-4: with usage.py unusable a stored allowed window holds nothing"
+else fail "T06-AC-4: unusable usage.py, stored allowed window: want [plain], got rc [$nurc], out [$nuo]"; fi
+nsel "$nrej" --priority plain
+if [ "$nurc" = 0 ] && [ "$nuo" = "none: plain: $nuh" ]; then
+	pass "T06-AC-4: with usage.py unusable a stored rejected window not yet reset is a hard hold that --priority does not pass"
+else fail "T06-AC-4: unusable usage.py, --priority with a stored rejected window: want [none: plain: $nuh], got rc [$nurc], out [$nuo]"; fi
 
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all capacity checks"
