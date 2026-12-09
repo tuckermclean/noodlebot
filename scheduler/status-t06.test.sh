@@ -127,5 +127,11 @@ ok "T06-AC-8 setup: status.sh ran over a record of lapsed, whose cooldown has en
 line lapsed lapsed
 has lapsed lapsed "$elig" "T06-AC-8: lapsed, whose cooldown ended before status.sh ran, is shown eligible"
 hasnt lapsed lapsed 'cooldown' "T06-AC-8: lapsed, whose cooldown ended before status.sh ran, is not shown as in a cooldown"
+# one line per profile: with every profile refused the usage: line's holding text does not name them again (the screen of noneok above)
+for p in tight busy; do
+	line noneok $p
+	if [ "$(wc -l <"$T06/l-noneok-$p")" -eq 1 ]; then pass "T06-AC-8: every profile refused: the screen has one line for profile $p"; else fail "T06-AC-8: every profile refused: the screen has $(wc -l <"$T06/l-noneok-$p") lines for profile $p, not one"; fi
+	ok "T06-AC-8: every profile refused: the one line naming $p is its own 'profile $p:' line" grep -q "^profile $p:" "$T06/l-noneok-$p"
+done
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all T06 status checks"
