@@ -57,6 +57,9 @@ TESTS = \
 	scheduler/report-t06.test.sh \
 	scheduler/status-t06.test.sh \
 	scheduler/readme-t06.test.sh \
+	scheduler/report-t08.test.sh \
+	scheduler/status-t08.test.sh \
+	scheduler/readme-t08.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \
