@@ -121,6 +121,10 @@
 # built-in profile). A session idle by the usage limit is resumed only on its own profile: one recorded on another
 # profile than the selected one is stopped as a limit exit (its start given back) and restarts fresh on the selected
 # profile through the stopped session's resume path, with one status line naming it and both profiles (S18-AC-11).
+# Roles (S25 D7): under a harness whose `harness.py roles` exits 1 (codex), no node build, node-PR or spec/adoption-PR update
+# or feedback starts or resumes, fresh or resumed, and the loop says once at start `harness <name> lacks roles: node builds,
+# updates and feedback off`. Such a unit is not queued: it stays ready, takes no turn, uses no start and writes no FAILED.
+# Triage and adoption sessions (scaffold, area, plan) start as usual.
 # Work scope (S20): SCHED_SCOPE_ISSUES is a comma- or space-separated allowlist of positive issue numbers (each with
 # an optional '#'). Only an unset setting means no scope; one present but empty or whitespace-only, or malformed with
 # no valid number, holds every start (fail closed) with one status line naming it, and a malformed token beside a
@@ -421,6 +425,10 @@ for fc in "site:site publishing" "pin:pinning" "resolve_threads:resolving thread
 done
 has_cap resume || say "harness $hname lacks resume: limit resume off"
 has_cap bg-wait || say "harness $hname lacks bg-wait: cut-off check off"
+# The roles check (S25 D7): harness.py roles exits 1 for a harness whose sessions do not dispatch role agents; see the header.
+roles_on=1
+python3 -I -B "$nb/scheduler/harness.py" roles >/dev/null 2>&1 || roles_on=0
+[ "$roles_on" = 1 ] || say "harness $hname lacks roles: node builds, updates and feedback off"
 # The pickup step (S09): on unless PICKUP=0, the harness lacks the small-model start, or pickup.py is missing (then silently as before).
 pickup_on=0
 if [ "${PICKUP:-1}" = 0 ]; then say "PICKUP=0: pickup off"
@@ -975,6 +983,7 @@ resume_idle() {
 		case $d in "$state"/issue/*) k="#$id" ;; "$state"/pr/*) k="PR#$id" ;; "$state"/adopt/*) k="adopt-$(basename "$d")" ;; *) k=$id ;; esac
 		name=$(task_name "$d")
 		scope_check "$k" "$name" "resume|$d" || continue
+		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles
 		if [ "$ramp" = 1 ] && [ -z "$only" ] && has_cap resume; then
 			want "$k" resumed - "$d" "resume|$d"
 			continue
@@ -2427,7 +2436,7 @@ tick_run() {
 	fi
 	# A bot's spec PR that needs an update: one session at a time, sharing the triage's slot. A bot's node PR
 	# that needs one does not take the slot: it counts toward SCHED_MAX like a node session.
-	if ! full; then
+	if ! full && [ "$roles_on" = 1 ]; then   # S25 D7: no update (spec, node or adoption PR) without roles
 		local un ub um uh ui
 		while read -r un ub um uh ui; do
 			[ -n "$un" ] || continue
@@ -2482,6 +2491,7 @@ tick_run() {
 			say "$saw; ${fdir#$state/}: PR #$fn is no longer open; its pending FEEDBACK.md moved to answered/"
 	done
 	while read -r fn fbr fo fbot fk; do
+		[ "$roles_on" = 1 ] || continue   # S25 D7: no feedback session (node or spec/adoption PR) without roles
 		[ "$fbot" = true ] || continue
 		if [[ $fbr == spec/* ]]; then fk=spec fid=$fn fdir=$state/pr/$fn
 		elif [[ $fbr =~ ^node/([A-Z][0-9][0-9])- ]]; then fk=node fid=${BASH_REMATCH[1]} fdir=$state/node/${BASH_REMATCH[1]}
@@ -2530,6 +2540,7 @@ tick_run() {
 		# (a WAITING-PR holds feedback, so the start that releases it once its spec PR is merged is not skipped)
 		[ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]] && continue
 		node_updating "$id" && continue   # an update of its PR runs
+		[ "$roles_on" = 1 ] || continue   # S25 D7: a node build (fresh, resumed or follow-up) needs roles: not queued, no start
 		# a priority unit the throttle holds waits, one line per streak (T07): a plain one, or a no-throttle one under a hard hold or with the
 		# reading unknown (a no-throttle one under a soft hold starts below); a released node is the release's, not held here
 		if [ "$throttled" = 1 ] && [ -n "${pprio[$id]:-}" ] && [ -z "${isrel[$id]:-}" ] && { [ "$pstart" != 1 ] || [ -z "${pntn[$id]:-}" ]; }; then
@@ -2596,6 +2607,7 @@ tick_run() {
 		elif [ -e "$state/node/$id/FAILED" ]; then say "$saw; $id: RELEASE found, nothing started: it is FAILED"
 		elif [[ ${wspec[$id]:-} == fbnode\|* ]] || { [ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]]; }; then
 			say "$saw; $id: RELEASE found, nothing started: its PR feedback is for the feedback step, never a plain start"
+		elif [ "$roles_on" = 0 ] && [ -n "${isready[$id]:-}" ]; then say "$saw; $id: RELEASE found, nothing started: harness $hname lacks roles"
 		elif [ -n "${isready[$id]:-}" ]; then
 			if [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then say "$saw; $id: RELEASE found, the throttle is open; not started, SCHED_MAX ($cap) sessions are running"
 			elif [ "$ramp" = 1 ]; then say "$saw; $id: RELEASE found, the throttle is open; it takes no turn out of order and waits for its turn"

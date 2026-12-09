@@ -23,6 +23,10 @@ plugin=$(cd "$here/../plugin" && pwd -P)
 # profile or an unreadable one fails here, naming the profile, and nothing starts.
 prof=$(python3 -I "$here/harness.py" profile) || { echo 2 >"$dir/session.rc"; exit 2; }
 printf '%s\n' "$prof" >"$dir/profile"
+# S25 D6: the harness that runs this session (claude-code, codex or fake) is recorded before it starts, for a start and a
+# resume: the state folder's events, log-stat and resume read the session through that backend (no file: claude-code)
+hname=$(python3 -I "$here/harness.py" name) || { echo 2 >"$dir/session.rc"; exit 2; }
+printf '%s\n' "$hname" >"$dir/harness"
 # the unit's profiles record: one "<time> <profile>" line per attempt, appended before the harness starts, so that a
 # later read pairs each start event of the raw log with its attempt's profile, live or rebuilt (S18-AC-4, S18-AC-10).
 # profiles.pos holds the raw log's size at each attempt's start, one line per attempt, so that a start line is paired
