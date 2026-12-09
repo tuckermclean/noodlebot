@@ -134,7 +134,11 @@ merges `origin/main` first.
 4. If the merge had conflicts, run the resolution review before anything is pushed. Dispatch a new reviewer
    (the repository's reviewer role, `noodlebot:reviewer` when it names none) with the merge commit
    and its diffs against both parents; these inputs and this checklist replace its usual brief
-   and criteria. It checks that the resolution keeps the intent of both sides, that the test blocks of
+   and criteria. With the model policy file the run names, every resolution review, including the one more
+   after `request_changes`, is dispatched with the `final_reviewer` pair as the dispatch's `model` and
+   `effort` parameters, overriding the agent definition's frontmatter. Without the file, the resolution review
+   passes neither parameter and the agent definition's frontmatter is used. It checks that the resolution keeps
+   the intent of both sides, that the test blocks of
    different nodes share no names or state, and that no frozen test line was changed, removed or
    renamed. Its verdict is posted on the PR as `Resolution review (<verdict>)`: a comment, never an approval
    (with `--dry-run` it goes into `result.md`, step 5, and is not posted). Nothing is pushed until the

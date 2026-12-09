@@ -304,7 +304,10 @@ Read the owner's answers to the first PR's questions (the replies on the adoptio
   as triage's update mode (step 4) does: dispatch a new reviewer (the repository's reviewer role,
   `noodlebot:reviewer` when it names none) with the merge commit and its diffs against both parents; it checks
   that the resolution keeps the intent of both sides and that no node is owned twice or left unowned. Post its verdict on the PR as
-  `Resolution review (<verdict>)`, a comment, never an approval. Nothing is pushed until it approves; on
+  `Resolution review (<verdict>)`, a comment, never an approval. With the model policy file the run names, every
+  resolution review, including the one more after `request_changes`, is dispatched with the `final_reviewer` pair as
+  the dispatch's `model` and `effort` parameters, overriding the agent definition's frontmatter. Without the file, the
+  resolution review passes neither parameter and the agent definition's frontmatter is used. Nothing is pushed until it approves; on
   `request_changes` fix the findings as new commits and run one more new reviewer. A second rejection pushes nothing:
   comment the findings on the PR, `git reset --hard origin/<branch>` and end. Then push the branch and comment on the PR with what was merged.
 - **`--feedback <N>`**: first, `git fetch origin` and merge `origin/<default branch>` into the branch as `--update` does
