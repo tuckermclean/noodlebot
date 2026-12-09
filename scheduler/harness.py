@@ -1,7 +1,15 @@
 """scheduler/harness.py: the one interface through which the scheduler reaches the agent harness (S08).
 
-The backend is chosen by $SCHED_HARNESS (unset or "claude-code": harnesses/claude_code.py; "codex": harnesses/codex.py;
-"fake": the fake harness of testdata/harness/fake.py; any other name: a message on stderr and exit 2). Each operation of
+The backend is the selected inference profile's harness (S26). The profile is $SCHED_PROFILE, else codex when
+SCHED_HARNESS=codex alone selects it (S25), else anthropic. The built-in codex profile's harness is codex, the built-in
+anthropic profile's file is never read, and a profile file's HARNESS key names its harness (claude-code, codex or fake; any
+other name: a message on stderr and exit 2). A profile without HARNESS takes $SCHED_HARNESS (unset or "claude-code":
+harnesses/claude_code.py; "codex": harnesses/codex.py; "fake": the fake harness of testdata/harness/fake.py; any other name:
+a message on stderr and exit 2). A profile that names the codex harness (the built-in codex, or a file with HARNESS=codex)
+takes none of the keys AUTH, BASE_URL, TOKEN_FILE, MODEL and MODEL_SUBAGENT: a file that sets one makes preflight and profile
+exit 2, naming the profile and the key, never a value. The codex backend refuses every other profile name, so for such a
+profile its checks read codex in this process (SCHED_PROFILE is restored after the call); the profile op still prints the
+profile's own name. Each operation of
 a backend is re-exported here as a function and as a CLI subcommand (name with "_" written "-"); the contract is in the
 header of fake.py and the operations are described in harnesses/README.md. Before a start, a resume or a small start
 (the exec forms too), the PROVIDER_VARS of every backend are removed from this process's environment (S25 D5): no child
@@ -12,9 +20,12 @@ The session's backend is recorded in its state folder (S25 D6): run-session.sh w
 small-start writes it before its run. The operations given a state folder (events, log-stat, resume, exec-resume) use the
 backend that file names; with no such file, or a name that is no backend, that is claude-code. record uses the selected
 backend for a start (as small-start does) and the folder's backend for a resume (append), the one its exec-resume ran.
+The CLI resume is refused (exit 2, no command run) for a folder whose recorded harness (non-empty) is not the selected
+profile's backend (S26 Changes 4): a conversation is never resumed under another harness. exec-resume keeps the folder's
+backend (S25 D6).
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
-  harness.py resume <worktree> <state-dir> <session-id> <prompt>        (the state folder's backend)
+  harness.py resume <worktree> <state-dir> <session-id> <prompt>        (the state folder's backend; refused as above)
   harness.py exec-start|exec-resume <pidfile> <the arguments of start|resume>   (run-session.sh's pipeline, stage 1)
   harness.py record <state-dir> fresh|append [<pidfile>]                             (run-session.sh's pipeline, stage 2)
   harness.py small-start <state-dir> <prompt-file>     (S09: one small-model, no-tools, one-turn session; exit code = its)
@@ -24,8 +35,8 @@ backend for a start (as small-start does) and the folder's backend for a resume 
   harness.py skill-command <skill> <args> [shipped]
   harness.py matches <unit> <cmdline>
   harness.py match-pattern <unit>                      (matches as a grep -E pattern; exit 1: the backend has none)
-  harness.py preflight                                 (exit 2 when the backend refuses the selected profile, else 1)
-  harness.py profile                                   (the resolved inference profile name: SCHED_PROFILE or anthropic)
+  harness.py preflight                                 (exit 2 when the selected profile cannot run, else 1)
+  harness.py profile                                   (the resolved inference profile name, exit 2 when it cannot run)
   harness.py events [--no-write] <state-dir>           (the state folder's backend; --no-write: translate in memory, no file)
   harness.py capabilities
   harness.py log-stat <state-dir>                      (the state folder's backend: the raw log as one JSON object)
@@ -56,12 +67,114 @@ def _load(name):
     return _LOADED[name]
 
 
-def backend():
+# S26 Changes 2: the keys a profile that names the codex harness does not take (Codex's own login is its credential, and it
+# has no endpoint, no single-model key and no subagent override). The built-in codex profile's file, optional, gives its
+# tier keys only.
+CODEX_KEYS_REFUSED = ("AUTH", "BASE_URL", "TOKEN_FILE", "MODEL", "MODEL_SUBAGENT")
+
+
+def _refuse(msg):
+    """The selected profile cannot run: the message on stderr and exit 2. It names the profile and a key or HARNESS, never
+    a value."""
+    sys.stderr.write("harness.py: %s\n" % msg)
+    sys.exit(2)
+
+
+def _default_harness():
+    """SCHED_HARNESS, the harness of a profile that names none: unset or empty is claude-code; a name that is no backend
+    exits 2."""
     name = os.environ.get("SCHED_HARNESS") or "claude-code"
     if name not in BACKENDS:
         sys.stderr.write("harness.py: unknown harness %r (SCHED_HARNESS: %s)\n" % (name, ", ".join(sorted(BACKENDS))))
         sys.exit(2)
-    return _load(name)
+    return name
+
+
+def profile_name():
+    """The selected inference profile's name (S18, S26): $SCHED_PROFILE; unset or empty, codex when SCHED_HARNESS=codex alone
+    selects it (S25), else anthropic."""
+    return os.environ.get("SCHED_PROFILE") or ("codex" if os.environ.get("SCHED_HARNESS") == "codex" else "anthropic")
+
+
+def _profile_settings(name):
+    """The KEY=value lines of the profile file $HOME/.config/noodlebot/profiles/<name>, read as claude_code.py reads them
+    (blank and # lines skipped). A missing or unreadable file has no settings: that is no error of the selection, and the
+    backend reports it as it always has. A line without = is skipped here (the backend reports it). No value is printed."""
+    try:
+        with open(os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "profiles", name), encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, ValueError):
+        return {}
+    settings = {}
+    for line in text.splitlines():
+        line = line.strip()
+        k, sep, v = line.partition("=")
+        if sep and not line.startswith("#"):
+            settings[k.strip()] = v.strip()
+    return settings
+
+
+def selection():
+    """(profile, harness, names_codex) of the selected profile (S26 Changes 1, 2). The harness is codex for the built-in
+    codex profile; else the HARNESS key of the profile's file when it has one (a name no backend has exits 2); else
+    SCHED_HARNESS. names_codex: the profile names the codex harness itself (the built-in codex, or a file with
+    HARNESS=codex). For such a profile the file's keys must fit codex (CODEX_KEYS_REFUSED: exit 2 for one that does
+    not), and the codex backend's checks read codex (_codex_profile). The built-in anthropic profile's file is never read."""
+    name = profile_name()
+    if name == "anthropic":
+        return name, _default_harness(), False
+    settings = _profile_settings(name)
+    named = settings.get("HARNESS", "")
+    if name == "codex":
+        if named not in ("", "codex"):
+            _refuse("profile codex: HARNESS must be codex (the built-in codex profile runs under the codex harness)")
+        named = "codex"
+    elif not named:
+        return name, _default_harness(), False
+    if named not in BACKENDS:
+        _refuse("profile %s: HARNESS names no harness (the harnesses are %s)" % (name, ", ".join(sorted(BACKENDS))))
+    if named == "codex":
+        for key in CODEX_KEYS_REFUSED:
+            if key in settings:
+                _refuse("profile %s: the codex harness takes no %s key" % (name, key))
+        return name, named, True
+    return name, named, False
+
+
+def backend():
+    """The selected profile's backend module (S26 Changes 1): the harness that selection() resolves."""
+    return _load(selection()[1])
+
+
+def _names_codex(be):
+    """Whether the codex backend's checks read the codex profile name for be: be is the codex backend and the selected
+    profile names codex (selection()'s names_codex)."""
+    return be.NAME == "codex" and selection()[2]
+
+
+class _codex_profile:
+    """`with _codex_profile(on) as saved:` while on, SCHED_PROFILE reads codex in this process, because the codex backend
+    refuses every other profile name (S25 AC-5). It is restored on exit, and unset again when it was unset; saved is the
+    value from before the block (None when unset). codex builds its child's environment inside start() and resume(), which
+    the CLI ops reach in process, so that child keeps codex as its SCHED_PROFILE. The exec form (command) puts the caller's
+    value back in the child's environment. A class, not contextlib: that import costs every harness.py call about 14 ms."""
+
+    def __init__(self, on):
+        self.on = on
+        self.saved = None
+
+    def __enter__(self):
+        self.saved = os.environ.get("SCHED_PROFILE")
+        if self.on:
+            os.environ["SCHED_PROFILE"] = "codex"
+        return self.saved
+
+    def __exit__(self, *exc):
+        if self.saved is None:
+            os.environ.pop("SCHED_PROFILE", None)
+        else:
+            os.environ["SCHED_PROFILE"] = self.saved
+        return False
 
 
 def state_backend(state_dir):
@@ -121,31 +234,66 @@ def match_pattern(unit):
 
 
 def preflight():
-    return backend().preflight()
+    be = backend()
+    with _codex_profile(_names_codex(be)):
+        return be.preflight()
 
 
 def preflight_refused():
     """Whether the backend refuses the selected profile (S25 AC-5): preflight then exits 2, and 1 for any other failure.
     A backend without profile_refused() refuses none."""
     be = backend()
-    return bool(be.profile_refused()) if hasattr(be, "profile_refused") else False
+    if not hasattr(be, "profile_refused"):
+        return False
+    with _codex_profile(_names_codex(be)):
+        return bool(be.profile_refused())
 
 
 def profile():
-    """The resolved inference profile name, or None after the backend wrote the reason to stderr (S18). A backend without
-    the operation resolves the setting itself."""
-    be = backend()
-    return be.profile() if hasattr(be, "profile") else (os.environ.get("SCHED_PROFILE") or "anthropic")
+    """The selected inference profile's name (S18, S26), or None after the reason is written to stderr: the backend refused
+    the profile, or its file check failed (selection() exits 2 itself for a file that cannot be selected). A backend without
+    the operation has no check of its own."""
+    name, harness, names_codex = selection()
+    be = _load(harness)
+    if hasattr(be, "profile"):
+        with _codex_profile(names_codex):
+            if be.profile() is None:
+                return None
+    return name
 
 
 def start(worktree, state_dir, prompt, system_prompt, plugin):
     _scrub_env()
-    return backend().start(worktree, state_dir, prompt, system_prompt, plugin)
+    be = backend()
+    with _codex_profile(_names_codex(be)):
+        return be.start(worktree, state_dir, prompt, system_prompt, plugin)
 
 
 def resume(worktree, state_dir, session_id, prompt):
+    """The state folder's backend resumes (S25 D6). The CLI op refuses a folder that records another harness
+    (resume_refusal); the exec form that run-session.sh runs does not."""
     _scrub_env()
-    return state_backend(state_dir).resume(worktree, state_dir, session_id, prompt)
+    be = state_backend(state_dir)
+    with _codex_profile(_names_codex(be)):
+        return be.resume(worktree, state_dir, session_id, prompt)
+
+
+def resume_refusal(state_dir):
+    """S26 Changes 4: the message when a resume of this state folder must not run: its recorded harness (a non-empty
+    <state-dir>/harness) is not the selected profile's backend. None when it may run (no such file, or the same harness)."""
+    if not state_dir:
+        return None
+    try:
+        with open(os.path.join(state_dir, "harness")) as f:
+            recorded = f.read().strip()
+    except (OSError, ValueError):
+        return None
+    selected = name()
+    if not recorded or recorded == selected:
+        return None
+    shown = recorded if recorded in BACKENDS else "a harness that is no backend"
+    return ("harness.py: resume refused: the state folder records %s, and the selected profile runs %s (a conversation "
+            "is never resumed under another harness)" % (shown, selected))
 
 
 def small_start(state_dir, prompt):
@@ -234,9 +382,18 @@ def main(argv):
             be = backend()
         real = op[5:]
         if not hasattr(be, "command"):
+            if real == "resume" and len(a) == 4:   # the folder's backend resumes here: the refusal is the CLI op's
+                return int(resume(*a))
             return main([real] + a)
         _scrub_env()
-        argv, env, cwd = be.command(real, *a)
+        on = _names_codex(be)
+        with _codex_profile(on) as saved:
+            argv, env, cwd = be.command(real, *a)
+        if on and env is not None:   # the child keeps the caller's SCHED_PROFILE, not the codex name command() saw
+            if saved is None:
+                env.pop("SCHED_PROFILE", None)
+            else:
+                env["SCHED_PROFILE"] = saved
         if argv is None:   # the profile refused the session: its reason is already on stderr
             return 2
         try:
@@ -259,6 +416,10 @@ def main(argv):
             return 0
         return be.record(a[0], a[1] == "fresh", a[2] if len(a) == 3 else None)
     if op == "resume" and len(a) == 4:
+        msg = resume_refusal(a[1])
+        if msg:
+            sys.stderr.write(msg + "\n")
+            return 2
         return int(resume(*a))
     if op == "skill-command" and len(a) in (2, 3):
         print(skill_command(a[0], a[1], len(a) == 3 and a[2] not in ("", "0", "no")))
