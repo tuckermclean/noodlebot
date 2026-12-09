@@ -72,6 +72,7 @@ TESTS = \
 	scheduler/loop-t06-pickup.test.sh \
 	scheduler/loop-t06-policy.test.sh \
 	scheduler/loop-t06-policy2.test.sh \
+	scheduler/loop-t06-policy3.test.sh \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t07.test.sh \
 	scheduler/loop-t07-order.test.sh \
