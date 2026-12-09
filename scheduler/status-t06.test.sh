@@ -94,5 +94,17 @@ fresh
 printf '{"profiles": {}}\n' >"$root/state/capacities.json"
 screen empty
 ok "T06-AC-8: a record with no profile gives today's screen, as no record does" cmp -s "$T06/screen-empty" "$T06/screen-none"
+# refused: a profile capacity.py refuses is not shown eligible, whatever the record's fields say alone (review of S4)
+elig='(^|[^a-z])(eligible|available)([^a-z]|$)'
+hasnt rec paid "$elig" "T06-AC-13: paid, whose provider cap 3.00 is below the admission budget 5.00, is not shown eligible"
+hasnt rec delta "$elig" "T06-AC-8: delta, under a soft hold, is not shown eligible"
+fresh
+t06_extra "$src" "$root" "$T06/ref-w" "$T" tight roomy busy
+screen ref
+ok "T06-AC-8 setup: status.sh ran over a record of tight, roomy and busy" grep -q '^usage:' "$T06/screen-ref"
+for p in tight roomy busy; do line ref $p; done
+has ref roomy "$elig" "T06-AC-8: roomy, a metered profile whose exposure and reserve fit its budget, is shown eligible"
+hasnt ref tight "$elig" "T06-AC-13: tight, whose exposure 1.60 plus reserve 0.50 exceeds its budget 2.00, is not shown eligible"
+hasnt ref busy "$elig" "T06-AC-8: busy, at MAX_SESSIONS 1 through a pending claim, is not shown eligible"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all T06 status checks"

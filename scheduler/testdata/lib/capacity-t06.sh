@@ -50,3 +50,35 @@ PY
 t06_age_2h='(^|[^0-9.])(2(\.[0-9])? ?(h|hr|hours?)|12[01] ?(m|min|minutes?)|72[0-9][0-9] ?(s|sec|seconds?))([^a-z]|$)'
 t06_age_10m='(^|[^0-9.])(10(\.[0-9])? ?(m|min|minutes?)|6[0-9][0-9] ?(s|sec|seconds?))([^a-z]|$)'
 t06_age_50m='(^|[^0-9.])(50(\.[0-9])? ?(m|min|minutes?)|30[0-9][0-9] ?(s|sec|seconds?))([^a-z]|$)'
+
+# T06 review fix: profiles capacity.py would refuse although no record field shows the reason on its own.
+#   t06_extra <src> <data root> <scratch> <T> <profile>...   the named profiles of tight, roomy, busy, in one record made by
+#   capacity.py's commands at --now <T> (SCHED_START_GAP=60), no window readings:
+#   tight  METERED=1, SPEND_LIMIT_USD=2.00, SPEND_RESERVE_USD=0.50, no provider cap; settled 1.60: exposure 1.60 is under the
+#          budget but exposure + reserve (2.10) is over it, so capacity.py refuses it
+#   roomy  METERED=1, SPEND_LIMIT_USD=5.00, SPEND_RESERVE_USD=0.40; settled 0.60: eligible
+#   busy   not metered, MAX_SESSIONS=1, a pending claim made at <T> (no session yet): capacity.py refuses it at <T> + 59 s or less
+t06_extra() {
+	_src=$1 _root=$2 _w=$3 _T=$4
+	shift 4
+	_home=$_w/home
+	mkdir -p "$_home/.config/noodlebot/profiles" "$_root/state" || return 1
+	printf 'k\n' >"$_w/key"
+	_base="AUTH=api-key
+TOKEN_FILE=$_w/key"
+	printf '%s\nMETERED=1\nSPEND_LIMIT_USD=2.00\nSPEND_RESERVE_USD=0.50\n' "$_base" >"$_home/.config/noodlebot/profiles/tight"
+	printf '%s\nMETERED=1\nSPEND_LIMIT_USD=5.00\nSPEND_RESERVE_USD=0.40\n' "$_base" >"$_home/.config/noodlebot/profiles/roomy"
+	printf '%s\nMAX_SESSIONS=1\n' "$_base" >"$_home/.config/noodlebot/profiles/busy"
+	_cap() { NOODLEBOT_DATA=$_root HOME=$_home SCHED_START_GAP=60 python3 -I "$_src/capacity.py" --now "$_T" "$@" >/dev/null 2>&1; }
+	for _p in "$@"; do
+		case $_p in
+		tight)
+			_cap select --profiles tight --claim "$_w/u/t1" || return 1
+			_cap settle --profile tight --claim "$_w/u/t1" --basis reported --cost 1.60 || return 1 ;;
+		roomy)
+			_cap select --profiles roomy --claim "$_w/u/r1" || return 1
+			_cap settle --profile roomy --claim "$_w/u/r1" --basis reported --cost 0.60 || return 1 ;;
+		busy) _cap select --profiles busy --claim "$_w/u/b1" || return 1 ;;
+		esac
+	done
+}

@@ -99,5 +99,30 @@ mk empty
 printf '{"profiles": {}}\n' >"$t6/empty/state/capacities.json"
 body empty
 ok "T06-AC-8: a record with no profile gives today's section, as no record does" cmp -s "$t6/sec-empty" "$t6/sec-none"
+# refused: a profile capacity.py refuses is not shown eligible, whatever the record's fields say alone (review of S4)
+elig='(^|[^a-z])(eligible|available)([^a-z]|$)'
+hasnt rec paid "$elig" "T06-AC-13: paid, whose provider cap 3.00 is below the admission budget 5.00, is not shown eligible"
+hasnt rec delta "$elig" "T06-AC-8: delta, under a soft hold, is not shown eligible"
+mk ref
+t06_extra "$src" "$t6/ref" "$t6/ref-w" "$T" tight roomy busy
+body ref
+ok "T06-AC-8 setup: the report ran over a record of tight, roomy and busy" test -s "$t6/sec-ref"
+for p in tight roomy busy; do line ref $p; done
+has ref roomy "$elig" "T06-AC-8: roomy, a metered profile whose exposure and reserve fit its budget, is shown eligible"
+hasnt ref tight "$elig" "T06-AC-13: tight, whose exposure 1.60 plus reserve 0.50 exceeds its budget 2.00, is not shown eligible"
+hasnt ref busy "$elig" "T06-AC-8: busy, at MAX_SESSIONS 1 through a pending claim, is not shown eligible"
+# throttle: with every profile refused the Throttle line is not open; with one eligible it is not holding, whatever usage.json holds
+throttle() { grep -F -- '- **Throttle:**' "$t6/sec-$1" >"$t6/thr-$1"; }
+mk none-ok
+t06_extra "$src" "$t6/none-ok" "$t6/none-ok-w" "$T" tight busy
+body none-ok
+throttle none-ok
+ok "T06-AC-8: every profile refused: the Throttle line is there and does not say open" sh -c "[ -s '$t6/thr-none-ok' ] && ! grep -qi 'open' '$t6/thr-none-ok'"
+mk one-ok
+t06_extra "$src" "$t6/one-ok" "$t6/one-ok-w" "$T" tight roomy
+sed 's/"hold": false, "reason": ""/"hold": true, "reason": "5-hour window projected 95% at the reset"/' "$t6/one-ok/state/usage.json" >"$t6/one-ok/state/u.tmp" && mv "$t6/one-ok/state/u.tmp" "$t6/one-ok/state/usage.json"
+body one-ok
+throttle one-ok
+ok "T06-AC-8: one profile eligible: the Throttle line is there and does not say holding" sh -c "[ -s '$t6/thr-one-ok' ] && ! grep -qi 'holding' '$t6/thr-one-ok'"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all T06 report checks"
