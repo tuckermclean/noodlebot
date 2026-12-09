@@ -154,6 +154,7 @@ t6reading() {
 	[ "$3" = - ] || printf '%s\n' "$3" >"$b/profile"
 	t6usage "$4" "$5" "$6" >"$b/events.jsonl"
 	cp "$b/events.jsonl" "$b/session.jsonl"
+	printf 'fake\n' >"$b/harness"
 	touch -d "@$((now - $7))" "$b/session.jsonl" "$b/events.jsonl"
 	mv "$b" "$d"
 }
