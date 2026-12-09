@@ -1118,4 +1118,24 @@ def g_prlist(w, p):  # noqa: F811
     return d
 
 
+# --- G14 (fix of slice 2's test support): GET rules/branches/<b> falls through to G10's route unless the G14 world has rules ---
+# The G14b route above answers every GET rules/branches/<b> from rules.json (an empty list for a branch not listed), which hid the
+# answers of the older routes (the rules of the branch in the state's own branch list, forge.json "fail_endpoint": "rules" and
+# "malformed": {"rules": ...}) that the G10 cases are written against. Rule: the G14b answer is given only when the G14 world
+# applies, that is when the rules.json of the state folder has an entry for that branch (an empty list included) or forge.json
+# "forbidden" lists "rules"; otherwise the route in force before the G14b override answers (G10's, which gives [] for an unknown
+# branch). Every other path goes to the G14b route unchanged.
+_route_g14b_full = route
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    own = "repos/%s/%s/" % (w.forge["owner"], w.forge["name"])
+    m = re.fullmatch(r"rules/branches/(.+)", path[len(own):]) if path.startswith(own) else None
+    if m and method == "GET":
+        if "rules" in (w.forge.get("forbidden") or []) or unquote(m[1]) in _g14b_world(w, "rules"):
+            return _route_g14b_full(w, method, path, qs, body)
+        return _route_before_g14b(w, method, path, qs, body)
+    return _route_g14b_full(w, method, path, qs, body)
+
+
 main()
