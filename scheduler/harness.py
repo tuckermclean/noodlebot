@@ -3,7 +3,9 @@
 The backend is chosen by $SCHED_HARNESS (unset or "claude-code": harnesses/claude_code.py; "codex": harnesses/codex.py;
 "fake": the fake harness of testdata/harness/fake.py; any other name: a message on stderr and exit 2). Each operation of
 a backend is re-exported here as a function and as a CLI subcommand (name with "_" written "-"); the contract is in the
-header of fake.py and the operations are described in harnesses/README.md.
+header of fake.py and the operations are described in harnesses/README.md. Before a start, a resume or a small start
+(the exec forms too), the PROVIDER_VARS of every backend are removed from this process's environment (S25 D5): no child
+inherits one of them, and a backend sets its own.
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
   harness.py resume <worktree> <state-dir> <session-id> <prompt>
@@ -37,18 +39,32 @@ BACKENDS = {"claude-code": os.path.join(HERE, "harnesses", "claude_code.py"),
 _LOADED = {}
 
 
-def backend():
-    name = os.environ.get("SCHED_HARNESS") or "claude-code"
-    path = BACKENDS.get(name)
-    if path is None:
-        sys.stderr.write("harness.py: unknown harness %r (SCHED_HARNESS: %s)\n" % (name, ", ".join(sorted(BACKENDS))))
-        sys.exit(2)
-    if name not in _LOADED:   # loaded and compiled once per process, not once per call
-        spec = importlib.util.spec_from_file_location("harness_backend_" + name.replace("-", "_"), path)
+def _load(name):
+    """The backend called name, loaded and compiled once per process, not once per call."""
+    if name not in _LOADED:
+        spec = importlib.util.spec_from_file_location("harness_backend_" + name.replace("-", "_"), BACKENDS[name])
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         _LOADED[name] = mod
     return _LOADED[name]
+
+
+def backend():
+    name = os.environ.get("SCHED_HARNESS") or "claude-code"
+    if name not in BACKENDS:
+        sys.stderr.write("harness.py: unknown harness %r (SCHED_HARNESS: %s)\n" % (name, ", ".join(sorted(BACKENDS))))
+        sys.exit(2)
+    return _load(name)
+
+
+def _scrub_env():
+    """S25 D5: removes the PROVIDER_VARS of every backend from this process's environment, so that the child a backend
+    builds from it inherits none of them (a backend sets its own, from its profile). A backend file missing from this
+    copy of scheduler/ is skipped; a module without PROVIDER_VARS contributes nothing."""
+    for name, path in BACKENDS.items():
+        if os.path.exists(path):
+            for var in getattr(_load(name), "PROVIDER_VARS", ()):
+                os.environ.pop(var, None)
 
 
 def name():
@@ -86,16 +102,19 @@ def profile():
 
 
 def start(worktree, state_dir, prompt, system_prompt, plugin):
+    _scrub_env()
     return backend().start(worktree, state_dir, prompt, system_prompt, plugin)
 
 
 def resume(worktree, state_dir, session_id, prompt):
+    _scrub_env()
     return backend().resume(worktree, state_dir, session_id, prompt)
 
 
 def small_start(state_dir, prompt):
     """One small-model, no-tools, one-turn session in the foreground (S09's pickup run): the raw stream on stdout, events
     in <state-dir>/events.jsonl as start() writes them; returns the exit code. Not a capability of capabilities()."""
+    _scrub_env()
     return backend().small_start(state_dir, prompt)
 
 
@@ -172,6 +191,7 @@ def main(argv):
         be, real = backend(), op[5:]
         if not hasattr(be, "command"):
             return main([real] + a)
+        _scrub_env()
         argv, env, cwd = be.command(real, *a)
         if argv is None:   # the profile refused the session: its reason is already on stderr
             return 2
