@@ -17,7 +17,7 @@ review by the reviewer's login on that commit. The only file written is S/review
 
 prepare N refuses (exit 1, one line on stderr) a PR whose state is not `eligible`, before anything is fetched or run.
 For an eligible PR it writes the job folder S/review/N/<sha>/ (context/: pr.md, diff.patch, commits.txt, discussion.md,
-ci.json, checks.md with the frozen-line count; draft; prompt.md) and the detached worktree <root>/worktrees/<name>/review-N
+ci.json, checks.md with the frozen-line count and the regime checks; draft; prompt.md) and the detached worktree <root>/worktrees/<name>/review-N
 at the head, then prints the job folder and the worktree, one per line (exit 0). <root> is $NOODLEBOT_DATA when set, else
 the grandparent of S; <name> is S's basename; the clone is <root>/repos/<name>. A failure after the eligibility check is
 exit 1 with one line on stderr, and what the run made is removed. prior.json is not written yet.
@@ -212,6 +212,7 @@ def paths(a, sha):
         raise PrepareError("the state folder %s has no name to take the clone and the worktrees by" % a.state)
     return {"clone": os.path.join(root, "repos", name),
             "wt": os.path.join(root, "worktrees", name, "review-%d" % a.number),
+            "scratch": os.path.join(root, "worktrees", name, "merged-%d" % a.number),
             "job": os.path.join(state, "review", str(a.number), sha)}
 
 
@@ -390,6 +391,164 @@ def checks_md(clone, base, mb, head, patch):
     return "### frozen-line count\n\n" + line
 
 
+# --- checks.md: the regime checks (S16-AC-2; E2b), run once the worktree exists: the deployed checkers, never the head's
+
+CHECKERS = os.path.join(HERE, "..", "plugin", "skills", "node")  # the deployed noodlebot's checkers (beside this file's folder)
+CHECK_TIMEOUT = 600  # seconds; a checker that runs longer is a failed section (exit 124)
+SPEC_CHECKS = ("check-regime.py", "check-coverage.py", "check-spec-diff.py")  # the spec-only PR's three checks
+CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?[ \t]*#[0-9]+", re.IGNORECASE)  # a closing keyword
+OWNS_KEY = re.compile(r"(?m)(?:^|[\s{,\[-])owns[ \t]*:")  # an `owns` key in a graph (docs/graph.yaml)
+MERGE_IDENTITY = ("-c", "user.name=review-scratch", "-c", "user.email=review-scratch@invalid", "-c", "commit.gpgSign=false")
+
+
+def checker_env():
+    """The environment a checker runs with: the parent's, without every NOODLEBOT_FORGE* variable and every variable whose name
+    holds TOKEN (any case)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("NOODLEBOT_FORGE") and "token" not in k.lower()}
+
+
+def run_checker(name, args, cwd):
+    """Runs the deployed checker `name` as `python3 -I <checker> ARGS` (an argument list, no shell) in cwd. Gives (the command
+    line, the exit status, the output). A checker that cannot start is exit 127 with the error, and one that runs too long 124."""
+    path = os.path.join(CHECKERS, name)
+    cmd = ["python3", "-I", path] + list(args)
+    shown = shlex.join(cmd)
+    if not os.path.isfile(path):
+        return shown, 127, "cannot start: no file at %s\n" % path
+    try:
+        r = subprocess.run(cmd, cwd=cwd, env=checker_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=CHECK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return shown, 124, "timed out after %d seconds\n" % CHECK_TIMEOUT
+    except OSError as e:
+        return shown, 127, "cannot start: %s\n" % e
+    return shown, r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+
+def git_rc(clone, *args):
+    """git -C CLONE ARGS as git() runs it, but a failed command is not raised: (its exit status, its output as text)."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    r = subprocess.run(["git", "-C", clone] + list(args), stdin=subprocess.DEVNULL, capture_output=True, env=env)
+    return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+
+def fenced(text):
+    """The text in a Markdown code fence longer than any run of backticks in it; the text's last line ends with a newline."""
+    longest = max([0] + [len(run) for run in re.findall(r"`+", text)])
+    fence = "`" * max(3, longest + 1)
+    body = text if not text or text.endswith("\n") else text + "\n"
+    return "%s\n%s%s\n" % (fence, body, fence)
+
+
+def check_section(heading, cmd, code, text):
+    """A checks.md section with an exit status: the command, the exit and the output in a fence."""
+    return "### %s\ncommand: %s\nexit: %d\n\n%s" % (heading, cmd, code, fenced(text))
+
+
+def info_section(heading, lines):
+    """An informational checks.md section (no exit line, so never a failed check): its lines, or `none`."""
+    return "### %s\n%s\n" % (heading, "\n".join(lines) if lines else "none")
+
+
+def commits(clone, mb, head):
+    """[(sha, parent count, raw message)] of mb..head, oldest first, merges included."""
+    out = git(clone, "log", "-z", "--reverse", "--format=%H%x09%P%x09%B", "%s..%s" % (mb, head)).decode("utf-8", "replace")
+    recs = []
+    for rec in out.split("\0"):
+        rec = rec.strip("\n")
+        if rec:
+            sha, parents, msg = rec.split("\t", 2)
+            recs.append((sha, len(parents.split()), msg))
+    return recs
+
+
+def subject(msg):
+    return msg.split("\n", 1)[0]
+
+
+def base_graph(clone, base):
+    """The base tip's docs/graph.yaml, or "" when it has none."""
+    try:
+        return git(clone, "show", base + ":docs/graph.yaml").decode("utf-8", "replace")
+    except PrepareError:
+        return ""
+
+
+def fresh_review(fg, number):
+    """The first line of the last conversation comment or review whose first line starts `Fresh review (`, or None."""
+    items = [(c.get("created_at"), c.get("body")) for c in fg.pr_comments(number=number)]
+    items += [(r.get("submitted_at"), r.get("body")) for r in fg.pr_reviews(number=number)]
+    found = None
+    for _, body in sorted(items, key=lambda it: it[0] or ""):
+        first = (body or "").split("\n", 1)[0]
+        if first.startswith("Fresh review ("):
+            found = one_line(first)
+    return found
+
+
+def merged_checks(clone, scratch, base, head):
+    """The spec-only checks of the head merged onto the base's tip, run in the scratch worktree, which is removed afterwards
+    (also on errors). A merge that conflicts, or a scratch worktree that cannot be made, gives each of the three a non-zero exit
+    with git's output. Gives [(heading, command, exit status, output)]."""
+    heads = [n + " (merged onto the base)" for n in SPEC_CHECKS]
+    try:
+        drop_worktree(clone, scratch)
+        git(clone, "worktree", "add", "--quiet", "--detach", scratch, head)
+        code, text = git_rc(scratch, *MERGE_IDENTITY, "merge", "--no-edit", base)
+        if code:
+            why = ("not run: git merge --no-edit %s failed" % base, code, text)
+            return [(h,) + why for h in heads]
+        merged = git(scratch, "rev-parse", "--verify", "HEAD^{commit}").decode("utf-8").strip()
+        args = {"check-regime.py": [], "check-coverage.py": [], "check-spec-diff.py": [base, merged]}
+        return [(h,) + run_checker(n, args[n], scratch) for h, n in zip(heads, SPEC_CHECKS)]
+    except (PrepareError, OSError) as e:
+        why = ("not run: the merged tree could not be made", 1, one_line(e) + "\n")
+        return [(h,) + why for h in heads]
+    finally:
+        try:
+            drop_worktree(clone, scratch)
+        except (PrepareError, OSError):
+            pass
+
+
+def regime_checks(fg, number, pr, p, base, mb, head, ci):
+    """The checks.md sections after the frozen-line count, as text (S16-AC-2): for a spec-only PR the three spec checks at the
+    head and on the head merged onto the base; for a node PR the RED and GREEN commits, the last Fresh review and, when the
+    base's graph has owns, check-owns-diff.py; then `closing keywords` and `CI result` for every PR. A checker that fails is a
+    section with its exit status; nothing here raises for one."""
+    clone, wt = p["clone"], p["wt"]
+    recs = commits(clone, mb, head)
+    parts = []
+    decided = run_checker("check-spec-diff.py", [base, head], wt)
+    if decided[1] == 0:  # a spec-only PR: its checks at the head, then merged onto the base
+        for name in SPEC_CHECKS[:2]:
+            parts.append(check_section(name, *run_checker(name, [], wt)))
+        parts.append(check_section("check-spec-diff.py", *decided))
+        parts += [check_section(*s) for s in merged_checks(clone, p["scratch"], base, head)]
+    elif decided[1] != 1:  # 1 is a PR with a file outside the spec (no section); anything else is a checker that did not judge
+        parts.append(check_section("check-spec-diff.py", *decided))
+    node = re.match(r"node/([^/]+?)-", pr.get("head") or "")
+    if node:
+        ident = node.group(1)
+        red = [c for c in recs if subject(c[2]).startswith("test(%s)" % ident)]
+        green = [c for c in recs if c[1] < 2 and c not in red]
+        parts.append(info_section("RED commits", ["- %s %s" % (c[0], subject(c[2])) for c in red]))
+        parts.append(info_section("GREEN commits", ["- %s %s" % (c[0], subject(c[2])) for c in green]))
+        found = fresh_review(fg, number)
+        parts.append(info_section("Fresh review", [found] if found else []))
+        if OWNS_KEY.search(base_graph(clone, base)):
+            parts.append(check_section("check-owns-diff.py", *run_checker("check-owns-diff.py", [ident, base, head], wt)))
+    hits = ["PR body: %s" % m.group(0) for m in CLOSING.finditer(pr.get("body") or "")]
+    hits += ["commit %s: %s" % (c[0], m.group(0)) for c in recs for m in CLOSING.finditer(c[2])]
+    parts.append(check_section("closing keywords", "reviewer.py: the PR body and the commit messages of %s..%s" % (mb, head),
+                               1 if hits else 0, "\n".join(hits) or "none"))
+    runs = ci.get("runs") or []
+    lines = ["head %s" % ci.get("head")]
+    lines += ["run %s: status %s, conclusion %s" % (r.get("id"), r.get("status"), r.get("conclusion")) for r in runs]
+    parts.append(info_section("CI result", lines if runs else lines + ["no run at the head"]))
+    return "".join("\n" + part for part in parts)
+
+
 def make_job(a, sha, p, made):
     """Writes the job folder p["job"] and the worktree p["wt"] of PR a.number at sha. Every read (the forge, the fetches, the
     git reads) comes before anything is removed or written. `made` lists what this run touched, for undo when a step fails."""
@@ -425,6 +584,8 @@ def make_job(a, sha, p, made):
     write_atomic(os.path.join(job, "prompt.md"), prompt)
     os.makedirs(os.path.dirname(wt), exist_ok=True)
     git(clone, "worktree", "add", "--quiet", "--detach", wt, head)
+    regime = regime_checks(fg, a.number, pr, p, base, mb, head, json.loads(texts["ci.json"]))
+    write_atomic(os.path.join(job, "context", "checks.md"), texts["checks.md"] + regime)  # the frozen-line section, unchanged
     return job, wt
 
 
