@@ -1,0 +1,174 @@
+#!/bin/sh
+# Tests S24-AC-1 .. S24-AC-5 and S24-AC-7: the wording of the escalation ladder and of the role dispatches.
+#   plugin/skills/node/SKILL.md      the implementer budget (the ladder's length, 4 without the policy file), the rung of
+#                                    attempt k as the dispatch's model and effort parameters, a new agent per attempt with the whole
+#                                    history, the stop after the last rung, no other model for a rung, a refused rung is a
+#                                    stop; the tester's, slice reviewer's, whole-node reviewer's and resolution review's
+#                                    dispatch with its policy pair, and the frontmatter without the file
+#   plugin/skills/triage/SKILL.md    update procedure step 4's resolution review: the final_reviewer pair (or none)
+#   plugin/skills/adopt/SKILL.md     the resolution review: the final_reviewer pair (or none)
+#   scheduler/unattended*.md         a grep for a budget or the strongest-model attempt; a template that states one names
+#                                    the ladder
+# Method (as skill-g10.test.sh): one statement within one sentence per check. A sentence is cut at ". " (emphasis and
+# backticks removed, lower-cased); a check passes when one sentence matches every pattern; a pattern starting with "!" must not match that sentence. A "none" check passes when no sentence matches
+# its pattern unless it also matches an exception. The pair of a role is named by its policy key: tester, slice_reviewer,
+# final_reviewer (any separator), with "pair" (or "entry"); the dispatch passes it as its model and effort parameters.
+# Neutral text: the skills are scanned by frozen tests (scheduler/agnostic.test.sh R02-AC-2 forbids the harness tool name
+# "Agent tool" under plugin/; skill.test.sh G02-AC-4 and adopt.test.sh A01-AC-1 forbid the word noodlebot in the node and
+# adopt skills outside noodlebot: and .noodlebot/). So no check requires either: the skills say "the model policy file the
+# run names" and the dispatch's "model" and "effort" parameters, and the guard checks below show the neutral rule.
+# S24_ROOT (default: this checkout) names the tree read; the test only reads.
+#   sh plugin/skills/node/ladder.test.sh   (make test)
+set -u
+src=$(cd "$(dirname "$0")" && pwd -P)
+root=${S24_ROOT:-$(cd "$src/../../.." && pwd -P)}
+nsk="$root/plugin/skills/node/SKILL.md"
+tsk="$root/plugin/skills/triage/SKILL.md"
+ask="$root/plugin/skills/adopt/SKILL.md"
+tmp=$(mktemp -d) && [ -d "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
+fails=0
+total=0
+ok() { echo "PASS: $1"; }
+bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
+
+# s24_sen <label> <file> <ere>...: one sentence of the file matches every ERE (a leading "!" negates).
+s24_sen() {
+	s_l=$1; s_f=$2; shift 2
+	total=$((total + 1))
+	s_pats=$(printf '%s\n' "$@")
+	if [ -s "$s_f" ] && awk -v pats="$s_pats" '
+		BEGIN { k = split(pats, P, "\n") }
+		{ gsub(/[*`]/, ""); t = t " " tolower($0) }
+		END {
+			gsub(/e[.]g[.]/, "for example", t); gsub(/i[.]e[.]/, "that is", t)
+			n = split(t, S, /[.] /)
+			for (i = 1; i <= n; i++) {
+				s = S[i]
+				good = 1
+				for (p = 1; p <= k; p++) {
+					if (substr(P[p], 1, 1) == "!") { if (s ~ substr(P[p], 2)) { good = 0; break } }
+					else if (s !~ P[p]) { good = 0; break }
+				}
+				if (good) exit 0
+			}
+			exit 1 }' "$s_f"; then ok "$s_l"; else bad "$s_l"; fi
+}
+
+# s24_none <label> <file> <bad-ere> <except-ere>: no sentence matches <bad-ere> unless it also matches <except-ere>.
+s24_none() {
+	n_l=$1; n_f=$2; n_bad=$3; n_ex=$4
+	total=$((total + 1))
+	if [ -s "$n_f" ] && awk -v bad="$n_bad" -v ex="$n_ex" '
+		{ gsub(/[*`]/, ""); t = t " " tolower($0) }
+		END {
+			gsub(/e[.]g[.]/, "for example", t); gsub(/i[.]e[.]/, "that is", t)
+			n = split(t, S, /[.] /)
+			for (i = 1; i <= n; i++) if (S[i] ~ bad && S[i] !~ ex) exit 1
+			exit 0 }' "$n_f"; then ok "$n_l"; else bad "$n_l"; fi
+}
+
+for f in "$nsk" "$tsk" "$ask"; do
+	[ -f "$f" ] || { bad "S24: ${f#$root/} is missing"; echo "$fails failed"; exit 1; }
+done
+
+# No policy file: "without the file", "no such file", "the file is absent" ...
+nofile='(without|no|lacks|lacking|absent|missing)( such| the| a| that| model| policy)* (policy )?file|(policy file|model policy) (is |does )?(absent|missing|not exist|unset|not set)'
+hasfile='policy file|model policy'
+neither='neither|passes? no |passes? nothing|nothing is passed'
+tpair='tester (pair|entry)|pair of the tester|tester.s (pair|entry|model)'
+spair='slice.reviewer (pair|entry)|pair of the slice.reviewer|slice.reviewer.s (pair|entry|model)'
+fpair='final.reviewer (pair|entry)|pair of the final.reviewer|final.reviewer.s (pair|entry|model)'
+params="parameter"
+
+# --- Neutral text (guards; the frozen scans of R02-AC-2, G02-AC-4 and A01-AC-1 stay satisfiable) ---
+# No skill names the harness tool ("Agent tool"); the node and adopt skills name no "noodlebot" outside noodlebot: and
+# .noodlebot/ (the triage skill already names the forge variable, so for it only the policy file's variable is barred).
+for sk in "$nsk:node" "$tsk:triage" "$ask:adopt"; do
+	f=${sk%:*}; nm=${sk#*:}
+	total=$((total + 1))
+	if grep -qi 'agent tool' "$f"; then bad "S24: the $nm skill names the harness tool (Agent tool); say the dispatch's model and effort parameters"
+	else ok "S24: the $nm skill does not name the harness tool (Agent tool)"; fi
+	total=$((total + 1))
+	if [ "$nm" = triage ]; then nre='noodlebot_models'; else nre='noodlebot'; fi
+	if sed -e 's/noodlebot:/PLUGIN:/g' -e 's#[.]noodlebot/#.CONF/#g' "$f" | grep -qi "$nre"; then
+		bad "S24: the $nm skill names the policy file by its variable (noodlebot); say the model policy file the run names"
+	else ok "S24: the $nm skill names no noodlebot variable; the policy file is the model policy file the run names"; fi
+done
+
+# --- Budget (S24-AC-2, S24-AC-1) ---
+s24_sen "S24-AC-2: the implementer retry budget is the number of rungs (the length) of implementer.ladder in the model policy file the run names" "$nsk" \
+	'budget|attempts' 'implementer' 'ladder' 'number of rungs|length|rungs' 'policy file|model policy'
+s24_sen "S24-AC-1: with no policy file the budget is 4" "$nsk" \
+	"$nofile" 'budget' '(is|are|of|at most|up to) (4|four)([^0-9]|$)|(4|four) (implementer )?attempts'
+s24_sen "S24-AC-1: with no policy file attempts 1-3 use the agent definition's model" "$nsk" \
+	"$nofile" 'attempts 1( to |[^a-z0-9]+)3' 'agent' 'model' 'definition|frontmatter|agent.s model'
+s24_sen "S24-AC-1: with no policy file attempt 4 uses the strongest model the harness offers, as an override" "$nsk" \
+	"$nofile" 'attempt 4' 'strongest' 'harness' 'overrid'
+s24_none "S24-AC-2: no sentence of the node skill names 4 as the implementer budget unless it is the no-file case" "$nsk" \
+	'at most (4|four)|up to (4|four) (implementer )?attempts|(4|four) (implementer )?attempts|(budget|attempts)( is| of| are|:)? (4|four)([^0-9]|$)' "$nofile"
+
+# --- The rung of each attempt (S24-AC-3) ---
+s24_sen "S24-AC-3: attempt k is dispatched with rung k's model and effort as the dispatch's model and effort parameters" "$nsk" \
+	'attempt [kni]([ ,]|$)' 'rung' 'model' 'effort' "$params" 'dispatch'
+s24_sen "S24-AC-3: the rung's model and effort override the agent definition's frontmatter for that dispatch" "$nsk" \
+	'overrid' 'frontmatter' 'rung|attempt' '!not overrid'
+
+# --- Each attempt is fresh and gets the history (S24-AC-4) ---
+s24_sen "S24-AC-4: every attempt is a new agent, never a resumed one" "$nsk" \
+	'(every|each|all|any) (implementer )?attempts?' '(new|fresh) (agent|implementer)' '(never|not|no) [a-z ]*resum'
+s24_sen "S24-AC-4: every attempt, not only the last, gets every earlier finding and the SHA of every failed diff of the slice" "$nsk" \
+	'(every|each|all|any) (implementer )?attempts?' '(every|all) (earlier|previous|prior)|(earlier|previous|prior) findings' 'finding' 'sha' 'failed diff' \
+	'(not|never) (only|just|merely)|not the last|rather than (only )?(the )?last' 'slice'
+
+# --- After the last rung (S24-AC-5) ---
+s24_sen "S24-AC-5: when the last rung's attempt fails, the slice goes to step 7" "$nsk" \
+	'(last|final) rung' 'fail' 'step 7' '!not [a-z ]*step 7'
+s24_sen "S24-AC-5: a rung is never retried on another model" "$nsk" \
+	'rung' '(never|not|no) [a-z ]*retr|never retr' '(another|a different|other|different) model'
+s24_sen "S24-AC-5: a rung the harness refuses ends the slice's attempt and goes to step 7 as a stop, not to the next rung" "$nsk" \
+	'refus' 'rung' 'step 7' 'stop' '(not|never|instead of) [a-z ]*next rung'
+
+# --- The role dispatches (S24-AC-7) ---
+s24_sen "S24-AC-7: with the file the tester's dispatch (step 2) passes the tester pair as the dispatch's model and effort" "$nsk" \
+	"$hasfile" "$tpair" 'model' 'effort' "$params"
+s24_sen "S24-AC-7: the tester pair applies to every tester of the node, a pin's tester included" "$nsk" \
+	"$tpair" 'pin' '(every|each|all) tester|tester of the node' 'included|including|too|also'
+s24_sen "S24-AC-7: with the file the slice reviewer's dispatch (step 4) passes the slice_reviewer pair as the dispatch's model and effort" "$nsk" \
+	"$hasfile" "$spair" 'model' 'effort' "$params"
+s24_sen "S24-AC-7: with the file the whole-node reviewer of the fresh review passes the final_reviewer pair as the dispatch's model and effort" "$nsk" \
+	"$hasfile" "$fpair" 'fresh review' 'model' 'effort' "$params"
+s24_sen "S24-AC-7: with the file the whole-node reviewer of the re-review at a new head passes the final_reviewer pair as the dispatch's model and effort" "$nsk" \
+	"$hasfile" "$fpair" 're-review|new head|final head' 'model' 'effort' "$params"
+s24_sen "S24-AC-7: with the file the resolution review (node skill) passes the final_reviewer pair as the dispatch's model and effort" "$nsk" \
+	"$hasfile" "$fpair" 'resolution review' 'model' 'effort' "$params"
+s24_sen "S24-AC-7: the policy pair overrides the agent definition's frontmatter for the tester's and the reviewers' dispatches" "$nsk" \
+	'overrid' 'frontmatter' 'tester|reviewer|these dispatches|those dispatches|each of these' '!not overrid'
+s24_sen "S24-AC-7: without the file each of these dispatches passes neither model nor effort and the agent definition's frontmatter is used" "$nsk" \
+	"$nofile" "$neither" 'frontmatter' 'is used|are used|applies|apply|stands|stay|remain' 'parameter|model|effort' 'tester|reviewer|dispatch'
+
+# --- Triage update step 4 and adopt: the resolution review (S24-AC-7) ---
+for sk in "$tsk:triage" "$ask:adopt"; do
+	f=${sk%:*}; nm=${sk#*:}
+	s24_sen "S24-AC-7: with the file the $nm skill's resolution review passes the final_reviewer pair as the dispatch's model and effort" "$f" \
+		'resolution review|merge commit' "$fpair" 'model' 'effort' "$params" "$hasfile"
+	s24_sen "S24-AC-7: without the file the $nm skill's resolution review passes neither parameter and the agent definition's frontmatter is used" "$f" \
+		'resolution review|merge commit|reviewer|dispatch' "$nofile" "$neither" 'frontmatter'
+done
+
+# --- The session templates (S24-AC-2): a template that states the budget or the strongest-model attempt names the ladder ---
+total=$((total + 1))
+tpl_bad=""
+tpl_all=""
+for f in "$root"/scheduler/unattended*.md; do
+	[ -f "$f" ] || continue
+	m=$(grep -n 'implementer attempts\|at most 4\|attempt 4\|strongest' "$f")
+	[ -n "$m" ] || continue
+	tpl_all="$tpl_all ${f#$root/}: $(printf '%s' "$m" | tr '\n' ' ')"
+	grep -qi 'ladder' "$f" || tpl_bad="$tpl_bad ${f#$root/}"
+done
+if [ -z "$tpl_bad" ]; then ok "S24-AC-2: session templates scheduler/unattended*.md state no budget or strongest-model attempt without the ladder (grep matches: ${tpl_all:-none})"
+else bad "S24-AC-2: session templates state a budget or the strongest-model attempt without naming the ladder:$tpl_bad (grep matches: $tpl_all)"; fi
+
+if [ "$fails" -gt 0 ]; then echo "$fails of $total checks failed"; exit 1; fi
+echo "all $total checks passed"
