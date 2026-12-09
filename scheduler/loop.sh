@@ -123,8 +123,10 @@
 # profile through the stopped session's resume path, with one status line naming it and both profiles (S18-AC-11).
 # Roles (S25 D7): under a harness whose `harness.py roles` exits 1 (codex), no node build, node-PR or spec/adoption-PR update
 # or feedback starts or resumes, fresh or resumed, and the loop says once at start `harness <name> lacks roles: node builds,
-# updates and feedback off`. Such a unit is not queued: it stays ready, takes no turn, uses no start and writes no FAILED.
-# Triage and adoption sessions (scaffold, area, plan) start as usual.
+# updates and feedback off`. Such a unit is not queued: it stays ready, takes no turn, uses no start and writes no FAILED, and
+# it keeps its place: its waiting record is left alone (by the queue's sweep and by the no-queue one: a node/ or pr/ record
+# stays for a loop that has roles) and its RELEASE marker is not consumed (it stays in place, as an out-of-scope node's does,
+# with one status line per node per streak). Triage and adoption sessions (scaffold, area, plan) start as usual.
 # Work scope (S20): SCHED_SCOPE_ISSUES is a comma- or space-separated allowlist of positive issue numbers (each with
 # an optional '#'). Only an unset setting means no scope; one present but empty or whitespace-only, or malformed with
 # no valid number, holds every start (fail closed) with one status line naming it, and a malformed token beside a
@@ -2226,6 +2228,8 @@ queue_round() {
 	for f in "$state"/node/*/waiting "$state"/issue/*/waiting "$state"/pr/*/waiting "$state"/adopt/*/waiting; do
 		# a failed issues.py next says nothing about the issues: their records stay
 		[ "$inext_failed" = 1 ] && [[ $f == */issue/* ]] && continue
+		# S25 D7: without roles a node or PR unit is not listed, but it keeps its place: its record stays
+		case $f in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac
 		[ -e "$f" ] && [[ " ${keep[*]} " != *" $(dirname "$f") "* ]] && rm -f "$f"
 	done
 	# the throttle open and a priority unit waiting: the turn is asked for that unit alone (the first in priority.json's order)
@@ -2303,7 +2307,10 @@ open='' merged='' tick_forge='' live=() throttled=0 listed=0 fb_failed=0 fb_pid=
 # after its starts and queue_round, so a later mark still reaches priority.json.
 tick() {
 	listed=0 psync_saw=''
-	[ "$ramp" = 1 ] || rm -f "$state"/node/*/waiting "$state"/issue/*/waiting "$state"/pr/*/waiting "$state"/adopt/*/waiting   # no queue: nothing waits
+	if [ "$ramp" != 1 ]; then   # no queue: nothing waits (S25 D7: but without roles a node or PR unit keeps its place: its record stays)
+		rm -f "$state"/issue/*/waiting "$state"/adopt/*/waiting
+		[ "$roles_on" != 1 ] || rm -f "$state"/node/*/waiting "$state"/pr/*/waiting
+	fi
 	tick_run
 	if [ -n "$psync_saw" ] && [ "$psync_done" = 0 ]; then prio_pull "$psync_saw"; fi
 	[ "$listed" = 1 ] || rm -f "$state/waiting.json"
@@ -2348,16 +2355,26 @@ spec_scope() {
 }
 
 # take_releases: move the RELEASE markers into rels. An out-of-scope node's marker is not consumed: it stays in
-# place, is not acted on, and is said once per streak.
+# place, is not acted on, and is said once per streak. Nor is any node's marker while the harness lacks roles (S25 D7):
+# no node starts then, so the marker stays for a loop that has roles, with one line per node per streak (rolesheld).
+declare -A rolesheld=()
 take_releases() {
 	local f id
+	local -A rseen=()
 	[ "$pol_hold" = 1 ] && return 0   # S23: under a policy hold the markers wait for the tick after the fix
 	for f in "$state"/node/*/RELEASE; do
 		[ -e "$f" ] || continue
 		id=$(basename "$(dirname "$f")")
 		scope_check "$id" "$id" "node|$id" || continue
+		if [ "$roles_on" != 1 ]; then
+			rseen[$id]=1
+			[ -n "${rolesheld[$id]:-}" ] || say "$id: RELEASE found, nothing started, the marker stays in place: harness $hname lacks roles"
+			rolesheld[$id]=1
+			continue
+		fi
 		rels+=("$id"); rm -f "$f"
 	done
+	for id in "${!rolesheld[@]}"; do [ -n "${rseen[$id]:-}" ] || unset "rolesheld[$id]"; done   # a marker that is gone: its next hold is a new line
 }
 
 # policy_check (S23): the owner's model policy file, checked at the start of every tick, before any start. Without the file
@@ -2669,7 +2686,6 @@ tick_run() {
 		elif [ -e "$state/node/$id/FAILED" ]; then say "$saw; $id: RELEASE found, nothing started: it is FAILED"
 		elif [[ ${wspec[$id]:-} == fbnode\|* ]] || { [ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]]; }; then
 			say "$saw; $id: RELEASE found, nothing started: its PR feedback is for the feedback step, never a plain start"
-		elif [ "$roles_on" = 0 ] && [ -n "${isready[$id]:-}" ]; then say "$saw; $id: RELEASE found, nothing started: harness $hname lacks roles"
 		elif [ -n "${isready[$id]:-}" ]; then
 			if [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then say "$saw; $id: RELEASE found, the throttle is open; not started, SCHED_MAX ($cap) sessions are running"
 			elif [ "$ramp" = 1 ]; then say "$saw; $id: RELEASE found, the throttle is open; it takes no turn out of order and waits for its turn"
