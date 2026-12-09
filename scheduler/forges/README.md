@@ -84,9 +84,9 @@ forge or names a forge URL, at this node's base (G02 and G03 merged), with the i
 | `scheduler/issues.py:100` | `label remove` | the noodlebot label from an issue |
 | `scheduler/labels.py:42` | `label list` | the repository's labels, page by page |
 | `scheduler/labels.py:59` | `label ensure` | the noodlebot labels |
-| `scheduler/feedback.py:120` | `pr comments` | a PR's conversation comments (every page) |
-| `scheduler/feedback.py:120` | `pr line-comments` | a PR's line comments (every page) |
-| `scheduler/feedback.py:120` | `pr reviews` | a PR's reviews (every page) |
+| `scheduler/feedback.py:130` | `pr comments` | a PR's conversation comments (every page) |
+| `scheduler/feedback.py:130` | `pr line-comments` | a PR's line comments (every page) |
+| `scheduler/feedback.py:130` | `pr reviews` | a PR's reviews (every page) |
 | `scheduler/site.py:362` | `repo url` | an issue's web URL |
 | `scheduler/site.py:499` | `repo url` | an issue's web URL |
 | `scheduler/site.py:612` | `site publish` | the gist PATCH with the site's files (gh_patch) |
@@ -185,7 +185,7 @@ operation table (`forge.py`'s `_OPS`); the CLI parses it as a string and it is n
 
 ## Operations
 
-`pr review --number N --commit SHA --event E --body-file F [--comments-file C]` posts one review at SHA with its inline comments, in one call, and gives `{"id", "state", "head", "url"}` (`state` is `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED` for the events `APPROVE`, `REQUEST_CHANGES`, `COMMENT`; `head` is SHA). An inline comment outside the PR's diff fails the whole call (exit 1, the message names the comments) and leaves no review and no comment. `pr dismiss-review --number N --review ID --message-file F` sets that review to `DISMISSED` and gives the review as `pr reviews` does. `pr head-ref --number N` gives the ref (a JSON string) `git fetch <repo clone-url> REF` reads the PR's head from, a fork's too. `pr view` and `pr list` give `draft` and `fork` (booleans; `fork`: the head is in another repository than the base; `pr list --fields` takes `draft` and `fork`), and `pr reviews` gives each review's `commit` (the sha it was posted at, null when the forge does not say).
+`pr review --number N --commit SHA --event E --body-file F [--comments-file C]` posts one review at SHA with its inline comments, in one call, and gives `{"id", "state", "head", "url"}` (`state` is `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED` for the events `APPROVE`, `REQUEST_CHANGES`, `COMMENT`; `head` is SHA). An inline comment outside the PR's diff fails the whole call (exit 1, the message names the comments) and leaves no review and no comment. `pr dismiss-review --number N --review ID --message-file F` sets that review to `DISMISSED` and gives the review as `pr reviews` does. `pr head-ref --number N` gives the ref (a JSON string) `git fetch <repo clone-url> REF` reads the PR's head from, a fork's too. `pr view` and `pr list` give `draft` and `fork` (booleans; `fork`: the head is in another repository than the base; `pr list --fields` takes `draft` and `fork`), and `pr reviews` gives each review's `commit` (the sha it was posted at, null when the forge does not say). `pr line-comments` gives each comment's `review` (the id of the review it was posted with, null when it has none; GitHub's `pull_request_review_id`).
 
 `ci dispatch --workflow WF --ref REF [--input name=value ...]` makes one dispatch and gives `{"id": N}`, the id of the run it
 started; the GitHub backend sends `ref`, `inputs` and `"return_run_details": true` (GitHub then names the run in its answer) as a JSON body on stdin (never as fields or arguments) and, when the

@@ -27,6 +27,26 @@ TESTS = \
 	scheduler/report-u07.test.sh \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
+	scheduler/models.test.sh \
+	scheduler/loop-s23-none.test.sh \
+	scheduler/loop-s23-hold.test.sh \
+	scheduler/loop-s23-kinds.test.sh \
+	scheduler/loop-s23-prkinds.test.sh \
+	scheduler/loop-s23-pickup.test.sh \
+	scheduler/loop-s23-unmapped.test.sh \
+	scheduler/loop-s23-unreadable.test.sh \
+	scheduler/loop-s23-kinds0.test.sh \
+	scheduler/loop-s23-prkinds0.test.sh \
+	scheduler/loop-s23-release.test.sh \
+	scheduler/loop-s23-copy.test.sh \
+	scheduler/loop-s23-deepseek.test.sh \
+	scheduler/loop-s23-roles.test.sh \
+	scheduler/loop-s23-prroles.test.sh \
+	scheduler/loop-s23-pickrole.test.sh \
+	scheduler/models-s23-secret.test.sh \
+	scheduler/models-s23-echo.test.sh \
+	scheduler/loop-s23-refuse.test.sh \
+	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
@@ -34,10 +54,29 @@ TESTS = \
 	scheduler/report-s20.test.sh \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
+	scheduler/report-t06.test.sh \
+	scheduler/status-t06.test.sh \
+	scheduler/readme-t06.test.sh \
 	scheduler/labels.test.sh \
+	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \
+	scheduler/priority-t07.test.sh \
 	scheduler/usage.test.sh \
+	scheduler/usage-t06.test.sh \
+	scheduler/capacity.test.sh \
+	scheduler/loop-t06.test.sh \
+	scheduler/loop-t06-probe.test.sh \
+	scheduler/loop-t06-held.test.sh \
+	scheduler/loop-t06-spend.test.sh \
+	scheduler/loop-t06-claims.test.sh \
+	scheduler/loop-t06-pickup.test.sh \
+	scheduler/loop-t06-policy.test.sh \
+	scheduler/loop-t06-policy2.test.sh \
+	scheduler/loop-t06-policy3.test.sh \
+	scheduler/loop-t06-quiet.test.sh \
 	scheduler/loop-t04.test.sh \
+	scheduler/loop-t07.test.sh \
+	scheduler/loop-t07-order.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
 	scheduler/loop-t05-adopt.test.sh \
@@ -56,6 +95,7 @@ TESTS = \
 	scheduler/loop-t05-next.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/report-t05.test.sh \
+	scheduler/report-t07.test.sh \
 	scheduler/api-t05.test.sh \
 	scheduler/priority-api.test.sh \
 	scheduler/loop-t05-api.test.sh \
@@ -121,6 +161,8 @@ TESTS = \
 	scheduler/loop-g03.test.sh \
 	scheduler/loop-g03-own.test.sh \
 	scheduler/loop-g03-question.test.sh \
+	scheduler/loop-g16.test.sh \
+	scheduler/loop-g17.test.sh \
 	scheduler/loop-g03-slot.test.sh \
 	scheduler/loop-g03-update.test.sh \
 	scheduler/loop-g03-nodeupdate.test.sh \
@@ -187,6 +229,14 @@ TESTS = \
 	scheduler/loop-g02-gone2.test.sh \
 	scheduler/feedback-g06.test.sh \
 	scheduler/feedback-u05.test.sh \
+	scheduler/feedback-g13.test.sh \
+	scheduler/spec_update.test.sh \
+	scheduler/loop-g13.test.sh \
+	scheduler/loop-g13-question.test.sh \
+	scheduler/loop-g13-rounds.test.sh \
+	scheduler/loop-g13-default.test.sh \
+	scheduler/loop-g13-hold.test.sh \
+	scheduler/loop-g13-settings.test.sh \
 	scheduler/loop-g06-limit.test.sh \
 	scheduler/loop-s06-review.test.sh \
 	scheduler/loop-s02.test.sh \
@@ -212,6 +262,8 @@ TESTS = \
 	scheduler/api-p03.test.sh \
 	scheduler/harness.test.sh \
 	scheduler/harness-s18.test.sh \
+	scheduler/harness-s25.test.sh \
+	scheduler/loop-s25.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
@@ -224,6 +276,8 @@ TESTS = \
 	plugin/skills/node/skill-g07.test.sh \
 	plugin/skills/node/skill-u05.test.sh \
 	plugin/skills/node/skill-a10.test.sh \
+	plugin/skills/node/skill-d27.test.sh \
+	plugin/skills/triage/skill-g17.test.sh \
 	plugin/skills/node/skill-g08.test.sh \
 	plugin/skills/node/skill-g10.test.sh \
 	plugin/skills/node/bounded-tests.test.sh \
@@ -264,6 +318,6 @@ TESTS = \
 	container/container.test.sh
 
 test:
-	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT sh scheduler/runtests.sh $(TESTS)
+	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)
 
 .PHONY: test

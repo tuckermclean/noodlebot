@@ -1,0 +1,5 @@
+#!/bin/sh
+# tally [file...]: add up the amounts per name of the input lines (see SPEC.md).
+here=$(cd "$(dirname "$0")" && pwd -P)
+. "$here/../lib/tally.sh"
+if [ "$#" -gt 0 ]; then cat "$@"; else cat; fi | tally_sum

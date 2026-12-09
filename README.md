@@ -142,7 +142,8 @@ other.
 | Stop one repository's loop | `touch ~/STOP-<name>` |
 | Let a FAILED node or issue start again | `rm` its `FAILED`, or the API's `DELETE .../failed` ([API](#api)) |
 | Start one node the throttle holds | `POST .../nodes/<ID>/release` ([API](#api)) |
-| Let one issue's work run while the throttle holds | label it `noodlebot-priority`, or `POST .../priority/<issue>` ([API](#api)) |
+| Put one issue's work first, and let it wait for the throttle | label it `noodlebot-priority`, or `POST .../priority/<issue>` ([API](#api)): the label orders the work and respects the throttle, the API mark too |
+| Let one issue's work start despite the throttle's soft holds | label it `noodlebot-priority-no-throttle` (create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`) |
 | Retry a rejected deploy, or roll back | `POST /v1/deploy/retry`, `POST /v1/deploy/rollback` ([API](#api)) |
 
 - **`loops.sh watch`** (run by that timer) restarts a dead loop and the API with the settings of the last `loops.sh start`,
@@ -200,12 +201,22 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `NOODLEBOT_DATA` | `~/.local/share/noodlebot` | The runtime root ([Where things are](#where-things-are)). Every loop and tool must see the same one. |
 | `USAGE_5H_LIMIT` | `0.90` | **The throttle:** no new session starts while the 5-hour usage window is projected to pass this by its reset. Running sessions are never stopped. |
 | `USAGE_7D_PACE`, `USAGE_7D_MARGIN` | `1` (on), `0.10` | The throttle also holds while the 7-day window is more than the margin ahead of pace; `USAGE_7D_PACE=0` turns that weekly pace hold off. |
+| `USAGE_PROBE` | `1` | When the throttle holds for a soft reason, a probe: one small session that refreshes a profile's usage reading; `0` turns the probes off. It takes the profile's capacity like a session. |
+| `USAGE_PROBE_AGE` | `900` | A probe starts only when the newest reading of the held profile is older than this many seconds. |
+| `USAGE_PROBE_EVERY` | `300` | At most one probe starts across the machine per this many seconds. |
+| `METERED` | `0` | Profile key (in the profile's file, [Inference profiles](#inference-profiles)): `1` bills each call, so its sessions reserve against the admission budget. |
+| `SPEND_LIMIT_USD` | none | Profile key: the **admission budget**. No session is admitted whose reservation would take the profile's settled, unknown and reserved spend past it. A metered profile with no finite value starts nothing (`capacity.py` refuses it: "no finite SPEND_LIMIT_USD"), so `none` is not unlimited. It is not the provider's own cap or balance. |
+| `SPEND_UNKNOWN_USD` | `1.00` | Profile key: the charge for a result whose cost is unknown, and for a session that ends with no result. |
+| `SPEND_RESERVE_USD` | `1.00` | Profile key: the reservation each admitted session makes, released when its result settles its actual cost. |
+| `MAX_SESSIONS` | none | Profile key: the most sessions running under the profile at once, across every repository. |
+| `COOLDOWN` | `300` | Profile key: seconds the profile stays out of use after a provider error. |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
-| label `noodlebot-priority` | none | Not a variable: the owner's label on an issue lets that issue's units (triage, nodes, feedback, updates) start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace). Priority passes only the soft holds. It does not pass a rejected window, the 5-hour `allowed_warning` hold, `SCHED_MAX` or the machine budget. With `SCHED_RAMP=0` priority changes nothing. |
+| label `noodlebot-priority` | none | Not a variable: the owner's label on an issue orders that issue's units (triage, nodes, feedback, updates) ahead of the others, and they respect the throttle: while it holds for any reason (the 5-hour projection, the 7-day pace, or a rejected window) they wait, with one status line per wait. The API mark does the same. With `SCHED_RAMP=0` priority changes nothing. |
+| label `noodlebot-priority-no-throttle` | none | Not a variable: the owner's override. It lets that issue's units start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace), ahead of the `noodlebot-priority` ones. It passes the soft holds only, never a hard hold (a rejected window, the 5-hour `allowed_warning` hold, or an unknown reading), `SCHED_MAX` or the machine budget. Create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`. |
 | `SCHED_RAMP`, `SCHED_START_GAP` | `1`, the tick | The start queue: new sessions start one per gap across all loops (triages, updates and resumes first). `SCHED_RAMP=0` starts every ready unit at once. |
 | `SCHED_STARVE` | `21600` | A unit waiting longer than this (seconds) goes first. |
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
-| `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in. |
+| `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in: `claude-code` (the default, Claude Code on its own login) or `codex` (Codex on the owner's ChatGPT login, checked by `codex login status`, never an OpenAI API key). Under `codex`, role-dispatching sessions (node builds, updates and feedback) do not run yet: the loop starts none of them, and triage and adoption sessions run. |
 | `SCHED_PROFILE` | `anthropic` | The [inference profile](#inference-profiles) the sessions run under: its endpoint, credential and model aliases. Unset means the built-in `anthropic` profile. |
 | `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
@@ -249,6 +260,73 @@ Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh s
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
+
+Each profile's capacity is kept in `state/capacities.json` under the runtime root: its windows and when each reading was
+observed, whether it is available and the reasons a selection of it would be refused (`refuse`), its cooldown, its running
+count and cap, and, when `METERED=1`, its settled, unknown, reserved and exposure spend. `capacity.py` replaces it under a
+lock, and a restarted `capacity.py` reads it back to the same eligibility. The admission budget (`SPEND_LIMIT_USD`) is
+noodlebot's own ceiling: it admits a session only while the session's reservation (`SPEND_RESERVE_USD`) fits within it, and
+a session already running is never cut off, though it may spend more than its reservation. A provider's own cap or balance
+is a different number, recorded beside the budget with `scheduler/capacity.py provider --profile <name> --cap <usd>` (or
+`--balance <usd>` for the balance); a cap or balance below the admission budget makes the profile ineligible. The provider's
+own limit is the only hard one, and the report and `scheduler/status.sh` label which of the two numbers is which.
+
+## Model policy
+
+The owner chooses the model and the reasoning effort of each role in `~/.config/noodlebot/models.json`. Without that file
+nothing changes: every session starts with the argv and environment it had before, and the status log has no policy line.
+
+The file is one JSON object of these keys, each required, and no other key at any level:
+
+    {
+      "version": 1,
+      "orchestrator": {"model": "opus", "effort": "high"},
+      "triage": {"model": "sonnet", "effort": "medium"},
+      "tester": {"model": "haiku", "effort": "xhigh"},
+      "slice_reviewer": {"model": "sonnet", "effort": "high"},
+      "final_reviewer": {"model": "opus", "effort": "max"},
+      "pickup": {"model": "haiku", "effort": "low"},
+      "implementer": {"ladder": [{"model": "haiku", "effort": "medium"}, {"model": "sonnet", "effort": "max"}]}
+    }
+
+| Key | Its sessions |
+|---|---|
+| `version` | must be the number `1` |
+| `orchestrator` | a node build, a follow-up, a node-PR or spec-PR update, a feedback session, an adopt session, and a resume or restart of these |
+| `triage` | an issue's triage session, and its resume or restart |
+| `pickup` | the small session of the pickup run |
+| `tester`, `slice_reviewer`, `implementer`, `final_reviewer` | the dispatches inside a session (S24); `final_reviewer` also the reviewer App's review session (S17). This version checks them and passes none of them to a session |
+
+`model` is a tier alias, `haiku`, `sonnet` or `opus`. `effort` is one of `low`, `medium`, `high`, `xhigh` or `max`. The
+`implementer` key holds `{"ladder": [...]}`, a non-empty list of `{"model", "effort"}` rungs.
+
+Refused under every profile: a raw model id (a model name with a digit, a slash or a dot, such as `claude-opus-5-5` or
+`deepseek-flash[1m]`), `inherit`, any other value that is not a tier, an unknown key and a missing key. Under a profile that
+has a `BASE_URL`, a tier the profile does not map is refused too: a tier needs its `MODEL_HAIKU`, `MODEL_SONNET` or
+`MODEL_OPUS` key, or `MODEL`. The built-in `anthropic` profile and a profile without a `BASE_URL` map all three tiers.
+
+The loop checks the file at the start of every tick, under the selected profile (`SCHED_PROFILE`, `anthropic` when it is
+unset). While the file is invalid, or cannot be read (a folder, a FIFO, no permission), no new session starts: no node,
+follow-up, triage, update, feedback, adopt, resume or pickup run. Running sessions go on. The status log gets one line that
+names the file and its first problem, said once for each change of that problem. A `model` value that is no tier is quoted
+in that line (as JSON, up to 60 characters), so it can show a raw model id; a version or an effort value is never quoted.
+Once the owner fixes the file, the next tick starts the waiting work. A check that does not finish within 10 seconds holds
+the tick the same way.
+
+Each session start copies the file into the session's state folder (a `models.json` there, checked before the start; the
+pickup run's copy is `pickup/models.json`) and gives the session `NOODLEBOT_MODELS`, the copy's path, and
+`NOODLEBOT_MODEL_ROLE`, its role. The session reads only its copy, so an edit of `~/.config/noodlebot/models.json` after the
+start changes nothing that runs. The backend passes the role's pair as `--model <tier> --effort <effort>` and sets no
+`CLAUDE_CODE_SUBAGENT_MODEL`, so the Agent tool's own model parameter of each dispatch is what runs. The profile's tier
+aliases are set as before.
+
+A tier the harness refuses (the CLI reports the model as unavailable) ends that session with the refusal in its record. No
+session starts with another model in its place. That end is a failed start like any other: it uses one of the unit's starts,
+and once they are used the unit is `FAILED`.
+
+To check the file by hand, run `python3 -I scheduler/models.py check ~/.config/noodlebot/models.json` (add
+`--profile NAME` to check the tiers against a profile). It prints `OK` and exits 0, or one line per problem and exits 1; it
+exits 2 when the file cannot be read.
 
 ## Work scope
 
@@ -530,7 +608,7 @@ volume filesystem that supports the overlay storage driver (not NFS). The image 
 | `scheduler/report.py`, `nbctl.py`, `api.py` | The daily log, the terminal client, the API. `status.sh` is the older terminal view, replaced by `nbctl.py status`. |
 | `scheduler/unattended*.md`, `pickup.md`, `limit-resume.md` | The prompts the sessions get. |
 | `scheduler/forge.py`, `forges/` | The forge interface and its GitHub backend (the fake forge for tests is in `scheduler/testdata/forge/`) ([`forges/README.md`](scheduler/forges/README.md)). |
-| `scheduler/harness.py`, `harnesses/` | The agent-harness interface and its Claude Code backend ([`harnesses/README.md`](scheduler/harnesses/README.md)). |
+| `scheduler/harness.py`, `harnesses/` | The agent-harness interface and its backends: Claude Code, and Codex (S25: on the ChatGPT login; not yet run for real, and without role-dispatching sessions) ([`harnesses/README.md`](scheduler/harnesses/README.md)). |
 | `plugin/` | The skills every session loads (`/noodlebot:node <ID>`, `/noodlebot:triage <issue>`, `/noodlebot:adopt`) and their agents. With Claude Code: `claude --plugin-dir ~/gitrepos/noodlebot/plugin`. |
 | `container/` | The image, `compose.yaml`, `k8s/`. |
 | `site/` | The status site's front end. |

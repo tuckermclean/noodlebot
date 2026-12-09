@@ -10,8 +10,8 @@ exec </dev/null
 . "$src/testdata/lib/loop-t05.sh"
 
 t5new knd "P01:12"
-t5issue knd 31 noodlebot,noodlebot-priority 2026-11-30T09:00:00Z
-t5issue knd 12 noodlebot-priority 2026-11-30T10:00:00Z
+t5issue knd 31 noodlebot,noodlebot-priority-no-throttle 2026-11-30T09:00:00Z
+t5issue knd 12 noodlebot-priority-no-throttle 2026-11-30T10:00:00Z
 t5soft7 knd
 t5loop knd SCHED_MAX=1
 

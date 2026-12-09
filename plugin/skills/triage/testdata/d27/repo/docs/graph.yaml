@@ -1,0 +1,4 @@
+# tally: implementation dependency graph (the graph regime). Each node has a spec at nodes/<id>-<name>.md.
+template: {headings: [Purpose, Tests, Changes, Gate, Risks]}
+nodes:
+  - {id: X01, track: now, name: tally-script, deps: [], summary: "bin/tally adds up the amounts per name of its input lines and prints one total per name, sorted by name"}

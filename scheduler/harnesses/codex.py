@@ -1,0 +1,740 @@
+"""The Codex backend of scheduler/harness.py (S25): `codex exec` in the session's worktree, its JSON lines translated into
+S08's normalised event log events.jsonl. The contract of a backend is in scheduler/testdata/harness/fake.py (its header);
+the operations, the argv and the events are described in scheduler/harnesses/README.md (the Codex column).
+
+The module imports no other backend. Its recorder works as the Claude Code backend's does: the raw stream goes to stdout
+(session.jsonl) as it arrives, events.jsonl is written live under events.lock with events.pos recording the raw size it
+covers, and a rebuild from the raw log is byte-identical to the live file.
+"""
+import datetime
+import fcntl
+import json
+import os
+import re
+import stat
+import sys
+import time
+import _thread
+
+NAME = "codex"
+CAPS = ["resume", "usage"]
+# S25 Changes 2: the provider variables this backend removes from its child (a session never falls back to a metered API
+# key); run-session.sh's forge variables are dropped too.
+PROVIDER_VARS = ("OPENAI_API_KEY", "CODEX_API_KEY")
+FORGE_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "NOODLEBOT_FORGE_TOKEN_SCRIPT")
+# S25 Changes 8: the model policy's efforts as Codex takes them (its levels at the fixtures' version; max is xhigh, and
+# minimal is never chosen). An effort outside this table is not passed.
+EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
+# The item kinds that are tool uses (their started and completed items); an agent message is text.
+TOOL_KINDS = ("command_execution", "file_change", "mcp_tool_call", "web_search")
+LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit", re.I)
+# S25 D3: the reset of a usage limit, "try again at <when>." (the full date, or the time on the same local date).
+TRY_RE = re.compile(r"try again at ([^.]*)\.", re.I)
+WHEN_DATE_RE = re.compile(r"(?P<mon>[A-Za-z]{3}) (?P<day>\d{1,2})(?:st|nd|rd|th), (?P<year>\d{4}) "
+                          r"(?P<hour>\d{1,2}):(?P<min>\d{2}) (?P<ampm>[AP]M)", re.I)
+WHEN_TIME_RE = re.compile(r"(?P<hour>\d{1,2}):(?P<min>\d{2}) (?P<ampm>[AP]M)", re.I)
+# A UUIDv7 thread id: its first 48 bits are Unix milliseconds.
+UUID7_RE = re.compile(r"([0-9a-fA-F]{8})-([0-9a-fA-F]{4})-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
+MONTHS = {m: i for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+SKILL_EXCLUDE = "/.agents/skills/noodlebot-*"
+
+
+# --- the operations of the contract ----------------------------------------------------------------------------------
+
+def capabilities():
+    return list(CAPS)
+
+
+def roles_capable():
+    """No role agents: a node build's skill dispatches them, so the loop starts no such session under Codex (S25 D1)."""
+    return False
+
+
+def small_capable():
+    """No small-model start: the pickup is off under Codex (S09)."""
+    return False
+
+
+def skill_command(skill, args, shipped=False):
+    """$node B03: Codex names a skill with a dollar sign, shipped or not (_skill_links names the folders so)."""
+    return "$%s %s" % (skill, args)
+
+
+def matches(cmdline, unit):
+    """cmdline: /proc/<pid>/cmdline with NULs turned into spaces. Only the scheduler's own run-session.sh line matches."""
+    return re.search(r"run-session\.sh .* %s( |$)" % re.escape(unit), cmdline) is not None
+
+
+def match_pattern(unit):
+    """matches() as an extended regex for grep -E, the unit written into it."""
+    return r"run-session\.sh .* %s( |$)" % re.escape(unit)
+
+
+def _profile_refusal():
+    """The reason SCHED_PROFILE (unset or empty means codex) is refused by this backend, or None."""
+    name = os.environ.get("SCHED_PROFILE") or NAME
+    if name == NAME:
+        return None
+    return ("codex: SCHED_PROFILE names the profile %s; the codex harness runs only the codex profile (SCHED_PROFILE unset "
+            "or codex)" % name)
+
+
+def profile():
+    """codex; None after the reason is written to stderr (harness.py then exits 2, and run-session.sh refuses the start)."""
+    msg = _profile_refusal()
+    if msg:
+        sys.stderr.write(msg + "\n")
+        sys.stderr.flush()
+        return None
+    return NAME
+
+
+def profile_refused():
+    """Whether SCHED_PROFILE names another profile (S25 AC-5): preflight() then gives that message first, and harness.py's
+    preflight exits 2 for it, where any other failure exits 1."""
+    return _profile_refusal() is not None
+
+
+def preflight():
+    """None when `codex login status` reports a ChatGPT login, else the message. Codex's own output is never copied into the
+    message: an API-key login prints its key."""
+    import subprocess
+    msg = _profile_refusal()
+    if msg:
+        return msg
+    try:
+        p = subprocess.run(["codex", "login", "status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, env=_env(), timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "codex: cannot run codex login status (%s)" % type(e).__name__
+    if "Logged in using ChatGPT" in p.stdout.decode("utf-8", "replace"):
+        return None
+    return "codex: no ChatGPT login (codex login status reports none; log in with codex login, not with an API key)"
+
+
+def log_stat(state_dir):
+    """{"path", "size", "mtime"} of the raw log session.jsonl (size and mtime None when it does not exist)."""
+    path = _paths(state_dir)[0]
+    try:
+        st = os.stat(path)
+        return {"path": path, "size": st.st_size, "mtime": st.st_mtime}
+    except OSError:
+        return {"path": path, "size": None, "mtime": None}
+
+
+# --- the translation of one raw line into events (S25 D2, D3) ---------------------------------------------------------
+
+def _thread_time(sid):
+    """The time a UUIDv7 thread id encodes, in whole seconds; None for any other id."""
+    m = UUID7_RE.fullmatch(sid) if isinstance(sid, str) else None
+    return int(m.group(1) + m.group(2), 16) // 1000 if m else None
+
+
+def _at_or_after(ref, hour, minute):
+    """The first instant at or after ref (epoch seconds) whose local wall time is hour:minute; None when none is near."""
+    day = datetime.date.fromtimestamp(ref)
+    for n in range(3):
+        t = int(time.mktime(datetime.datetime.combine(day + datetime.timedelta(days=n),
+                                                      datetime.time(hour, minute)).timetuple()))
+        lt = time.localtime(t)
+        if t >= ref and (lt.tm_hour, lt.tm_min) == (hour, minute):
+            return t
+    return None
+
+
+def _clock(hour, ampm):
+    """The 24-hour hour of a 12-hour clock hour with AM or PM; None when the hour is out of range."""
+    if not 1 <= hour <= 12:
+        return None
+    return hour % 12 + (12 if ampm.upper() == "PM" else 0)
+
+
+def _reset(message, ref):
+    """The reset epoch seconds of a usage-limit message, None when it gives none or it is unreadable. A full local date and
+    time is that time; a time alone is the first at or after ref (the later of the thread's time and the last rejection's
+    reset)."""
+    try:
+        m = TRY_RE.search(message)
+        when = m.group(1).strip() if m else ""
+        d = WHEN_DATE_RE.fullmatch(when)
+        if d:
+            month = MONTHS.get(d.group("mon").lower())
+            hour = _clock(int(d.group("hour")), d.group("ampm"))
+            minute = int(d.group("min"))
+            if month is None or hour is None or minute > 59:
+                return None
+            return int(time.mktime(datetime.datetime(int(d.group("year")), month, int(d.group("day")), hour,
+                                                     minute).timetuple()))
+        t = WHEN_TIME_RE.fullmatch(when)
+        if t and ref is not None:
+            hour, minute = _clock(int(t.group("hour")), t.group("ampm")), int(t.group("min"))
+            if hour is None or minute > 59:
+                return None
+            return _at_or_after(ref, hour, minute)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return None
+
+
+def _result(subtype, text, limit):
+    return {"t": None, "type": "result", "subtype": subtype, "text": text, "cost": None, "turns": None, "limit": limit}
+
+
+def _tool_full(itype, item):
+    """The uncut text of a tool item: the first line of its command, of its first change's path, <server>.<tool>, or of its
+    query; None when it has none."""
+    if itype == "command_execution":
+        v = item.get("command")
+    elif itype == "file_change":
+        changes = item.get("changes")
+        first = changes[0] if isinstance(changes, list) and changes else None
+        v = first.get("path") if isinstance(first, dict) else None
+    elif itype == "mcp_tool_call":
+        v = ".".join(x for x in (item.get("server"), item.get("tool")) if isinstance(x, str) and x)
+    else:
+        v = item.get("query")
+    lines = v.splitlines() if isinstance(v, str) else []
+    return lines[0] if lines else None
+
+
+def _item(kind, item):
+    """The events of a started or completed item, None when it gives none. Stateless: a completed tool item gives its
+    tool_result whether or not its start was seen."""
+    itype = item.get("type")
+    if itype in TOOL_KINDS:
+        if kind == "item.started":
+            full = _tool_full(itype, item)
+            return [{"t": None, "type": "tool", "id": item.get("id"), "name": itype,
+                     "text": None if full is None else full[:200], "text_full": full,
+                     "label": "" if full is None else full[:100], "subagent": False, "background": False,
+                     "delay": None, "desc": None}]
+        return [{"t": None, "type": "tool_result", "id": item.get("id"), "subagent": False, "bg_id": None}]
+    if kind == "item.completed" and itype == "agent_message":
+        txt = item.get("text")
+        txt = " ".join(txt.split())[:400] if isinstance(txt, str) else ""
+        if txt:
+            return [{"t": None, "type": "text", "text": txt, "subagent": False}]
+    return None
+
+
+class _Reader:
+    """Translates the raw lines of one log, in order. A line's events depend on the lines before it: the thread a limit's
+    reset is counted from (the last thread.started's id) and the reset of the last rejection. A resumed recorder starts
+    from those two, recovered from events.jsonl (prior), so the live and the rebuilt events agree."""
+
+    def __init__(self, profile, prior=None):
+        self.profile = profile
+        self.thread, self.reset = prior or (None, None)
+
+    def feed(self, raw):
+        """The events of one raw line (bytes). A line whose events cannot be made for any reason is one garbled event."""
+        try:
+            return self._translate(raw.decode("utf-8", "replace"))
+        except Exception:   # RecursionError and the like: never lose the lines after this one
+            return [{"t": None, "type": "garbled"}] if raw.strip() else []
+
+    def text(self, raw):
+        """The events.jsonl text of one raw line: one ASCII-escaped JSON object per event."""
+        return "".join(json.dumps(e) + "\n" for e in self.feed(raw))
+
+    def _translate(self, line):
+        if not line.strip():
+            return []
+        try:
+            d = json.loads(line)
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            return [{"t": None, "type": "garbled"}]
+        kind = d.get("type")
+        if kind == "thread.started" and isinstance(d.get("thread_id"), str) and d["thread_id"]:
+            sid = d["thread_id"]
+            self.thread = _thread_time(sid)
+            return [{"t": None, "type": "start", "session": sid, "profile": self.profile}]
+        if kind == "turn.completed":
+            return [_result("success", None, False)]
+        if kind == "turn.failed":
+            err = d.get("error")
+            return self._failure(err.get("message") if isinstance(err, dict) else None)
+        if kind == "error":
+            return self._failure(d.get("message"))
+        item = d.get("item")
+        out = _item(kind, item) if kind in ("item.started", "item.completed") and isinstance(item, dict) else None
+        return out or [{"t": None, "type": "other"}]
+
+    def _failure(self, message):
+        """turn.failed and error: a usage limit gives a rejected usage reading (its reset) and then the result; any other
+        message gives the result alone."""
+        msg = message if isinstance(message, str) and message.strip() else None
+        limit = msg is not None and LIMIT_RE.search(msg) is not None
+        out = []
+        if limit:
+            known = [x for x in (self.thread, self.reset) if x is not None]
+            self.reset = _reset(msg, max(known) if known else None)
+            out.append({"t": None, "type": "usage", "status": "rejected", "has_status": True, "info_bad": False,
+                        "reset": self.reset, "window": None, "utilization": None, "windows": {}})
+        out.append(_result("error", msg, limit))
+        return out
+
+
+# --- the event log -----------------------------------------------------------------------------------------------------
+
+def _paths(state_dir):
+    return (os.path.join(state_dir, "session.jsonl"), os.path.join(state_dir, "events.jsonl"),
+            os.path.join(state_dir, "events.pos"))
+
+
+def _say(what, e):
+    """A failure on stderr: only the exception's type, never the text of an event."""
+    try:
+        sys.stderr.write("harness: %s: %s\n" % (what, type(e).__name__))
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def _replace(path, text):
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), _thread.get_ident())   # readers and the recorder never share one
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _write_pos(path, n):
+    _replace(path, "%d\n" % n)
+
+
+def _lock(state_dir, block):
+    """The lock the recorder holds for as long as it writes events.jsonl (a rebuild takes it too). None when it is not to be
+    had without waiting (block false)."""
+    fd = os.open(os.path.join(state_dir, "events.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _profile_of(state_dir):
+    """The state dir's profile (run-session.sh writes it before the harness starts); codex when there is none."""
+    try:
+        with open(os.path.join(state_dir, "profile"), encoding="utf-8") as f:
+            name = f.read().strip()
+    except OSError:
+        name = ""
+    return name or NAME
+
+
+def _read_events(ev):
+    try:
+        with open(ev, encoding="utf-8", errors="replace") as f:
+            out = []
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+            return out
+    except OSError:
+        return []
+
+
+def _prior(state_dir):
+    """(the thread time, the last rejection's reset) that events.jsonl holds: the references a resumed log's lines use."""
+    thread, reset = None, None
+    for e in _read_events(_paths(state_dir)[1]):
+        if not isinstance(e, dict):
+            continue
+        if e.get("type") == "start":
+            thread = _thread_time(e.get("session"))
+        elif e.get("type") == "usage" and e.get("status") == "rejected":
+            reset = e.get("reset")
+    return thread, reset
+
+
+def _build(state_dir, limit=None):
+    """events.jsonl from the raw log (its first limit bytes when given), and events.pos."""
+    raw, ev, pos = _paths(state_dir)
+    reader = _Reader(_profile_of(state_dir))
+    parts, size = [], 0
+    with open(raw, "rb") as f:
+        for line in f:
+            if limit is not None and size >= limit:
+                break
+            size += len(line)
+            parts.append(reader.text(line))
+    _replace(ev, "".join(parts))
+    _write_pos(pos, size)
+
+
+def rebuild(state_dir):
+    """events.jsonl from session.jsonl. False when a recorder is writing it."""
+    fd = _lock(state_dir, False)
+    if fd is None:
+        return False
+    try:
+        _build(state_dir)
+    finally:
+        os.close(fd)
+    return True
+
+
+def _translate_file(state_dir):
+    """The events of the raw log, translated in memory (no file written, no lock taken); None without a raw log."""
+    reader = _Reader(_profile_of(state_dir))
+    out = []
+    try:
+        with open(_paths(state_dir)[0], "rb") as f:
+            for line in f:
+                out.extend(reader.feed(line))
+    except OSError:
+        return None
+    return out
+
+
+def events(state_dir, write=True):
+    """The events of the session. write=False (the readers that must not write): translated in memory, no file made.
+    Otherwise events.jsonl is rebuilt from the raw log when it is missing or behind it."""
+    raw, ev, pos = _paths(state_dir)
+    if not write:
+        out = _translate_file(state_dir)
+        return _read_events(ev) if out is None else json.loads(json.dumps(out))
+    try:
+        rsize = os.path.getsize(raw)
+    except OSError:
+        return _read_events(ev)
+    try:
+        with open(pos) as f:
+            covered = int(f.read().strip())
+    except (OSError, ValueError):
+        covered = -1
+    if not os.path.exists(ev) or covered != rsize:
+        try:
+            rebuild(state_dir)
+        except Exception as e:   # never a traceback for the readers: they get the events file as it is
+            _say("events.jsonl not rebuilt", e)
+    return _read_events(ev)
+
+
+# --- recording -------------------------------------------------------------------------------------------------------
+
+def _out_base():
+    """The size of stdout when it is a regular file (the raw log, appended to), else None."""
+    try:
+        st = os.fstat(sys.stdout.fileno())
+        return st.st_size if stat.S_ISREG(st.st_mode) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _end_cut_line(state_dir, base):
+    """Before appending to a raw log whose last line was cut (no newline at its end), write the newline first, so that the
+    first line appended is a line of its own, live and rebuilt alike. Returns the raw log's size after it."""
+    if not base:
+        return base
+    raw = _paths(state_dir)[0]
+    try:
+        out, st = sys.stdout.fileno(), os.fstat(sys.stdout.fileno())
+        with open(raw, "rb") as f:
+            if (os.fstat(f.fileno()).st_dev, os.fstat(f.fileno()).st_ino) != (st.st_dev, st.st_ino):
+                return base   # stdout is not this state dir's raw log
+            f.seek(base - 1)
+            if f.read(1) in (b"\n", b""):
+                return base
+        sys.stdout.flush()
+        os.write(out, b"\n")
+        return base + 1
+    except (OSError, ValueError) as e:
+        _say("raw log not checked for a cut last line", e)
+        return base
+
+
+def _open_events(state_dir, fresh, base):
+    """Before the agent's first line: take the lock and make events.jsonl and events.pos exist and agree with the raw log (a
+    fresh start on an empty log: both empty; never deleted, so no reader sees them missing and rebuilds under the recorder).
+    Returns (lock fd, events.jsonl open for append)."""
+    _, ev, pos = _paths(state_dir)
+    fd = _lock(state_dir, True)
+    if fresh and not base:
+        _replace(ev, "")
+        _write_pos(pos, 0)
+    elif base is not None:   # appending to a log that has a history: events.jsonl must cover exactly that
+        try:
+            with open(pos) as f:
+                covered = int(f.read().strip())
+        except (OSError, ValueError):
+            covered = -1
+        if covered != base or not os.path.exists(ev):
+            _build(state_dir, base)
+    return fd, open(ev, "a", encoding="utf-8")
+
+
+def _record_stream(src, evf, pos, base, out, reader):
+    """Pass the raw lines of src to out and append their events to evf, live. The raw line goes first (the log is the
+    truth), then its events, then the position of the raw log that events.jsonl covers. A failure in the events leaves the
+    position behind, so that a rebuild makes them whole, and does not stop the stream."""
+    done, ok, raw_ok = base, True, True
+    for line in src:
+        if raw_ok:
+            try:
+                out.write(line)
+                out.flush()
+            except (OSError, ValueError):
+                raw_ok = False   # the log cannot be written: keep reading, so that the agent is not sent EPIPE
+        if done is not None:
+            done += len(line)
+        if not (ok and raw_ok):
+            continue
+        try:
+            evf.write(reader.text(line))
+            evf.flush()
+            if done is not None:
+                _write_pos(pos, done)
+        except Exception as e:
+            ok = False
+            _say("events.jsonl not written", e)
+    try:
+        evf.close()
+    except OSError:
+        pass
+
+
+def _alive(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    except (OSError, IndexError):
+        return False
+
+
+def record(state_dir, fresh, pidfile=None):
+    """The recorder of run-session.sh's pipeline: stdin is the agent's raw stream, stdout the raw log. It ignores SIGTERM
+    (stop_idle signals every child of run-session.sh; the agent stops, this finishes at EOF, so events.jsonl is complete). A
+    background task that kept the pipe open must not hold the session: once the agent (pid in pidfile) is gone and nothing
+    has come on the stream for 5 s, it ends."""
+    import signal, threading   # imported here: only the recorder and the runner need them (start-up cost of the readers)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    base = _end_cut_line(state_dir, _out_base())
+    fd, evf = _open_events(state_dir, fresh, base)
+    reader = _Reader(_profile_of(state_dir), _prior(state_dir) if base else None)
+    r, w = os.pipe()
+    src = os.fdopen(r, "rb")
+    last = [time.monotonic()]
+
+    def copy():
+        try:
+            with os.fdopen(w, "wb") as dst:
+                while True:
+                    chunk = os.read(0, 65536)
+                    if not chunk:
+                        break
+                    last[0] = time.monotonic()
+                    dst.write(chunk)
+                    dst.flush()
+        except OSError:
+            pass
+    th = threading.Thread(target=copy, daemon=True)
+    th.start()
+    finish = threading.Thread(target=_record_stream,
+                              args=(src, evf, _paths(state_dir)[2], base, sys.stdout.buffer, reader), daemon=True)
+    finish.start()
+    while finish.is_alive():
+        finish.join(0.5)
+        pid = None
+        if pidfile:
+            try:
+                with open(pidfile) as f:
+                    pid = int(f.read().strip())
+            except (OSError, ValueError):
+                pid = None
+        if pid is not None and not _alive(pid) and th.is_alive() and time.monotonic() - last[0] >= 5:
+            finish.join(1)   # what the copy already passed on
+            break
+    os.close(fd)
+    return 0
+
+
+def _run(worktree, state_dir, argv, env, fresh):
+    """Runs codex in the worktree with its raw stream recorded as record() does; returns its exit code."""
+    import signal, subprocess, threading
+    base = _end_cut_line(state_dir, _out_base())
+    fd, evf = _open_events(state_dir, fresh, base)
+    reader = _Reader(_profile_of(state_dir), _prior(state_dir) if base else None)
+    try:
+        proc = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    except OSError as e:
+        sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e))
+        sys.stderr.flush()
+        evf.close()
+        os.close(fd)
+        return 127
+
+    def fwd(signum, frame):
+        try:
+            proc.send_signal(signum)
+        except OSError:
+            pass
+    old = signal.signal(signal.SIGTERM, fwd)
+    th = threading.Thread(target=_record_stream,
+                          args=(proc.stdout, evf, _paths(state_dir)[2], base, sys.stdout.buffer, reader), daemon=True)
+    th.start()
+    rc = proc.wait()
+    th.join(5)   # a background task that kept the pipe open must not hold the session
+    signal.signal(signal.SIGTERM, old)
+    os.close(fd)
+    return 128 - rc if rc < 0 else rc
+
+
+# --- the command of a start and of a resume (S25 D4, D5) -------------------------------------------------------------
+
+def _env():
+    """This process's environment without the provider variables and the forge's. The Codex login is Codex's own file,
+    which only the codex command reads; CODEX_HOME is kept as inherited."""
+    drop = PROVIDER_VARS + FORGE_VARS
+    return {k: v for k, v in os.environ.items() if k not in drop}
+
+
+def _text_file(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().rstrip("\n")
+    except OSError:
+        return ""
+
+
+def _unattended(state_dir):
+    return _text_file(os.path.join(state_dir, "unattended.md"))
+
+
+def _git_common_dir(worktree):
+    """The git common directory of the worktree; None when it is no git repository."""
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", worktree, "rev-parse", "--git-common-dir"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = p.stdout.decode("utf-8", "replace").strip()
+    return os.path.abspath(os.path.join(worktree, out)) if p.returncode == 0 and out else None
+
+
+def _options(worktree, state_dir, sp, model, effort):
+    """The options of a start and of a resume, in D4's order (the non-global exec options come before `resume`). The system
+    prompt is a TOML basic string (JSON's escapes, with DEL escaped too)."""
+    argv = ["codex", "exec", "--json", "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
+            "-c", "sandbox_workspace_write.network_access=true", "--add-dir", state_dir]
+    common = _git_common_dir(worktree)
+    if common:
+        argv += ["--add-dir", common]
+    argv += ["-c", "developer_instructions=" + json.dumps(sp, ensure_ascii=False).replace("\x7f", "\\u007f")]
+    if model:
+        argv += ["--model", model]
+    if EFFORT.get(effort):
+        argv += ["-c", "model_reasoning_effort=" + EFFORT[effort]]
+    return argv
+
+
+def _exclude(worktree):
+    """The skills' link pattern in the worktree's git exclude file, once; skipped when the worktree is no git repository."""
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", worktree, "rev-parse", "--git-path", "info/exclude"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return
+    path = p.stdout.decode("utf-8", "replace").strip()
+    if p.returncode != 0 or not path:
+        return
+    path = os.path.join(worktree, path)
+    try:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = ""
+        if SKILL_EXCLUDE not in text.splitlines():
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(("" if not text or text.endswith("\n") else "\n") + SKILL_EXCLUDE + "\n")
+    except (OSError, UnicodeError) as e:
+        _say("git exclude not updated", e)
+
+
+def _tracked(worktree, rel):
+    """Whether git tracks the path rel (relative to the worktree) in the worktree's index. A worktree that is no git
+    repository, and a git that fails, count as untracked."""
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", worktree, "ls-files", "--error-unmatch", "--", rel], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
+def _skill_links(worktree, plugin):
+    """Before a start: <worktree>/.agents/skills/noodlebot-<skill> links to each folder of the plugin's skills/ that holds a
+    SKILL.md, which Codex discovers from the cwd up. An existing link is replaced; a tracked or non-link entry of that name
+    is left alone; the links are excluded from git, so no tracked file changes."""
+    try:
+        names = sorted(os.listdir(os.path.join(plugin, "skills")))
+    except OSError:
+        return
+    folder = os.path.join(worktree, ".agents", "skills")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for n in names:
+            src = os.path.join(plugin, "skills", n)
+            if not os.path.isfile(os.path.join(src, "SKILL.md")):
+                continue
+            link = os.path.join(folder, "noodlebot-" + n)
+            if _tracked(worktree, os.path.relpath(link, worktree)):
+                continue
+            if os.path.islink(link):
+                os.unlink(link)
+            elif os.path.lexists(link):
+                continue
+            os.symlink(os.path.realpath(src), link)
+    except OSError as e:
+        _say("skill links not made", e)
+        return
+    _exclude(worktree)
+
+
+def command(op, worktree, state_dir, *args, model=None, effort=None):
+    """What to run for start (prompt, system prompt file, plugin) or resume (session id, prompt): (argv, env, cwd), or
+    (None, None, None) after the profile's reason is written to stderr (harness.py then exits 2)."""
+    if profile() is None:
+        return None, None, None
+    if op == "start":
+        prompt, sp_file, plugin = args
+        _skill_links(worktree, plugin)
+        argv = _options(worktree, state_dir, _text_file(sp_file), model, effort) + [prompt]
+    else:
+        sid, prompt = args
+        argv = _options(worktree, state_dir, _unattended(state_dir), model, effort) + ["resume", sid, prompt]
+    return argv, _env(), worktree
+
+
+def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort=None):
+    """A start in the foreground: the raw stream on this process's stdout, events.jsonl written as it runs; the exit code."""
+    if profile() is None:
+        return 2
+    _skill_links(worktree, plugin)
+    return _run(worktree, state_dir, _options(worktree, state_dir, system_prompt, model, effort) + [prompt], _env(), True)
+
+
+def resume(worktree, state_dir, session_id, prompt, model=None, effort=None):
+    """A resume of session_id, appending to the same raw log and events.jsonl; the exit code."""
+    if profile() is None:
+        return 2
+    argv = _options(worktree, state_dir, _unattended(state_dir), model, effort) + ["resume", session_id, prompt]
+    return _run(worktree, state_dir, argv, _env(), False)
