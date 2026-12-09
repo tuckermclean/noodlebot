@@ -237,5 +237,17 @@ for sk in "$tsk:triage" "$ask:adopt"; do
 		"$wf" "$nw" "$np" "$fpair" 'resolution review' "$dmp"
 done
 
+# --- Clause-by-clause checks (added after the second slice review, at 7350161): each fails when its clause is dropped from the
+# retry rule of the node skill ---
+s24_sen "S24-AC-3: attempt k is dispatched with rung k's model and effort (the rung of that attempt, both parameters) as the dispatch's model and effort parameters" "$nsk" \
+	'attempt [kni]([ ,]|$)' "rung [kni].s model and +effort" "dispatch.s model and +effort parameters"
+s24_sen "S24-AC-4: every attempt gets the SHA of every failed diff of the slice (every or each or all of the failed diffs, not one of them)" "$nsk" \
+	'(every|each|all|any) (implementer )?attempts?' '(every|all) (earlier|previous|prior)|(earlier|previous|prior) findings' 'finding' 'sha' 'failed diff' \
+	'(not|never) (only|just|merely)|not the last|rather than (only )?(the )?last' 'slice' \
+	'sha of (every|each|all) failed diff|(every|all) failed diffs?'
+s24_sen "S24-AC-7: without the file the tester, the slice reviewer, the whole-node reviewer and the resolution review are each named as passing neither model nor effort" "$nsk" \
+	"$nofile" "$neither" 'frontmatter' 'is used|are used|applies|apply|stands|stay|remain' 'parameter|model|effort' 'tester|reviewer|dispatch' \
+	'tester' 'slice reviewer' 'whole.node reviewer' 'resolution review'
+
 if [ "$fails" -gt 0 ]; then echo "$fails of $total checks failed"; exit 1; fi
 echo "all $total checks passed"
