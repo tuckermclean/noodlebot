@@ -44,6 +44,9 @@ TESTS = \
 	scheduler/loop-s23-prroles.test.sh \
 	scheduler/loop-s23-pickrole.test.sh \
 	scheduler/models-s23-secret.test.sh \
+	scheduler/models-s23-echo.test.sh \
+	scheduler/loop-s23-refuse.test.sh \
+	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
