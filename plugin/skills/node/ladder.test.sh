@@ -215,5 +215,27 @@ total=$((total + 1))
 if [ "$tpl_n" -ge 7 ]; then ok "S24-AC-2: at least seven session templates scheduler/unattended*.md are checked for the policy file"
 else bad "S24-AC-2: expected at least seven session templates scheduler/unattended*.md, found $tpl_n"; fi
 
+# --- Narrow checks on the model parameter (S24-AC-7, added after the slice review at 54e9642): "model policy file" in a
+# sentence already met the pattern 'model', so each with-file dispatch sentence is also required to say "the dispatch's
+# model and effort parameters" as one phrase; dropping "model" from it fails the check ---
+dmp="dispatch.s model and +effort parameters"
+s24_sen "S24-AC-7: with the file the tester (every tester, a pin's tester included) passes the tester pair as both the dispatch's model and its effort parameter" "$nsk" \
+	"$wf" "$nw" "$np" "$tpair" 'every tester' 'pin' "$dmp"
+s24_sen "S24-AC-7: with the file the slice reviewer passes the slice_reviewer pair as both the dispatch's model and its effort parameter" "$nsk" \
+	"$wf" "$nw" "$np" "$spair" 'slice reviewer' "$dmp"
+s24_sen "S24-AC-7: with the file the whole-node reviewer of the fresh review passes the final_reviewer pair as both the dispatch's model and its effort parameter" "$nsk" \
+	"$wf" "$nw" "$np" "$fpair" 'whole.node reviewer' 'fresh review' "$dmp"
+s24_sen "S24-AC-7: with the file the whole-node reviewer of the re-review at a new head passes the final_reviewer pair as both the dispatch's model and its effort parameter" "$nsk" \
+	"$wf" "$nw" "$np" "$fpair" 'whole.node reviewer' 're-review' 'new head' "$dmp"
+s24_sen "S24-AC-7: with the file the new reviewer after a push following the final review passes the final_reviewer pair as both the dispatch's model and its effort parameter" "$nsk" \
+	"$wf" "$nw" "$np" "$fpair" 'new (final )?review' 'whole node or the diff|the diff' "$dmp"
+s24_sen "S24-AC-7: with the file every resolution review (node skill) passes the final_reviewer pair as both the dispatch's model and its effort parameter" "$nsk" \
+	"$wf" "$nw" "$np" "$fpair" 'resolution review' "$dmp"
+for sk in "$tsk:triage" "$ask:adopt"; do
+	f=${sk%:*}; nm=${sk#*:}
+	s24_sen "S24-AC-7: with the file the $nm skill's resolution review passes the final_reviewer pair as both the dispatch's model and its effort parameter" "$f" \
+		"$wf" "$nw" "$np" "$fpair" 'resolution review' "$dmp"
+done
+
 if [ "$fails" -gt 0 ]; then echo "$fails of $total checks failed"; exit 1; fi
 echo "all $total checks passed"
