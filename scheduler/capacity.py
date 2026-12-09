@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The per-profile capacity record: eligibility, selection and its claims, the spending reservations, and refresh (T06 S2).
 
-  capacity.py [--now EPOCH] select --profiles A,B,... --claim KEY [--priority]
+  capacity.py [--now EPOCH] select --profiles A,B,... --claim KEY [--priority] [--holder PID]
   capacity.py [--now EPOCH] release --profile P --claim KEY
   capacity.py [--now EPOCH] settle --profile P --claim KEY --basis reported|unknown|none [--cost USD]
+                            [--earlier-cost USD] [--earlier-unknown N]
   capacity.py [--now EPOCH] hold --profile P --kind cooldown|balance [--until EPOCH]
   capacity.py [--now EPOCH] provider --profile P [--cap USD] [--balance USD]
   capacity.py [--now EPOCH] refresh --profile P
@@ -19,8 +20,13 @@ runs, no soft hold (the 5-hour projection, the 7-day pace) is set unless --prior
 sessions plus pending claims), and, when METERED=1, the ledger is readable, SPEND_LIMIT_USD is finite, no provider cap or
 balance is below it, and exposure plus the new reservation fits within it. A selection claims the profile under KEY and,
 when metered, reserves SPEND_RESERVE_USD; release drops the claim; settle releases it and charges the result, and a session
-that ended with no result keeps its reservation as exposure and is charged SPEND_UNKNOWN_USD. The admission budget bounds
-admission only: a running session is never cut off. Status lines go to stderr, one per line, each naming its profile.
+that ended with no result keeps its reservation as exposure and is charged SPEND_UNKNOWN_USD. A claim counts as a running
+session while KEY's session.pid names a live session, or, made with --holder, while that process runs (a loop that runs a
+probe or a pickup run in the foreground holds its claim, T06-AC-14); any other claim is pending for SCHED_START_GAP
+seconds. A resumed session's log holds an attempt per start: settle takes the last one's --basis and --cost, and the
+others' reported cost (--earlier-cost) and number without one (--earlier-unknown, each charged SPEND_UNKNOWN_USD). The
+admission budget bounds admission only: a running session is never cut off. Status lines go to stderr, one per line, each
+naming its profile.
 The output of select is the chosen profile's name, or "none: " and the reasons.
 """
 import argparse
@@ -173,6 +179,9 @@ def values(en):
         if not isinstance(cl, dict) or number(cl.get("time")) is None or number(cl.get("reserve")) is None \
                 or cl["reserve"] < 0:
             raise ValueError("claim")
+        h = cl.get("holder")
+        if h is not None and not (isinstance(h, dict) and isinstance(h.get("pid"), int) and isinstance(h.get("start"), int)):
+            raise ValueError("holder")
     ended = en.get("ended", [])
     if not isinstance(ended, list) or any(not isinstance(e, dict) or number(e.get("reserve")) is None
                                           or e["reserve"] < 0 for e in ended):
@@ -281,23 +290,44 @@ def live_pid(pidfile):
         return False
 
 
-def live_count(state, name, claims):
+def proc_start(pid):
+    """When process pid started (clock ticks after boot, field 22 of /proc/<pid>/stat), or None when no such process runs
+    (none, a zombie, unreadable). With its pid it names one process: a later process given the same pid started later."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            rest = f.read().rsplit(b")", 1)[1].split()
+        return None if rest[0] in (b"Z", b"X") else int(rest[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def held(cl):
+    """True while the claim's holder runs: the process select named with --holder (a loop that runs a probe or a pickup
+    run in the foreground, T06-AC-14), the same pid with the same start time."""
+    h = cl.get("holder")
+    return isinstance(h, dict) and isinstance(h.get("pid"), int) and isinstance(h.get("start"), int) \
+        and proc_start(h["pid"]) == h["start"]
+
+
+def live_count(state, name, claims, key=None):
     """The live sessions of a profile, each counted once: a unit folder's live session.pid whose profile file names it,
-    and each claim whose session has started (a probe's or a pickup run's folder is none of the unit kinds)."""
+    and each claim whose session has started or whose holder runs (a probe's or a pickup run's folder is none of the unit
+    kinds: the loop that runs it holds its claim). key: the claim being made, which replaces a held claim of its own key."""
     found = set()
     for kind in KINDS:
         for pidf in glob.glob(os.path.join(glob.escape(state), "*", kind, "*", "session.pid")):
             if usage.profile_file(os.path.dirname(pidf)) == name and live_pid(pidf):
                 found.add(folder(os.path.dirname(pidf)))
-    found.update(folder(k) for k in claims if live_pid(os.path.join(k, "session.pid")))
+    found.update(folder(k) for k, cl in claims.items()
+                 if live_pid(os.path.join(k, "session.pid")) or (k != key and held(cl)))
     return len(found)
 
 
 def pending(claims, key, now, gap):
-    """The claims that hold a start slot: not the one being made, no live session yet, and made less than the start gap
-    ago (T06-AC-6)."""
+    """The claims that hold a start slot: not the one being made, no live session yet and no holder running (those are
+    running sessions), and made less than the start gap ago (T06-AC-6)."""
     return sum(1 for k, cl in claims.items()
-               if k != key and now - cl["time"] < gap and not live_pid(os.path.join(k, "session.pid")))
+               if k != key and now - cl["time"] < gap and not live_pid(os.path.join(k, "session.pid")) and not held(cl))
 
 
 def view(name, c, key=None, priority=False):
@@ -321,7 +351,7 @@ def view(name, c, key=None, priority=False):
     cool = v["cooldown_until"]
     cool_on = cool is not None and cool > c.now
     claims = v["claims"]
-    running = live_count(c.state, name, claims)
+    running = live_count(c.state, name, claims, key)
     waiting = pending(claims, key, c.now, c.gap)
     reserved = sum(cl["reserve"] for k, cl in claims.items() if k != key) + sum(e["reserve"] for e in v["ended"])
     expo = v["settled_usd"] + v["unknown_usd"] + reserved
@@ -381,7 +411,11 @@ def select(a, c, writable, state):
         if not writable:   # a non-metered profile proceeds without the record
             chosen = name
             break
-        c.led["profiles"].setdefault(name, {}).setdefault("claims", {})[a.claim] = {"time": c.now, "reserve": reserve}
+        cl = {"time": c.now, "reserve": reserve}
+        start = proc_start(a.holder) if a.holder is not None else None
+        if start is not None:   # the claim counts as a running session while its holder runs (T06-AC-14)
+            cl["holder"] = {"pid": a.holder, "start": start}
+        c.led["profiles"].setdefault(name, {}).setdefault("claims", {})[a.claim] = cl
         refresh(c, names)
         try:
             write(state, c.led)
@@ -417,7 +451,9 @@ def settle(en, a, c):
     """A session's outcome (T06-AC-5, -10, -11). A result releases the claim's reservation; a reported cost that is a
     finite number is spent, and any other basis is charged SPEND_UNKNOWN_USD as unknown, never as zero. A session that
     ended with no result keeps its reservation as exposure (it is never released, not even by a later selection of the
-    same unit) and is charged SPEND_UNKNOWN_USD. A profile that is not metered has no spend record: only its claim goes."""
+    same unit) and is charged SPEND_UNKNOWN_USD. --basis and --cost are the last attempt's; a resumed session's earlier
+    attempts are spent too (--earlier-cost) and each one without an authoritative cost is charged SPEND_UNKNOWN_USD
+    (--earlier-unknown). A profile that is not metered has no spend record: only its claim goes."""
     claim = en.get("claims", {}).pop(a.claim, None)
     try:
         s = settings(a.profile)
@@ -426,16 +462,18 @@ def settle(en, a, c):
     if s is not None and not s["metered"]:
         return
     v = values(en)
+    unit = s["unknown"] if s else 1.0
+    settled, unknown = v["settled_usd"] + a.earlier_cost, v["unknown_usd"] + unit * a.earlier_unknown
+    cost = finite(a.cost) if a.basis == "reported" else None
     if a.basis == "none":
         if claim is not None:
             en.setdefault("ended", []).append({"claim": a.claim, "time": c.now, "reserve": claim["reserve"]})
-        en["unknown_usd"] = v["unknown_usd"] + (s["unknown"] if s else 1.0)
-        return
-    cost = finite(a.cost) if a.basis == "reported" else None
-    if cost is not None and cost >= 0:
-        en["settled_usd"] = v["settled_usd"] + cost
+        unknown += unit
+    elif cost is not None and cost >= 0:
+        settled += cost
     else:
-        en["unknown_usd"] = v["unknown_usd"] + (s["unknown"] if s else 1.0)
+        unknown += unit
+    en["settled_usd"], en["unknown_usd"] = settled, unknown
 
 
 def change(a, c, writable, state):
@@ -505,6 +543,19 @@ def finite_arg(s):
     return x
 
 
+def spent_arg(s):
+    x = finite(s)
+    if x is None or x < 0:
+        raise argparse.ArgumentTypeError("not a finite number, zero or more: %r" % s)
+    return x
+
+
+def count_arg(s):
+    if not s.isdigit():
+        raise argparse.ArgumentTypeError("not a whole number: %r" % s)
+    return int(s)
+
+
 def main():
     ap = argparse.ArgumentParser(prog="capacity.py")
     ap.add_argument("--now", type=finite_arg, help="the time the decisions are made at (default: the clock's)")
@@ -513,6 +564,7 @@ def main():
     s.add_argument("--profiles", required=True, help="the profiles in the order to try")
     s.add_argument("--claim", required=True, help="the unit's folder: the claim's key")
     s.add_argument("--priority", action="store_true", help="a soft hold does not refuse")
+    s.add_argument("--holder", type=int, help="the pid that holds the claim: it counts as a running session while that runs")
     r = sub.add_parser("release", help="drop a claim and its reservation (a failed turn or start)")
     r.add_argument("--profile", required=True)
     r.add_argument("--claim", required=True)
@@ -521,6 +573,10 @@ def main():
     t.add_argument("--claim", required=True)
     t.add_argument("--basis", required=True, choices=("reported", "unknown", "none"))
     t.add_argument("--cost", help="the result's cost in USD (reported only)")
+    t.add_argument("--earlier-cost", type=spent_arg, default=0.0,
+                   help="the reported cost in USD of the session's earlier attempts (a resumed session's), spent too")
+    t.add_argument("--earlier-unknown", type=count_arg, default=0,
+                   help="how many earlier attempts had no authoritative cost: each is charged as unknown")
     h = sub.add_parser("hold", help="a provider-error cooldown, or a balance hold")
     h.add_argument("--profile", required=True)
     h.add_argument("--kind", required=True, choices=("cooldown", "balance"))
