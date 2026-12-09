@@ -262,6 +262,203 @@ fifoname() {
 }
 ck "S26-AC-1 fix (F3): SCHED_PROFILE=<a FIFO profile>: harness.py name returns within 10 s, exit 0, claude-code" fifoname
 
+echo "--- S26 slice 3: S26-AC-8 a Codex session's model and effort from the policy copy"
+# S26-AC-8: harness.py exec-start and exec-resume (run-session.sh's stage 1) under a codex profile, with the policy copy named by
+# NOODLEBOT_MODELS and the role by NOODLEBOT_MODEL_ROLE (what run-session.sh exports). The profile maps each tier to a marker GPT model.
+pl=$(cd "$src/../plugin" && pwd)
+# the caller's own environment may name Claude (a session variable such as AI_AGENT=claude-code): it is not what the cases look at
+for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=\(haiku\|sonnet\|opus\|claude-.*\)$/\1/p'); do
+	unset "$v"
+done
+mkprof "$home" onlysonnet HARNESS=codex MODEL_SONNET=gpt-mark-sonnet
+cat >"$S/chk.py" <<'PY'
+import sys
+mode, path = sys.argv[1], sys.argv[2]
+aliases = ("haiku", "sonnet", "opus")
+raw = open(path, "rb").read()
+
+
+def bad(v):
+    return v in aliases or v.startswith("claude-")
+
+
+def layout(a, kind):
+    if kind == "resume":
+        if a[-3:-2] != ["resume"] or "resume" in a[:-3]:
+            sys.exit("argv does not end with resume <id> <prompt>: " + repr(a[-4:]))
+        return a[:-3]
+    if "resume" in a:
+        sys.exit("a start argv holds resume")
+    return a[:-1]
+
+
+if mode in ("model", "effort", "none", "alias-argv"):
+    a = [x.decode() for x in raw.split(b"\0")[:-1]]
+if mode == "model":
+    opts = layout(a, sys.argv[3])
+    if opts.count("--model") != 1 or opts[opts.index("--model") + 1:][:1] != [sys.argv[4]]:
+        sys.exit("expected exactly one --model %s before the prompt (and any resume): %r" % (sys.argv[4], [x for x in a if x.startswith("-") or x.startswith("gpt")]))
+elif mode == "effort":
+    opts = layout(a, sys.argv[3])
+    pairs = [i for i in range(len(opts) - 1) if opts[i] == "-c" and opts[i + 1].startswith("model_reasoning_effort=")]
+    if len(pairs) != 1 or opts[pairs[0] + 1] != "model_reasoning_effort=" + sys.argv[4]:
+        sys.exit("expected exactly one -c model_reasoning_effort=%s before the prompt (and any resume): %r" % (sys.argv[4], [opts[i + 1] for i in pairs]))
+elif mode == "none":
+    if "--model" in a or any("model_reasoning_effort" in x for x in a):
+        sys.exit("argv carries --model or model_reasoning_effort: " + repr([x for x in a if x == "--model" or "model_reasoning_effort" in x]))
+elif mode == "alias-argv":
+    hits = [x for x in a if bad(x) or bad(x.partition("=")[2])]
+    if hits:
+        sys.exit("a tier alias or claude- id is an argv value: " + repr(hits))
+elif mode == "alias-env":
+    hits = [ln.split("=", 1)[0] for ln in raw.decode("utf-8", "replace").splitlines() if "=" in ln and bad(ln.split("=", 1)[1])]
+    if hits:
+        sys.exit("a tier alias or claude- id is an environment value of: " + repr(hits))
+else:
+    if mode not in ("model", "effort", "none", "alias-argv", "alias-env"):
+        sys.exit("unknown mode")
+PY
+# mkpol <file> <tester tier> <tester effort>: a valid policy (S23's shape); the other roles sonnet/medium
+mkpol() {
+	f=$1; mkdir -p "$(dirname "$f")"
+	{
+		printf '{"version": 1'
+		for r in orchestrator triage tester slice_reviewer final_reviewer pickup; do
+			if [ "$r" = tester ]; then printf ', "%s": {"model": "%s", "effort": "%s"}' "$r" "$2" "$3"
+			else printf ', "%s": {"model": "sonnet", "effort": "medium"}' "$r"; fi
+		done
+		printf ', "implementer": {"ladder": [{"model": "haiku", "effort": "medium"}]}}\n'
+	} >"$f"
+}
+# cx <tag> <start|resume> <home> <profile> [env assignment...]: harness.py exec-start or exec-resume (the fake codex is exec'd) under
+# that profile; sets CX_RC; the fake codex's records are in $l, the state folder (recording codex) is $d, stderr is $d/err.
+cx() {
+	tag=$1 op=$2 h=$3 p=$4; shift 4
+	l=$S/log-$tag d=$S/state-$tag
+	mkdir -p "$l" "$d"
+	printf 'You are unattended.\n' >"$d/unattended.md"; echo codex >"$d/harness"; : >"$d/session.jsonl"
+	case $op in start) opa="START-PROMPT-S26 $d/unattended.md $pl" ;; *) opa="$sid RESUME-PROMPT-S26" ;; esac
+	# shellcheck disable=SC2086
+	env -u SCHED_PROFILE -u SCHED_HARNESS -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE SCHED_PROFILE="$p" HOME="$h" CODEX_HOME="$ch" \
+		PATH="$fx:$S/bin:$PATH" FAKE_CODEX_LOG="$l" FAKE_CODEX_OUTPUT="$fx/normal.jsonl" "$@" \
+		timeout -k 1 20 python3 -I "$src/harness.py" "exec-$op" "$d/agent.pid" "$wt" "$d" $opa >"$d/out" 2>"$d/err" </dev/null
+	CX_RC=$?
+}
+chk() { python3 -I "$S/chk.py" "$@"; }
+cnt=0
+for op in start resume; do
+	for row in haiku:low:codex:home2 sonnet:medium:mycodex:home opus:high:codex:home2 haiku:xhigh:mycodex:home sonnet:max:codex:home2; do
+		tier=${row%%:*}; rest=${row#*:}; eff=${rest%%:*}; rest=${rest#*:}; prof=${rest%%:*}; hk=${rest#*:}
+		case $hk in home) h=$home ;; *) h=$home2 ;; esac
+		want=$eff; [ "$eff" != max ] || want=xhigh
+		cnt=$((cnt + 1))
+		mkpol "$S/pol-$cnt.json" "$tier" "$eff"
+		cx "m$cnt" "$op" "$h" "$prof" NOODLEBOT_MODELS="$S/pol-$cnt.json" NOODLEBOT_MODEL_ROLE=tester
+		w="a $op under the codex profile $prof, role tier $tier effort $eff"
+		ck "S26-AC-8: $w: the fake codex ran" ranCodex
+		ck "S26-AC-8: $w: argv carries --model gpt-mark-$tier" chk model "$l/argv" "$op" "gpt-mark-$tier"
+		ck "S26-AC-8: $w: argv carries -c model_reasoning_effort=$want" chk effort "$l/argv" "$op" "$want"
+		ck "S26-AC-8: $w: no tier alias or claude- id is an argv value" chk alias-argv "$l/argv"
+		ck "S26-AC-8: $w: no tier alias or claude- id is an environment value" chk alias-env "$l/env"
+	done
+done
+for op in start resume; do
+	cx "np-$op" "$op" "$home" mycodex
+	w="a $op under the codex profile mycodex without a policy file"
+	ck "S26-AC-8: $w: the fake codex ran" ranCodex
+	ck "S26-AC-8: $w: argv carries neither --model nor model_reasoning_effort" chk none "$l/argv"
+done
+# an unmapped tier (the profile maps only MODEL_SONNET, the role's tier is haiku) and an unusable copy fail the start: exit 2, a message
+# on stderr, the fake codex not run (no other model is used)
+mkpol "$S/pol-um.json" haiku high
+failstart() {
+	[ "$CX_RC" = 2 ] || { echo "exit $CX_RC, expected 2"; return 1; }
+	[ -s "$d/err" ] || { echo "no message on stderr"; return 1; }
+	noCodex
+}
+for op in start resume; do
+	cx "um-$op" "$op" "$home" onlysonnet NOODLEBOT_MODELS="$S/pol-um.json" NOODLEBOT_MODEL_ROLE=tester
+	ck "S26-AC-8: a $op whose role tier haiku the profile onlysonnet leaves unmapped: exit 2, a message, no codex run" failstart
+done
+cx um-bad start "$home" mycodex NOODLEBOT_MODELS="$S/no-such-policy.json" NOODLEBOT_MODEL_ROLE=tester
+ck "S26-AC-8: a start whose policy copy cannot be read: exit 2, a message, no codex run (no fallback to a default model)" failstart
+# run-session.sh end to end: the policy copy it makes from $HOME/.config/noodlebot/models.json, role SCHED_MODEL_ROLE
+h8=$S/home8
+mkdir -p "$h8/.config/noodlebot/profiles" && printf '%s\n' "$tok" >"$h8/.config/noodlebot/oauth-token"
+mkprof "$h8" mycodex HARNESS=codex $tiers
+mkpol "$h8/.config/noodlebot/models.json" sonnet max
+rs e8 "$h8" SCHED_PROFILE=mycodex SCHED_MODEL_ROLE=tester
+ck "S26-AC-8: run-session.sh under the codex profile mycodex, role tester (sonnet, max): the fake codex ran" ranCodex
+ck "S26-AC-8: run-session.sh under mycodex: argv carries --model gpt-mark-sonnet" chk model "$l/argv" start gpt-mark-sonnet
+ck "S26-AC-8: run-session.sh under mycodex: argv carries -c model_reasoning_effort=xhigh (max)" chk effort "$l/argv" start xhigh
+ck "S26-AC-8: run-session.sh under mycodex: no tier alias or claude- id is an argv value" chk alias-argv "$l/argv"
+ck "S26-AC-8: run-session.sh under mycodex: no tier alias or claude- id is an environment value" chk alias-env "$l/env"
+# under a Claude session nothing changes: the fake claude still gets --model <tier> and --effort <effort> (S23)
+rs e8c "$h8" SCHED_MODEL_ROLE=tester
+claudepair() {
+	[ -s "$l/claude/argv" ] || { echo "the fake claude was not called"; return 1; }
+	awk 'p == "--model" && $0 == "sonnet" { m = 1 } p == "--effort" && $0 == "max" { e = 1 } { p = $0 } END { exit !(m && e) }' "$l/claude/argv" \
+		|| { echo "claude argv has no --model sonnet --effort max"; return 1; }
+}
+ck "S26-AC-8: a Claude session with the policy copy: the fake claude argv still has --model sonnet --effort max (S23)" claudepair
+ck "S26-AC-8: a Claude session with the policy copy: no GPT marker model reaches it" sh -c '! grep -aq gpt-mark "$1/claude/argv" "$1/claude/env"' sh "$l"
+ck "S26-AC-8: a Claude session with the policy copy: the fake codex did not run" noCodex
+
+echo "--- S26 slice 3: S26-AC-2 credential isolation"
+# one marker per credential: the OAuth token (env and oauth-token file), a DeepSeek-style profile's TOKEN_FILE, the forge token (GH_TOKEN,
+# GITHUB_TOKEN and the token script's output), Codex's login (a scratch CODEX_HOME/auth.json) and the caller's OPENAI_API_KEY, CODEX_API_KEY
+h9=$S/home9
+mkdir -p "$h9/.config/noodlebot/profiles"
+printf 'MK-OAUTH-S26\n' >"$h9/.config/noodlebot/oauth-token"
+printf 'MK-DEEPSEEK-S26\n' >"$h9/.config/noodlebot/deepseek-key"
+mkprof "$h9" deepseek AUTH=api-key BASE_URL=https://deepseek.example/anthropic "TOKEN_FILE=$h9/.config/noodlebot/deepseek-key" \
+	MODEL=ds-model MODEL_HAIKU=ds-haiku MODEL_SONNET=ds-sonnet MODEL_OPUS=ds-opus MODEL_SUBAGENT=ds-subagent
+printf '#!/bin/sh\necho MK-FORGE-S26\n' >"$S/forge-token.sh" && chmod +x "$S/forge-token.sh"
+ch2=$S/codexhome2
+mkdir -p "$ch2" && echo chatgpt >"$ch2/fake-login" && printf '{"tokens": {"access_token": "MK-CODEXLOGIN-S26"}}\n' >"$ch2/auth.json"
+iso() {
+	t=$1; shift
+	rs "$t" "$h9" CODEX_HOME="$ch2" CLAUDE_CODE_OAUTH_TOKEN=MK-OAUTH-S26 GH_TOKEN=MK-FORGE-S26 GITHUB_TOKEN=MK-FORGE-S26 \
+		NOODLEBOT_FORGE_TOKEN_SCRIPT="$S/forge-token.sh" OPENAI_API_KEY=MK-OPENAI-S26 CODEX_API_KEY=MK-CODEXKEY-S26 "$@"
+}
+claudemk='MK-OAUTH-S26 MK-DEEPSEEK-S26 MK-FORGE-S26'
+codexmk='MK-CODEXLOGIN-S26 MK-OPENAI-S26 MK-CODEXKEY-S26'
+# nomark <file> <marker>...: the file holds none of the markers
+nomark() {
+	f=$1; shift
+	for m in "$@"; do
+		! grep -aqF -e "$m" "$f" || { echo "$f holds $m"; return 1; }
+	done
+}
+iso i1 SCHED_PROFILE=codex
+ck "S26-AC-2: the codex session ran (SCHED_PROFILE=codex)" ranCodex
+ck "S26-AC-2: the codex session's environment holds no Claude, DeepSeek or forge marker" nomark "$l/env" $claudemk
+ck "S26-AC-2: the codex session's argv (the start prompt and the system prompt) holds no Claude, DeepSeek or forge marker" nomark "$l/argv" $claudemk
+d1=$d
+iso i2
+ck "S26-AC-2: the Claude session under anthropic ran" ranClaude
+ck "S26-AC-2: the anthropic Claude session's environment holds no Codex marker" nomark "$l/claude/env" $codexmk
+ck "S26-AC-2: the anthropic Claude session's argv holds no Codex marker" nomark "$l/claude/argv" $codexmk
+ck "S26-AC-2: the anthropic Claude session's environment has no OPENAI_API_KEY or CODEX_API_KEY variable" nocodexvars
+d2=$d
+iso i3 SCHED_PROFILE=deepseek
+ck "S26-AC-2: the Claude session under deepseek ran" ranClaude
+ck "S26-AC-2: the deepseek Claude session's environment holds no Codex marker" nomark "$l/claude/env" $codexmk
+ck "S26-AC-2: the deepseek Claude session's argv holds no Codex marker" nomark "$l/claude/argv" $codexmk
+ck "S26-AC-2: the deepseek Claude session's environment has no OPENAI_API_KEY or CODEX_API_KEY variable" nocodexvars
+d3=$d
+# no marker in any file of a state folder (events, raw log, stderr, profile, harness...)
+nostatemark() {
+	for m in $claudemk $codexmk; do
+		hits=$(grep -rlaF -e "$m" "$1" 2>/dev/null) || hits=
+		[ -z "$hits" ] || { echo "$m is in: $hits"; return 1; }
+	done
+}
+ck "S26-AC-2: no marker in any file of the codex session's state folder" nostatemark "$d1"
+ck "S26-AC-2: no marker in any file of the anthropic Claude session's state folder" nostatemark "$d2"
+ck "S26-AC-2: no marker in any file of the deepseek Claude session's state folder" nostatemark "$d3"
+ck "S26-AC-2: the codex session wrote events (the state folder was scanned)" sh -c '[ -s "$1/events.jsonl" ] && [ -s "$1/harness" ]' sh "$d1"
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
