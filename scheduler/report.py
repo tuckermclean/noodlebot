@@ -433,23 +433,32 @@ def scope_held(a, task):
 
 
 def no_profile(state):
-    """The refusal reasons of every profile of the capacity record beside usage.json, as "a: balance hold; b: ...", when every
-    one of them refuses a start now (S19-AC-6); else None: no record, no profile, or one eligible profile. The reasons are the
-    record's (profile_list), never a reading by capacity.py."""
-    listed = profile_list(state, now().timestamp())
-    if not listed or any(not why for _, _, why in listed):
+    """The refusal reasons of the profiles the loop selects from, as "a: balance hold; b: ...", when every one of them refuses a
+    start now (S19-AC-6); else None. Those profiles are the loop's order, state/profile-order (one line, the comma list, written by
+    the loop at its start and removed with no order): no file, or no profile in it, is None, and so is a listed profile that the
+    record does not refuse or does not list. The reasons are the record's (profile_list), never a reading by capacity.py."""
+    try:
+        with open(os.path.join(state, "profile-order"), errors="replace") as f:
+            order = [n for n in f.readline().strip().split(",") if n]
+    except FileNotFoundError:
         return None
-    return "; ".join("%s: %s" % (n, "; ".join(why)) for n, _, why in listed)
+    except OSError as e:
+        print("report.py: cannot read the profile order, no inference profile clause: %s" % e, file=sys.stderr)
+        return None
+    reasons = {n: why for n, _, why in profile_list(state, now().timestamp())}
+    if not order or any(not reasons.get(n) for n in order):
+        return None
+    return "; ".join("%s: %s" % (n, "; ".join(reasons[n])) for n in order)
 
 
 def start_clause(a, key, node=None, queued=False, answered=False):
     """When the unit starts, from usage.json (the throttle), the repository's waiting.json and turn.py place: what it waits
     for, never a promise it cannot keep. node: an ID whose start ready.py must name; queued: a triage waiting for its start;
     answered: the unit's answer was just recorded (a node, or a triage #N). A unit the work scope holds waits for that; a unit
-    that every profile of the capacity record refuses waits for an inference profile (S19), checked before the answered return."""
+    that every profile the loop selects from refuses waits for an inference profile (S19), checked before the answered return."""
     if scope_held(a, key):
         return "waits for the work scope"
-    waits = no_profile(a.state)  # S19-AC-6: every profile of the record refuses a start: the unit waits for an inference profile
+    waits = no_profile(a.state)  # S19-AC-6: every profile of the loop's order refuses a start: the unit waits for an inference profile
     if waits:
         return "waits for an inference profile: " + waits
     if key.startswith("adopt/"):  # an adoption unit resumes at its turn in the loop

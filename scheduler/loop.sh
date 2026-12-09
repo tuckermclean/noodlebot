@@ -134,9 +134,11 @@
 # Profile settings (S19, Changes 1 and 11): SCHED_PROFILES is the order of eligible profiles (comma separated, empty pieces ignored); with
 # SCHED_PROFILE too, SCHED_PROFILE must be its first entry, else the loop exits 2 with one line; an unknown name (no profile file) exits 2 too.
 # With SCHED_PROFILE alone the one profile is the order (no failover), and the start check is the preflight as before (no credential: exit 2).
-# With SCHED_PROFILES the start check is each listed profile's own: one that is not available is said once at start, as
-# `profile <name> unavailable: <reason>` (no line or value of the profile file), and capacity.py skips it. The loop starts whether or not
-# one is available: with none, it holds its work and the throttle's line names each profile's reason (it does not exit).
+# With SCHED_PROFILES the start check is each listed profile's own: one that is not available is said once at start, after the loop's lock,
+# as `profile <name> unavailable: its credential or profile file is not usable`. That line carries the profile's name and this fixed reason
+# only: nothing the profile reader printed reaches the status log or the output (a key pasted where a path belongs would show there), and
+# capacity.py skips the profile. The loop starts whether or not one is available: with none, it holds its work and the throttle's line
+# names each profile's reason (it does not exit).
 # The usage probe (T06): under a soft hold only (usage.json says hard false, or capacity.py refuses only for soft holds) whose newest reading
 # is older than USAGE_PROBE_AGE (900 s), one small-model start of usage-probe.md (harness.py small-start, in the foreground like the pickup
 # run) runs right after the throttle step in state/<name>/probe/<UTC stamp>/, under the held profile; usage.py reads the folder like a
@@ -252,12 +254,14 @@ set_starts() { echo "$2" >"$1/starts"; }
 # The profile settings (S19, Changes 1 and 11). SCHED_PROFILES is the order of eligible profiles: comma separated, empty pieces ignored, each
 # piece trimmed. SCHED_PROFILE, when both are set, must be its first entry. A name is [A-Za-z0-9][A-Za-z0-9._-]*; a name with no profile file
 # in ~/.config/noodlebot/profiles is unknown (the built-in anthropic has none). Each refusal is one stderr line and exit 2.
-sp_list=() sp_raw=()
+sp_list=() sp_raw=() sp_bad=()   # sp_bad: the listed names whose own check fails (said once the loop holds its lock)
 if [ -n "${SCHED_PROFILES:-}" ]; then
 	IFS=, read -r -d '' -a sp_raw <<<"$SCHED_PROFILES" || true
 	for p in "${sp_raw[@]}"; do
 		p=${p#"${p%%[![:space:]]*}"} p=${p%"${p##*[![:space:]]}"}
-		[ -n "$p" ] && sp_list+=("$p")
+		[ -n "$p" ] || continue
+		for q in "${sp_list[@]}"; do [ "$q" = "$p" ] && continue 2; done   # a name listed again is one entry, at its first place
+		sp_list+=("$p")
 	done
 fi
 for p in "${sp_list[@]}"; do
@@ -272,26 +276,25 @@ if [ -n "${SCHED_PROFILE:-}" ]; then
 fi
 if [ "${#sp_list[@]}" -gt 0 ]; then
 	# Change 11: each listed profile is checked on its own, by the claude-code profile reader (its profile file and credential, which capacity.py
-	# reads under any harness; a fake harness's preflight checks neither). One that fails is said once, and the loop starts anyway: capacity.py
-	# skips it, and with none available the throttle holds the work and says why. A reason repeats no line or value of the profile file.
+	# reads under any harness; a fake harness's preflight checks neither). One that fails is noted in sp_bad and said once the loop holds its
+	# lock; the loop starts anyway: capacity.py skips it, and with none available the throttle holds the work and says why. The reader's output
+	# is dropped here, so no path or value of the profile file is printed anywhere.
 	for p in "${sp_list[@]}"; do
-		pf=$(SCHED_HARNESS=claude-code SCHED_PROFILE=$p python3 -I -B "$nb/scheduler/harness.py" preflight 2>&1) && continue
-		case $pf in
-		"profile $p: cannot read "*) why=${pf#"profile $p: "} ;;
-		*) why="its profile file is not usable" ;;
-		esac
-		say "profile $p unavailable: $why"
+		SCHED_HARNESS=claude-code SCHED_PROFILE=$p python3 -I -B "$nb/scheduler/harness.py" preflight >/dev/null 2>&1 && continue
+		sp_bad+=("$p")
 	done
 else
 	pf=$(python3 -I -B "$nb/scheduler/harness.py" preflight 2>&1) || { echo "loop.sh: $pf" >&2; exit 2; }
 fi
-# cap_order: the profiles capacity.py chooses among (T06): the listed order, else SCHED_PROFILE alone, else empty.
+# cap_order: the profiles capacity.py chooses among (T06): the listed order (SCHED_PROFILES, each name once), else SCHED_PROFILE alone, else
+# empty, and then the loop is today's (usage.py's hold, no capacity.py). The order is written for report.py once the loop holds its lock.
 if [ "${#sp_list[@]}" -gt 0 ]; then cap_order=$(IFS=,; echo "${sp_list[*]}"); else cap_order=${SCHED_PROFILE:-}; fi
-# The selected inference profile (S18): SCHED_PROFILE, unset meaning the built-in anthropic (the backend's resolution;
-# preflight above refused an unknown or credential-less one). The resume guard compares each idle session with this.
+# The selected inference profile (S18): SCHED_PROFILE, unset meaning the built-in anthropic. With SCHED_PROFILE alone the preflight above refused
+# an unknown or credential-less one (exit 2). With SCHED_PROFILES and no SCHED_PROFILE, sel_profile is anthropic, which no check here covers (the
+# per-name check covers the listed names only). Its uses: the model policy check (policy_check, the pickup run's copy) and, with no order, the
+# profile an idle session must have been recorded on to be resumed (on_profile).
 sel_profile=${SCHED_PROFILE:-anthropic}
-# The profiles capacity.py chooses among (T06): SCHED_PROFILES, else SCHED_PROFILE; empty with neither, and then the loop is today's (usage.py's
-# hold, no capacity.py). cap_prof/cap_why: the last selection's profile or its reasons; cap_out: capacity.py's output; cap_soft: the throttle
+# The throttle's selection state (T06): cap_prof/cap_why: the last selection's profile or its reasons; cap_out: capacity.py's output; cap_soft: the throttle
 # holds for soft holds only (a priority selection takes a profile), cap_soft_prof that profile; cap_said_t[line]: when each status line of
 # capacity.py was last said; cap_said[unit]: the reasons a unit's refused start said; lprof: the profile launch gave the session started last;
 # probe_on: -1 not asked yet, else whether the probe can run (usage-probe.md and the harness's small start); probe_failed: the last probe failed.
@@ -313,6 +316,14 @@ fb_node_re=$(python3 -I -B "$nb/scheduler/harness.py" skill-command node '--feed
 has_cap() { [[ $caps == *" $1 "* ]]; }
 exec 9>"$state/loop.lock"
 flock -n 9 || { echo "loop.sh: another loop is already running for $repo" >&2; exit 1; }
+# Written by the loop that holds the lock only (a second loop exits above and writes nothing): the effective profile order, one line, for
+# report.py's no-profile clause (S19); removed with no order, so an earlier loop's file is not read. Then the listed profiles that are unavailable.
+if [ -n "$cap_order" ]; then
+	{ echo "$cap_order" >"$state/profile-order.tmp" && mv "$state/profile-order.tmp" "$state/profile-order"; } 2>/dev/null || say "could not write $state/profile-order"
+else
+	rm -f "$state/profile-order"
+fi
+for p in "${sp_bad[@]}"; do say "profile $p unavailable: its credential or profile file is not usable"; done
 # forge <args>: one forge.py call (a JSON document on stdout). The loop's forge processes run with -S: the forge needs only
 # the standard library, and Python's start-up then skips the site-packages scan (so do issues.py's and labels.py's).
 forge() { python3 -I -S "$here/forge.py" --repo "$repo" "$@"; }
