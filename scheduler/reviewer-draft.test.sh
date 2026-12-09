@@ -352,4 +352,19 @@ review approve "ok" "$MINOR" '[{"id": "thr-1", "status": "addressed"}, {"id": "t
 strict "S16-AC-4 a thread id listed twice with the same status is rejected on one line naming the thread and its id, not thr-2" 1 'thread|thr-1' '!thr-2' '!verdict'
 
 
+# round 4 (S16-AC-4): a thread status other than the two words is rejected whatever its type, a hunk header without a count
+# (git's one-line range) counts one line, and outside_diff is the boolean true only
+mkjob prior-threads.json
+review approve "bad" "$MINOR" '[{"id": "thr-1", "status": "Outstanding"}, {"id": "thr-2", "status": "addressed"}]' '[]'
+strict "S16-AC-4 a thread status of another spelling (Outstanding) is rejected on one line naming the thread and its id, not the verdict" 1 'thread|thr-1' '!verdict' '!thr-2'
+mkjob prior-threads.json
+review approve "bad" "$MINOR" '[{"id": "thr-1", "status": true}, {"id": "thr-2", "status": "addressed"}]' '[]'
+strict "S16-AC-4 a thread status that is not text (true) is rejected on one line naming the thread and its id, not the verdict" 1 'thread|thr-1' '!verdict' '!thr-2'
+mkjob; printf 'diff --git a/c.txt b/c.txt\nindex 1111111..2222222 100644\n--- a/c.txt\n+++ b/c.txt\n@@ -1 +1 @@\n-old\n+new\n' >"$job/context/diff.patch"
+review approve "ok" '[{"severity": "nit", "path": "c.txt", "line": 1, "body": "the one added line of a hunk without counts"}]' '[]' '[]'
+accept "S16-AC-4 a finding on line 1 of a hunk headed @@ -1 +1 @@ (no counts) is on a diff line"
+mkjob; review approve "bad" '[{"severity": "minor", "path": "a.txt", "line": 99, "outside_diff": "false", "body": "text is not the boolean true"}]' '[]' '[]'
+strict "S16-AC-4 outside_diff given as the text false does not excuse an anchor off the diff: one line holding path and line" 1 'a.txt|99' '!verdict'
+
+
 [ "$fails" -eq 0 ]
