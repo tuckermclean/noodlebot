@@ -275,6 +275,62 @@ sess "$d" "$fx/perr-500-result.jsonl" 1
 ck "S19-AC-3: control: an is_error result that starts with \"API Error: 500\" gives one provider_error of kind server" \
 	eqout "kind=server retry=None" perrs "$d/events.jsonl"
 
+echo "== S19-AC-11 (slice D): the exit code alone: 124, timeout(1)'s, is one provider_error timeout; any other code alone gives none"
+# DECISION: a session whose stream and stderr say nothing and whose exit code (session.rc) is 124 gives ONE provider_error of kind
+# timeout (retry null); a bare exit code of any other value names no kind and gives none; a session that has a normal result
+# in its log is not a timeout whatever its exit code. Read through `harness.py events <state-dir>` (a folder written by hand,
+# and one run-session.sh left), as the stderr-only cases above are; the rebuild and --no-write equal it.
+# rcdir <name> <raw log text> <rc>: a folder with that raw log (as printed), an empty session.stderr and that session.rc.
+rcdir() {
+	d=$tmp/$1
+	mkdir -p "$d"
+	printf '%s' "$2" >"$d/session.jsonl"
+	: >"$d/session.stderr"
+	echo "$3" >"$d/session.rc"
+}
+rcstart='{"type":"system","subtype":"init","session_id":"sess-rc","timestamp":"2026-12-09T11:00:00Z"}
+'
+rcdir rc124-empty "" 124
+rcdir rc124-start "$rcstart" 124
+rcdir rc7-start "$rcstart" 7
+rcdir rc7-empty "" 7
+rcdir rc124-done "$(cat "$fx/normal.jsonl")
+" 124
+for rn in rc124-empty rc124-start; do
+	d=$tmp/$rn
+	hcli events "$d" >"$d.out" 2>&1
+	ck "S19-AC-11: $rn: an exit code of 124 and nothing else: one provider_error of kind timeout (events <state-dir>)" eqout "kind=timeout retry=None" perrs "$d/events.jsonl"
+	ck "S19-AC-11: $rn: events <state-dir> prints it too" eqout "kind=timeout retry=None" perrs "$d.out"
+	hcli events --no-write "$d" >"$d.nw" 2>&1
+	ck "S19-AC-11: $rn: events --no-write gives the same event" eqout "kind=timeout retry=None" perrs "$d.nw"
+	rebuilt "$d" "$tmp/rb-$rn"
+	ck "S19-AC-11: $rn: the rebuild from the raw log, session.stderr and session.rc equals events.jsonl" cmp "$d/events.jsonl" "$tmp/rb-$rn/events.jsonl"
+done
+for rn in rc7-start rc7-empty rc124-done; do
+	d=$tmp/$rn
+	hcli events "$d" >"$d.out" 2>&1
+	ck "S19-AC-11: $rn: no provider_error (events <state-dir>)" eqout "" perrs "$d.out"
+	hcli events --no-write "$d" >"$d.nw" 2>&1
+	ck "S19-AC-11: $rn: no provider_error (events --no-write)" eqout "" perrs "$d.nw"
+done
+# a session run-session.sh ran: the fake claude exits 124 with nothing on stdout or stderr
+d=$tmp/rc124-live
+sess "$d" /dev/null 124
+ck "S19-AC-11: the fake claude exited 124 (the case's premise)" test "$SESS_RC" = 124
+hcli events "$d" >"$d.out" 2>&1
+ck "S19-AC-11: a session that ended with exit code 124 and nothing else: one provider_error timeout through events <state-dir>" eqout "kind=timeout retry=None" perrs "$d.out"
+ck "S19-AC-11: and in the events.jsonl it leaves" eqout "kind=timeout retry=None" perrs "$d/events.jsonl"
+rebuilt "$d" "$tmp/rb-rc124-live"
+ck "S19-AC-11: the rebuild from its folder equals the live events.jsonl" cmp "$d/events.jsonl" "$tmp/rb-rc124-live/events.jsonl"
+d=$tmp/rc7-live
+sess "$d" /dev/null 7
+hcli events "$d" >"$d.out" 2>&1
+ck "S19-AC-11: a session that ended with exit code 7 and nothing else gives no provider_error through events <state-dir>" eqout "" perrs "$d.out"
+d=$tmp/rc124-ok
+sess "$d" "$fx/normal.jsonl" 124
+hcli events "$d" >"$d.out" 2>&1
+ck "S19-AC-11: exit code 124 with a normal result in the log gives no provider_error" eqout "" perrs "$d.out"
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
