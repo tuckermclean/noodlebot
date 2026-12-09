@@ -26,7 +26,8 @@ probe or a pickup run in the foreground holds its claim, T06-AC-14); any other c
 seconds. A resumed session's log holds an attempt per start: settle takes the last one's --basis and --cost, and the
 others' reported cost (--earlier-cost) and number without one (--earlier-unknown, each charged SPEND_UNKNOWN_USD). The
 admission budget bounds admission only: a running session is never cut off. Status lines go to stderr, one per line, each
-naming its profile. A usage.py that cannot be used gives no readings for any profile (no window, no usage hold).
+naming its profile. A usage.py that cannot be used gives no readings for any profile: the stored windows stand, and a
+stored window that is rejected and not yet reset still holds its profile (no other usage hold).
 No line repeats a profile file's text: a refusal names the profile, its file and a line's number (SPEC principle 4).
 The output of select is the chosen profile's name, or "none: " and the reasons.
 """
@@ -51,7 +52,7 @@ try:
     if not all(callable(getattr(usage, f, None)) for f in ("readings", "merge", "window_samples", "holds")):
         raise AttributeError("usage.py has no readings, merge, window_samples or holds")
     USAGE_ERR = None
-except Exception as e:   # no usable usage.py: no readings, so no window and no usage hold
+except Exception as e:   # no usable usage.py: no readings, so no window is read and no usage.holds
     usage, USAGE_ERR = None, "%s: %s" % (type(e).__name__, e)
 
 LEDGER, MARKER, LOCK = "capacities.json", "capacities.initialized", "capacities.lock"
@@ -376,14 +377,18 @@ def view(name, c, key=None, priority=False):
     except Bad as e:
         s, perr = None, str(e)
     wins = {w: dict(r) for w, r in v["windows"].items()}   # the stored windows stand when usage.py is unusable (T06-AC-4)
-    samples, hard, soft = v["samples"], [], []   # kept as stored, with no usage hold, when usage.py is unusable
-    if usage is not None:   # no usable usage.py: no reading, so no usage hold (the loop's "open: usage unknown")
+    samples, hard, soft = v["samples"], [], []   # kept as stored when usage.py is unusable; a rejected one still holds
+    if usage is not None:   # the readings merged into the stored windows, and the holds usage.py makes of them
         for w, r in (c.readings.get(name) or {}).items():
             # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
             if number(r["resetsAt"]) is not None and number(r["utilization"]) is not None:
                 usage.merge(wins, w, r)
         samples = usage.window_samples(wins, v["samples"], c.now)
         hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
+    else:   # no usable usage.py: no reading; a stored window rejected and not yet reset still holds (T06 Q4)
+        # resetsAt is a finite number here: values() checks every stored window
+        hard = ["%s window rejected" % w.replace("_", "-") for w, r in wins.items()
+                if r.get("status") == "rejected" and r["resetsAt"] > c.now]
     if v["balance_hold"]:
         hard.append("balance hold")
     cool = v["cooldown_until"]
