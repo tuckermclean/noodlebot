@@ -336,5 +336,20 @@ done
 mkjob "" ci-failing.json; review approve "bad" "$MINOR" '[]' "[$CI1, $CI2, "'{"check": "unit", "run": 501, "reason": "timing"}]'
 strict "S16-AC-9 an extra ci entry without its job id (every failing job named properly) is rejected on one line naming the entry and the job" 1 'ci entry|job' '!verdict' '!failing CI job'
 
+# round 3 (S16-AC-4, S16-AC-9): a ci.json without a usable failing list does not read as "no failing job" (fail open), and a
+# thread id listed twice is not settled by the last status
+for cj in '{"head": "abc123", "runs": []}' '{"head": "abc123", "runs": [], "failing": null}' '{"head": "abc123", "runs": [], "failing": "none"}'; do
+	mkjob; review approve "ok" '[]' '[]' '[]'; printf '%s\n' "$cj" >"$job/context/ci.json"
+	strict "S16-AC-9 an approve is rejected when ci.json is $cj (failing absent, null or not a list), on one line naming ci.json and failing" 1 'ci.json|failing' '!verdict'
+done
+mkjob prior-threads.json
+review approve "ok" "$MINOR" '[{"id": "thr-1", "status": "outstanding"}, {"id": "thr-1", "status": "addressed"}, {"id": "thr-2", "status": "addressed"}]' '[]'
+strict "S16-AC-4 a thread id listed twice (outstanding then addressed) is rejected on a line naming the thread and its id, not thr-2" any 'thread|thr-1' '!thr-2'
+if printf '%s\n' "$out" | grep -qiE 'repeat|twice|duplicate|more than once|again'; then pass "S16-AC-4 the thread line says the id is repeated"
+else fail "S16-AC-4 the thread line says the id is repeated (want repeat|twice|duplicate|more than once|again; got: $out)"; fi
+mkjob prior-threads.json
+review approve "ok" "$MINOR" '[{"id": "thr-1", "status": "addressed"}, {"id": "thr-1", "status": "addressed"}, {"id": "thr-2", "status": "addressed"}]' '[]'
+strict "S16-AC-4 a thread id listed twice with the same status is rejected on one line naming the thread and its id, not thr-2" 1 'thread|thr-1' '!thr-2' '!verdict'
+
 
 [ "$fails" -eq 0 ]
