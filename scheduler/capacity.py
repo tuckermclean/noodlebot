@@ -26,7 +26,8 @@ probe or a pickup run in the foreground holds its claim, T06-AC-14); any other c
 seconds. A resumed session's log holds an attempt per start: settle takes the last one's --basis and --cost, and the
 others' reported cost (--earlier-cost) and number without one (--earlier-unknown, each charged SPEND_UNKNOWN_USD). The
 admission budget bounds admission only: a running session is never cut off. Status lines go to stderr, one per line, each
-naming its profile.
+naming its profile. A usage.py that cannot be used gives no readings for any profile (no window, no usage hold).
+No line repeats a profile file's text: a refusal names the profile, its file and a line's number (SPEC principle 4).
 The output of select is the chosen profile's name, or "none: " and the reasons.
 """
 import argparse
@@ -45,7 +46,13 @@ import types
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-import usage   # the readings, their merge and the holds usage.py makes of them (T06-AC-1, T06-AC-2)
+try:
+    import usage   # the readings, their merge and the holds usage.py makes of them (T06-AC-1, T06-AC-2)
+    if not all(callable(getattr(usage, f, None)) for f in ("readings", "merge", "window_samples", "holds")):
+        raise AttributeError("usage.py has no readings, merge, window_samples or holds")
+    USAGE_ERR = None
+except Exception as e:   # no usable usage.py: no readings, so no window and no usage hold
+    usage, USAGE_ERR = None, "%s: %s" % (type(e).__name__, e)
 
 LEDGER, MARKER, LOCK = "capacities.json", "capacities.initialized", "capacities.lock"
 KINDS = ("node", "issue", "pr", "adopt")   # the unit folders whose session.pid is a session (turn.py's rule)
@@ -106,7 +113,7 @@ def backend_profiles():
 def flag(prof, key):
     v = prof.get(key, "") or "0"
     if v not in ("0", "1"):
-        raise Bad("%s must be 0 or 1 (got %r)" % (key, v))
+        raise Bad("%s must be 0 or 1" % key)   # not the value: it is the profile file's text (SPEC principle 4)
     return v == "1"
 
 
@@ -115,7 +122,7 @@ def max_sessions(prof):
     if v == "":
         return None
     if not v.isdigit():
-        raise Bad("MAX_SESSIONS must be a whole number (got %r)" % v)
+        raise Bad("MAX_SESSIONS must be a whole number")
     return int(v)
 
 
@@ -126,22 +133,40 @@ def amount(prof, key, default):
         return default
     x = finite(v)
     if x is None or x < 0:
-        raise Bad("%s must be a finite number, zero or more (got %r)" % (key, v))
+        raise Bad("%s must be a finite number, zero or more" % key)   # the value is never repeated (SPEC principle 4)
     return x
+
+
+def unreadable(name, cc):
+    """Why a profile's settings cannot be read, in words that repeat no text of its file (SPEC principle 4): the
+    backend's own message quotes a line or a value of the file, so it is never used. It names the profile, its file
+    and, for a line that is no KEY=value line, the line's number (as models.py names it)."""
+    path = cc._profile_path(name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, ValueError):
+        return "profile %s: cannot read %s" % (name, path)
+    for n, line in enumerate(lines, 1):
+        line = line.strip()
+        if line and not line.startswith("#") and "=" not in line:
+            return "profile %s: %s line %d is not a KEY=value line" % (name, path, n)
+    return "profile %s: its AUTH or TOKEN_FILE in %s is not usable" % (name, path)
 
 
 def settings(name):
     """A profile's settings: {"cred": its credential's path or None (AUTH=none), "metered", "max" (MAX_SESSIONS or None),
     "limit" (SPEND_LIMIT_USD when finite, else None), "reserve" and "unknown" (SPEND_RESERVE_USD, SPEND_UNKNOWN_USD) and
-    "cooldown" (COOLDOWN, seconds). Bad, with the reason, when the file cannot be read or a key takes no such value."""
+    "cooldown" (COOLDOWN, seconds). Bad, with the reason, when the file cannot be read or a key takes no such value;
+    the reason repeats no text of the file (see unreadable)."""
     if not NAME.match(name):
         raise Bad("invalid profile name %r" % name)
     cc = backend_profiles()
     try:
         prof = cc._settings(name)
         cred = cc._credential_path(name, prof, prof.get("AUTH", ""))
-    except cc.ProfileError as e:
-        raise Bad(str(e))
+    except cc.ProfileError:
+        raise Bad(unreadable(name, cc))
     return {"cred": cred, "metered": flag(prof, "METERED"), "max": max_sessions(prof),
             "limit": finite(prof.get("SPEND_LIMIT_USD")), "reserve": amount(prof, "SPEND_RESERVE_USD", 1.0),
             "unknown": amount(prof, "SPEND_UNKNOWN_USD", 1.0), "cooldown": amount(prof, "COOLDOWN", 300.0)}
@@ -309,6 +334,16 @@ def held(cl):
         and proc_start(h["pid"]) == h["start"]
 
 
+def profile_of(d):
+    """A unit folder's recorded profile: the `profile` file run-session.sh writes before the harness starts, else
+    anthropic. usage.profile_file's rule, kept here so that the count does not depend on usage.py (T06-AC-6)."""
+    try:
+        with open(os.path.join(d, "profile"), encoding="utf-8") as f:
+            return f.read().strip() or "anthropic"
+    except OSError:
+        return "anthropic"
+
+
 def live_count(state, name, claims, key=None):
     """The live sessions of a profile, each counted once: a unit folder's live session.pid whose profile file names it,
     and each claim whose session has started or whose holder runs (a probe's or a pickup run's folder is none of the unit
@@ -316,7 +351,7 @@ def live_count(state, name, claims, key=None):
     found = set()
     for kind in KINDS:
         for pidf in glob.glob(os.path.join(glob.escape(state), "*", kind, "*", "session.pid")):
-            if usage.profile_file(os.path.dirname(pidf)) == name and live_pid(pidf):
+            if profile_of(os.path.dirname(pidf)) == name and live_pid(pidf):
                 found.add(folder(os.path.dirname(pidf)))
     found.update(folder(k) for k, cl in claims.items()
                  if live_pid(os.path.join(k, "session.pid")) or (k != key and held(cl)))
@@ -340,13 +375,15 @@ def view(name, c, key=None, priority=False):
         s, perr = settings(name), None
     except Bad as e:
         s, perr = None, str(e)
-    wins = {w: dict(r) for w, r in v["windows"].items()}
+    wins = {w: dict(r) for w, r in v["windows"].items()} if usage is not None else {}
     for w, r in (c.readings.get(name) or {}).items():
         # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
         if number(r["resetsAt"]) is not None and number(r["utilization"]) is not None:
             usage.merge(wins, w, r)
-    samples = usage.window_samples(wins, v["samples"], c.now)
-    hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
+    samples, hard, soft = [], [], []
+    if usage is not None:   # no usable usage.py: no window, so no usage hold (the loop's "open: usage unknown")
+        samples = usage.window_samples(wins, v["samples"], c.now)
+        hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
     if v["balance_hold"]:
         hard.append("balance hold")
     cool = v["cooldown_until"]
@@ -403,6 +440,8 @@ def select(a, c, writable, state):
     names = [n for n in a.profiles.split(",") if n]
     refused, chosen = [], None
     for name in names:
+        if usage is None:
+            say("capacity: %s: no usage window is read (usage.py: %s)" % (name, USAGE_ERR))
         fields, why, reserve = view(name, c, a.claim, a.priority)
         if fields["metered"] and c.acct is not None:
             say("capacity: %s: not eligible, capacities.json %s; it starts nothing until it is readable" % (name, c.acct))
@@ -520,7 +559,7 @@ def run(a, now, state):
         os.makedirs(state, exist_ok=True)
     except OSError:
         pass   # a state folder that cannot be made: nothing is locked or written, and a metered profile starts nothing
-    readings = usage.readings(state, now)
+    readings = usage.readings(state, now) if usage is not None else {}
     fd = lock(state)
     try:
         led, writable, acct = accounting(state, fd)
