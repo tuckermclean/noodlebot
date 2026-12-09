@@ -2,16 +2,16 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S18, T06 | S22 | M |
+| now | S18, T06, S26 | S22 | M |
 
 **Owns:** the `local` profile's use of the existing backend (its endpoint, `AUTH=none` or `api-key`, model aliases and
 `METERED=0`, as S18 and T06 define them), the profile's `QUALIFIED` key and its reported state, and
 `scheduler/harness-s21.test.sh` (new); if the qualification shows the existing backend cannot complete the workload,
-`scheduler/harnesses/local.py` (new), the profile's `HARNESS` key and the per-profile backend selection in
-`scheduler/harness.py` and `scheduler/run-session.sh`, with the backend's cases in `scheduler/harness.test.sh` and
+`scheduler/harnesses/local.py` (new) and the `local` value of S26's profile key `HARNESS`, which selects it, with the
+backend's cases in `scheduler/harness.test.sh` and
 `scheduler/harness-s21.test.sh`; `scheduler/loop-s21.test.sh` (new) and its line in the `Makefile`'s `TESTS`; the
 local profile section, the qualification record and rows of `README.md` and `scheduler/readme-s21.test.sh` (new).
-**Resolves:** #319
+**Resolves:** #319, #344
 
 ## Purpose
 After this node a local inference endpoint is a first-class profile. The owner runs an Anthropic-compatible server on
@@ -34,8 +34,8 @@ never satisfies the operational definition.
   - The local profile is not metered: it is eligible with no `SPEND_LIMIT_USD`, and T06's selection does not hold it
     for spending.
   - When change 4 adds the local backend, the same start through it gives the same normalised events, and
-    `scheduler/harness.test.sh`'s conformance cases pass against it; with the profile's `HARNESS` unset the loop's
-    `SCHED_HARNESS` is used as before.
+    `scheduler/harness.test.sh`'s conformance cases pass against it; a profile with `HARNESS=local` runs its
+    sessions through it, by S26's per-profile selection.
 - `scheduler/loop-s21.test.sh` (new), end to end with the fake harness: with the two remote profiles ineligible (one
   rejected, one in cooldown), a ready unit starts on the local profile, the start's status line names it, and the
   capacity record counts it as running; with the local profile absent or its endpoint unreadable the unit waits.
@@ -61,8 +61,8 @@ never satisfies the operational definition.
    *S21-AC-3.*
 3. **The backend decision.** From that record the node takes one of two paths and says which: if the existing backend
    completed the workload reliably, no new backend is added; if it did not, the node adds `scheduler/harnesses/local.py`
-   as a harness backend (S08's contract) and a profile key `HARNESS`, so a session's backend is the profile's `HARNESS`
-   when set and the loop's `SCHED_HARNESS` otherwise. The new backend passes the S08 conformance suite and the existing
+   as a harness backend (S08's contract), selected by the profile's `HARNESS=local` (S26's key, which chooses a
+   session's backend per profile). The new backend passes the S08 conformance suite and the existing
    loop tests; either way the profile is selected per attempt like any other. *S21-AC-4.*
 4. **Failover to local.** With the local profile in `SCHED_PROFILES`, T06 and S19 select it when the profiles before it
    are ineligible, and the loop starts a normal unit on it (fresh, if it continues another profile's work, as S19
@@ -75,7 +75,7 @@ never satisfies the operational definition.
 6. **Documentation.** The README gets a "Local inference" section: the Anthropic-compatible endpoint, the profile
    file, `AUTH=none` or a local key, the model aliases, `METERED=0`, adding it to `SCHED_PROFILES`, that it stays off
    until the owner enables it, and what qualifies it (`QUALIFIED=1` only after the real workload); the Tuning table
-   gains its rows and, if added, the `HARNESS` key. A test checks the section and rows. *S21-AC-5.*
+   gains its rows and, if the adapter is added, the `HARNESS=local` value. A test checks the section and rows. *S21-AC-5.*
 7. **No local profile, no change.** A deployment without the profile and without `HARNESS=local` behaves exactly as
    before, and the existing tests pass unchanged. *S21-AC-6.*
 8. **Qualified is not the same as supported.** `QUALIFIED=1` is set on the local profile only after the owner accepts
@@ -88,8 +88,8 @@ never satisfies the operational definition.
 - **S21-AC-1** — A `local` profile with `AUTH=none` or a local `api-key`, a `BASE_URL` on the machine, model aliases and `METERED=0` starts a session through the existing backend (the fake records the endpoint, the aliases and only the local credential, if any), the preflight accepts it with no OAuth token, and T06's selection does not hold it for spending. *Verify:* `sh scheduler/harness-s21.test.sh`.
 - **S21-AC-2** — With the remote profiles ineligible, the loop starts a ready unit on the local profile, names it in the start's status line, and counts it as running; with the local profile absent or unreadable the unit waits. *Verify:* `sh scheduler/loop-s21.test.sh`.
 - **S21-AC-3** — The PR carries a recorded run of one real node on a scratch repository with the local profile, completing a RED then GREEN test-first workload with tools and ending with its PR, and naming the node, endpoint, model, wall time, tokens and cost or unknown, the session log, the RED and GREEN commits, the PR and the CI result; or, with no endpoint configured, the owner's answer in `QUESTION.md`/`ANSWER.md` is the record, the profile stays off, is unqualified, and the PR says the operational definition is unmet. *Verify:* the record in the PR.
-- **S21-AC-4** — The record says whether the existing backend completed the workload; if it did not, the node adds `scheduler/harnesses/local.py` and the `HARNESS` profile key, the new backend passes `scheduler/harness.test.sh`'s conformance cases and the existing loop tests, and a session uses the profile's `HARNESS` when set and `SCHED_HARNESS` otherwise; if it did, no new backend exists. *Verify:* `sh scheduler/harness-s21.test.sh` and `sh scheduler/harness.test.sh`, and the record.
-- **S21-AC-5** — The README's "Local inference" section and its Tuning rows name the endpoint, the profile, the auth, the aliases, `METERED=0`, `SCHED_PROFILES` and (when added) `HARNESS`, and say the profile stays off until the owner enables it. *Verify:* `sh scheduler/readme-s21.test.sh`.
+- **S21-AC-4** — The record says whether the existing backend completed the workload; if it did not, the node adds `scheduler/harnesses/local.py`, selected by the profile's `HARNESS=local` (S26's key), the new backend passes `scheduler/harness.test.sh`'s conformance cases and the existing loop tests, and the local profile's sessions run through it; if it did, no new backend exists. *Verify:* `sh scheduler/harness-s21.test.sh` and `sh scheduler/harness.test.sh`, and the record.
+- **S21-AC-5** — The README's "Local inference" section and its Tuning rows name the endpoint, the profile, the auth, the aliases, `METERED=0`, `SCHED_PROFILES` and (when the adapter is added) `HARNESS=local`, and say the profile stays off until the owner enables it. *Verify:* `sh scheduler/readme-s21.test.sh`.
 - **S21-AC-6** — Without the local profile and `HARNESS=local`, the deployment behaves as before and the existing tests pass unchanged. *Verify:* the PR's CI and `sh scheduler/harness-s21.test.sh`.
 - **S21-AC-7** — A local profile without `QUALIFIED=1` (an unfinished record or the owner's no-endpoint answer) is reported as unqualified and is not the independence baseline; `QUALIFIED=1` is set only after the owner accepts the real workload record, and the status issue's Usage section and `status.sh` show `local: qualified` or `local: unqualified`; the node's PR and record say which claim (infrastructure support or the operational definition) it supports. *Verify:* `sh scheduler/report-t06.test.sh` (the local line) and the record in the PR.
 

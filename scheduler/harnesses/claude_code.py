@@ -7,6 +7,7 @@ the operations and events are documented in scheduler/harnesses/README.md.
 """
 import _thread
 import fcntl
+import importlib.util
 import json
 import math
 import os
@@ -26,14 +27,27 @@ PROVIDER_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBAGENT_MODEL", "ANTHR
                  "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL")
 # The model names an agent definition may give that the profile maps to its aliases.
 ALIASES = ("haiku", "sonnet", "opus", "inherit")
+# S23: the owner's model policy. A session that run-session.sh started with NOODLEBOT_MODELS (its copy of the policy file, checked
+# when it was copied) and NOODLEBOT_MODEL_ROLE (its role key) gets that role's tier and effort as --model and --effort, and no
+# CLAUDE_CODE_SUBAGENT_MODEL: the Agent tool's own model parameter of each dispatch is what runs.
+MODELS_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models.py")
 
 
 class ProfileError(Exception):
     """An inference profile that cannot be used: unknown, unreadable, or without its credential."""
 
 
+class PolicyError(Exception):
+    """A session's model policy that cannot be used: its copy unreadable or invalid, or its role without a pair in it."""
+
+
 def capabilities():
     return list(CAPS)
+
+
+def roles_capable():
+    """The repository's role agents: node builds dispatch them, and Claude Code runs them (S25 D1)."""
+    return True
 
 
 def skill_command(skill, args, shipped=False):
@@ -191,7 +205,7 @@ def _environment(name, prof):
         env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = sonnet
     if opus:
         env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = opus
-    if subagent:
+    if subagent and not os.environ.get("NOODLEBOT_MODELS"):   # S23: no forced subagent model under the policy copy
         env["CLAUDE_CODE_SUBAGENT_MODEL"] = subagent
     return env
 
@@ -238,6 +252,27 @@ def _session_env(worktree):
     prof = _settings(name)
     _check_models(worktree, name, prof)
     return _environment(name, prof)
+
+
+def _policy_pair():
+    """(tier, effort) of this session's role in its copy of the policy (S23), or None when NOODLEBOT_MODELS or
+    NOODLEBOT_MODEL_ROLE is unset. models.py's rules read the copy; PolicyError when the copy or the role's pair cannot be
+    used (the text of the copy is never printed: the start fails, it does not fall back to another model)."""
+    path, role = os.environ.get("NOODLEBOT_MODELS"), os.environ.get("NOODLEBOT_MODEL_ROLE")
+    if not path or not role:
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("noodlebot_models", MODELS_PY)
+        models = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(models)
+        return models.role_pair(path, role)
+    except Exception as e:
+        raise PolicyError("model policy: no usable pair for role %s in the session's copy (%s)" % (role, type(e).__name__))
+
+
+def _model_args(pair):
+    """--model and --effort of a role's pair (exactly one of each); none without a pair (S18's argv)."""
+    return [] if pair is None else ["--model", pair[0], "--effort", pair[1]]
 
 
 def _event_profile(state_dir):
@@ -788,6 +823,12 @@ def command(op, worktree, state_dir, *args):
         return None, None, None
     if not env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
+    try:
+        pair = _policy_pair()
+    except PolicyError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.stderr.flush()
+        return None, None, None
     if op == "start":
         prompt, sp_file, plugin = args
         try:
@@ -795,9 +836,9 @@ def command(op, worktree, state_dir, *args):
                 sp = f.read().rstrip("\n")
         except OSError:
             sp = ""
-        return _command(prompt, sp, plugin), env, worktree
+        return _command(prompt, sp, plugin, pair=pair), env, worktree
     sid, prompt = args
-    return _command(prompt, *_resume_context(state_dir), resume=sid), env, worktree
+    return _command(prompt, *_resume_context(state_dir), resume=sid, pair=pair), env, worktree
 
 
 def _resume_context(state_dir):
@@ -844,19 +885,31 @@ def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
     return 128 - rc if rc < 0 else rc
 
 
-def _command(prompt, system_prompt, plugin, resume=None):
+def _command(prompt, system_prompt, plugin, resume=None, pair=None):
     return (["claude", "-p", prompt] + (["--resume", resume] if resume else []) +
             ["--plugin-dir", plugin, "--permission-mode", "auto", "--permission-prompts", "none",
-             "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt])
+             "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt] + _model_args(pair))
 
 
 def start(worktree, state_dir, prompt, system_prompt, plugin):
-    return _run(worktree, state_dir, _command(prompt, system_prompt, plugin), True)
+    try:
+        pair = _policy_pair()
+    except PolicyError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.stderr.flush()
+        return 2
+    return _run(worktree, state_dir, _command(prompt, system_prompt, plugin, pair=pair), True)
 
 
 def resume(worktree, state_dir, session_id, prompt):
     sp, plugin = _resume_context(state_dir)
-    return _run(worktree, state_dir, _command(prompt, sp, plugin, session_id), False)
+    try:
+        pair = _policy_pair()
+    except PolicyError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.stderr.flush()
+        return 2
+    return _run(worktree, state_dir, _command(prompt, sp, plugin, session_id, pair=pair), False)
 
 
 def small_capable():
@@ -881,6 +934,13 @@ def small_start(state_dir, prompt):
         sys.stderr.write("profile %s: cannot record %s: %s\n" % (name, os.path.join(state_dir, "profile"), e.strerror or e))
         sys.stderr.flush()
         return 2
-    argv = ["claude", "-p", prompt, "--model", SMALL_MODEL, "--tools", "", "--max-turns", "1", "--strict-mcp-config",
+    try:   # S23: under the policy the pickup role's pair replaces the small model's --model haiku (and adds --effort)
+        pair = _policy_pair()
+    except PolicyError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.stderr.flush()
+        return 2
+    model = _model_args(pair) if pair is not None else ["--model", SMALL_MODEL]
+    argv = ["claude", "-p", prompt] + model + ["--tools", "", "--max-turns", "1", "--strict-mcp-config",
             "--disable-slash-commands", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
     return _run(state_dir, state_dir, argv, True, unset=("ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "NOODLEBOT_FORGE_TOKEN_SCRIPT"))

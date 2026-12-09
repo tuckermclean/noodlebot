@@ -27,6 +27,26 @@ TESTS = \
 	scheduler/report-u07.test.sh \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
+	scheduler/models.test.sh \
+	scheduler/loop-s23-none.test.sh \
+	scheduler/loop-s23-hold.test.sh \
+	scheduler/loop-s23-kinds.test.sh \
+	scheduler/loop-s23-prkinds.test.sh \
+	scheduler/loop-s23-pickup.test.sh \
+	scheduler/loop-s23-unmapped.test.sh \
+	scheduler/loop-s23-unreadable.test.sh \
+	scheduler/loop-s23-kinds0.test.sh \
+	scheduler/loop-s23-prkinds0.test.sh \
+	scheduler/loop-s23-release.test.sh \
+	scheduler/loop-s23-copy.test.sh \
+	scheduler/loop-s23-deepseek.test.sh \
+	scheduler/loop-s23-roles.test.sh \
+	scheduler/loop-s23-prroles.test.sh \
+	scheduler/loop-s23-pickrole.test.sh \
+	scheduler/models-s23-secret.test.sh \
+	scheduler/models-s23-echo.test.sh \
+	scheduler/loop-s23-refuse.test.sh \
+	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
@@ -238,6 +258,8 @@ TESTS = \
 	scheduler/api-p03.test.sh \
 	scheduler/harness.test.sh \
 	scheduler/harness-s18.test.sh \
+	scheduler/harness-s25.test.sh \
+	scheduler/loop-s25.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
@@ -289,6 +311,6 @@ TESTS = \
 	container/container.test.sh
 
 test:
-	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT sh scheduler/runtests.sh $(TESTS)
+	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)
 
 .PHONY: test

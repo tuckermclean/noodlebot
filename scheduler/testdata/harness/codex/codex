@@ -1,0 +1,26 @@
+#!/bin/sh
+# A fake `codex` for the S25 tests (scheduler/harness-s25.test.sh); see README.md in this folder.
+case ${1:-} in
+login)
+	m=$(cat "${CODEX_HOME:-/nonexistent}/fake-login" 2>/dev/null) || m=
+	case $m in
+	chatgpt) echo "Logged in using ChatGPT" >&2; exit 0 ;;
+	apikey) echo "API key configured - sk-proj-***MARK" >&2; echo "Run codex login to use ChatGPT instead" >&2; exit 0 ;;
+	*) echo "Not logged in" >&2; exit 1 ;;
+	esac
+	;;
+exec)
+	log=${FAKE_CODEX_LOG:?FAKE_CODEX_LOG is not set}
+	for a in codex "$@"; do printf '%s\0' "$a"; done >"$log/argv"
+	pwd -P >"$log/cwd"
+	env >"$log/env"
+	: >"$log/skills"
+	for l in .agents/skills/*; do
+		if [ -L "$l" ] && [ -f "$l/SKILL.md" ]; then echo "$l" >>"$log/skills"; fi
+	done
+	cat "${FAKE_CODEX_OUTPUT:?FAKE_CODEX_OUTPUT is not set}"
+	exit "${FAKE_CODEX_RC:-0}"
+	;;
+esac
+echo "fake codex: unsupported: $*" >&2
+exit 2

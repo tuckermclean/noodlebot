@@ -86,6 +86,9 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
      FAKE_HARNESS_SMALL_RC       exit code of small_start (default 0)
      FAKE_HARNESS_SMALL          "0": small_capable() is false (default: true)
      small_start logs "small <state_dir> <the prompt's first line>" to FAKE_HARNESS_LOG.
+   S25 (roles, not a capability line: `harness.py roles` exits 0 when on, 1 when off):
+     FAKE_HARNESS_ROLES          "0": roles_capable() is false (default: true)
+   PROVIDER_VARS names the variables that harness.py removes from every backend's child (the fake's own).
    The fake replays each scripted event as one raw line on stdout too (its "raw log"), appends the events to
    events.jsonl (a scripted `start` event gains `profile`: the state dir's profile file, else $SCHED_PROFILE, else
    anthropic), and returns the exit code. It reads no credential. Its events() has nothing to rebuild from and returns
@@ -190,3 +193,10 @@ def small_start(state_dir, prompt):
 
 def small_capable():
     return os.environ.get("FAKE_HARNESS_SMALL") != "0"
+
+
+PROVIDER_VARS = ("FAKE_HARNESS_TOKEN",)
+
+
+def roles_capable():
+    return os.environ.get("FAKE_HARNESS_ROLES") != "0"
