@@ -233,7 +233,7 @@ A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=va
 
 | Key | What it is |
 |---|---|
-| `HARNESS` | The harness that runs the profile's sessions: `claude-code`, `codex` or `fake`. Unset, it is `SCHED_HARNESS` (default `claude-code`). A profile whose harness is `codex` takes no `AUTH`, `BASE_URL`, `TOKEN_FILE`, `MODEL` or `MODEL_SUBAGENT`. |
+| `HARNESS` | The harness that runs the profile's sessions: `claude-code`, `codex` or `fake`. Unset, it is `codex` for the built-in `codex` profile, else `SCHED_HARNESS` (default `claude-code`). A profile whose harness is `codex` takes no `AUTH`, `BASE_URL`, `TOKEN_FILE`, `MODEL` or `MODEL_SUBAGENT`. |
 | `AUTH` | `oauth`, `api-key` or `none`: where the credential comes from. |
 | `BASE_URL` | The Anthropic-compatible endpoint (`api-key` and `none` need it). |
 | `TOKEN_FILE` | For `AUTH=api-key`: an absolute path to the credential file, outside any repository. |
@@ -330,22 +330,28 @@ The file is one JSON object of these keys, each required, and no other key at an
 Refused under every profile: a raw model id (a model name with a digit, a slash or a dot, such as `claude-opus-5-5` or
 `deepseek-flash[1m]`), `inherit`, any other value that is not a tier, an unknown key and a missing key. Under a profile that
 has a `BASE_URL`, a tier the profile does not map is refused too: a tier needs its `MODEL_HAIKU`, `MODEL_SONNET` or
-`MODEL_OPUS` key, or `MODEL`. The built-in `anthropic` profile and a profile without a `BASE_URL` map all three tiers.
+`MODEL_OPUS` key, or `MODEL`. The built-in `anthropic` profile and a non-codex profile without a `BASE_URL` map all three
+tiers. A codex profile (the built-in `codex`, or a file with `HARNESS=codex`) maps a tier only by its `MODEL_<TIER>` key
+(`MODEL` and `BASE_URL` play no part). The built-in `codex` with no profile file maps none, so a policy that names a tier
+needs a `codex` profile file with that tier's key.
 
-The loop checks the file at the start of every tick, under the selected profile (`SCHED_PROFILE`, `anthropic` when it is
-unset). While the file is invalid, or cannot be read (a folder, a FIFO, no permission), no new session starts: no node,
-follow-up, triage, update, feedback, adopt, resume or pickup run. Running sessions go on. The status log gets one line that
-names the file and its first problem, said once for each change of that problem. A `model` value that is no tier is quoted
-in that line (as JSON, up to 60 characters), so it can show a raw model id; a version or an effort value is never quoted.
-Once the owner fixes the file, the next tick starts the waiting work. A check that does not finish within 10 seconds holds
-the tick the same way.
+The loop checks the file at the start of every tick, under the selected profile (`SCHED_PROFILE`; `codex` when
+`SCHED_HARNESS=codex` alone selects it; else `anthropic`). While the file is invalid, or cannot be read (a folder, a FIFO,
+no permission), no new session starts: no node, follow-up, triage, update, feedback, adopt, resume or pickup run. Running
+sessions go on. The status log gets one line that names the file and its first problem, said once for each change of that
+problem. A `model` value that is no tier is quoted in that line (as JSON, up to 60 characters), so it can show a raw model
+id; a version or an effort value is never quoted. Once the owner fixes the file, the next tick starts the waiting work. A
+check that does not finish within 10 seconds holds the tick the same way.
 
 Each session start copies the file into the session's state folder (a `models.json` there, checked before the start; the
 pickup run's copy is `pickup/models.json`) and gives the session `NOODLEBOT_MODELS`, the copy's path, and
 `NOODLEBOT_MODEL_ROLE`, its role. The session reads only its copy, so an edit of `~/.config/noodlebot/models.json` after the
-start changes nothing that runs. The backend passes the role's pair as `--model <tier> --effort <effort>` and sets no
-`CLAUDE_CODE_SUBAGENT_MODEL`, so the Agent tool's own model parameter of each dispatch is what runs. The profile's tier
-aliases are set as before.
+start changes nothing that runs. Under `claude-code` the backend passes the role's pair as
+`--model <tier> --effort <effort>` and sets no `CLAUDE_CODE_SUBAGENT_MODEL`, so the Agent tool's own model parameter
+of each dispatch is what runs. The profile's tier aliases are set as before. Under `codex` the backend passes the
+profile's GPT model for the role's tier as `--model` and the effort as `-c model_reasoning_effort=<effort>` (`max` as
+`xhigh`). A tier the profile leaves unmapped, or whose `MODEL_<TIER>` value is a tier alias or a `claude-` id, fails the
+start (exit 2) instead of running another model.
 
 A tier the harness refuses (the CLI reports the model as unavailable) ends that session with the refusal in its record. No
 session starts with another model in its place. That end is a failed start like any other: it uses one of the unit's starts,
