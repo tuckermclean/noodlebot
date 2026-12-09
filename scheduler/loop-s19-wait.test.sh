@@ -105,4 +105,31 @@ t6ok "S19-AC-10: only SCHED_PROFILE=na with no credential exits 2 as today, nami
 t6ok "S19-AC-10: every profile unavailable: the loop starts (it does not exit) and starts no unit (au)" au_holds
 t6ok "S19-AC-10: it holds the unit with one status line that names each profile's reason (au)" au_line
 t6ok "S19-AC-10: once nu1's credential is made the unit starts, on nu1 (au)" dl first_is au N01 nu1
+
+# ---- slice B rework: the unavailable line leaks no credential; a stale capacity record is no order; a name listed twice is said once
+# One more loop (sd), started here and waited for once; the stale-record case (sr) calls report.py on a state folder made by hand.
+RD=$(t6root d) RS=$(t6root s)
+s19profile sk TOKEN_FILE=sk-S19-SECRETVALUE-4711   # a key pasted where a path belongs: the profile reader cannot read it as a path
+s19profile_nocred sp                               # a path that cannot be read: $T06/key-sp
+s19loop "$RD" sd SCHED_PROFILES=sk,sk,sp,b USAGE_PROBE=0
+SD=$(t6st "$RD" sd)
+t6cap "$RS" hold --profile a --kind balance 2>/dev/null
+t6cap "$RS" hold --profile b --kind balance 2>/dev/null
+mkdir -p "$RS/state/sr"
+sr_clause=$(s19clause "$RS" sr N01)
+DL=$(($(date +%s) + 25))
+dl first_is sd N01 b   # the loop started and its unit runs on b: the unavailable lines were written before
+hbwait "$SD" 2
+said() { [ "$(t6logn "$SD" "\\b$1\\b.*unavailable|unavailable.*\\b$1\\b")" -ge 1 ]; }   # the line exists: a leak check cannot pass for want of a line
+once() { [ "$(t6logn "$SD" "\\b$1\\b.*unavailable|unavailable.*\\b$1\\b")" = 1 ]; }
+nosecret() { said sk && ! grep -qF -e SECRETVALUE -e sk-S19 "$SD/status.log" "$T06/sd.out"; }
+nopath() { said sp && ! grep -qF -e key-sp "$SD/status.log" "$T06/sd.out"; }
+stale_quiet() { [ -n "$sr_clause" ] && ! printf '%s\n' "$sr_clause" | grep -q 'inference profile'; }
+echo "== S19 slice B rework: no credential in the unavailable line, no clause from a stale record, one line a name"
+t6ok "S19-AC-10: SCHED_PROFILES=sk,sk,sp,b: the loop starts and the unit starts on b (sd)" first_is sd N01 b
+t6ok "S19-AC-10/principle 4: no credential text, as a path or a value, is in the status log or the output when sk's key is unreadable as a path (sd)" nosecret
+t6ok "S19-AC-10/principle 4: the unavailable line for sp names the profile and a reason, not the path of its credential file (sd)" nopath
+t6ok "S19-AC-10: a profile listed twice (sk,sk) is said unavailable once (sd)" once sk
+t6ok "S19-AC-10: sp, listed once, is said unavailable once (sd)" once sp
+t6ok "S19-AC-6: a stale capacity record (every profile refused) beside a loop with no SCHED_PROFILE or SCHED_PROFILES gives no 'inference profile' clause (sr)" stale_quiet
 t6done
