@@ -31,6 +31,16 @@ ALIASES = ("haiku", "sonnet", "opus", "inherit")
 # when it was copied) and NOODLEBOT_MODEL_ROLE (its role key) gets that role's tier and effort as --model and --effort, and no
 # CLAUDE_CODE_SUBAGENT_MODEL: the Agent tool's own model parameter of each dispatch is what runs.
 MODELS_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models.py")
+# S16-AC-3: what a read-only start may not use (its --disallowedTools patterns, one argument each): the edit tools, the git
+# commands that change a ref or fetch, gh, curl, the credential folder and the forge scripts of any checkout. This deny
+# list is the barrier between the review session and the token scripts (the spec's Risks); code the session runs is not
+# bound by it.
+READ_ONLY_DENY = ("Edit", "Write", "NotebookEdit", "MultiEdit",
+                  "Bash(git commit:*)", "Bash(git push:*)", "Bash(git merge:*)", "Bash(git rebase:*)", "Bash(git reset:*)",
+                  "Bash(git checkout:*)", "Bash(git switch:*)", "Bash(git branch:*)", "Bash(git tag:*)",
+                  "Bash(git update-ref:*)", "Bash(git fetch:*)", "Bash(gh:*)", "Bash(curl:*)",
+                  "Read(~/.config/noodlebot/**)", "Bash(*.config/noodlebot*)",
+                  "Read(**/scheduler/forge-cli.sh)", "Read(**/scheduler/forge.py)", "Bash(*forge-cli.sh*)", "Bash(*forge.py*)")
 
 
 class ProfileError(Exception):
@@ -181,14 +191,33 @@ def _model_values(prof):
     return model, haiku, sonnet, opus, subagent
 
 
-def _environment(name, prof):
+def _read_only_profile(name, prof):
+    """S16-AC-3: a read-only start runs on the OAuth credential only, the Claude login the spec names; a profile with another
+    credential (api-key, none) is refused with the reason."""
+    auth = _auth(name, prof)
+    if auth != "oauth":
+        raise ProfileError("profile %s: a read-only start needs the oauth credential (AUTH=oauth), not AUTH=%s"
+                           % (name, auth))
+
+
+def _read_only_drop(k):
+    """S16-AC-3: whether a read-only start's environment drops the variable k: the forge's (GH_TOKEN, NOODLEBOT_FORGE*), git's
+    configuration (GIT_CONFIG*) and every name holding TOKEN, SECRET or PASSWORD, the OAuth credential too (the backend sets
+    it again from the profile)."""
+    u = k.upper()
+    return (u == "GH_TOKEN" or u.startswith(("NOODLEBOT_FORGE", "GIT_CONFIG"))
+            or any(w in u for w in ("TOKEN", "SECRET", "PASSWORD")))
+
+
+def _environment(name, prof, read_only=False):
     """This process's environment with every provider variable removed, plus the selected profile's endpoint, credential
-    and model aliases; the credential is read here, once, and lives only in the returned environment."""
+    and model aliases; the credential is read here, once, and lives only in the returned environment. read_only: and without
+    the variables _read_only_drop names (S16-AC-3)."""
     auth = _auth(name, prof)
     if auth in ("api-key", "none") and not prof.get("BASE_URL"):
         raise ProfileError("profile %s: BASE_URL is missing" % name)
     credential = _read_credential(name, _credential_path(name, prof, auth))
-    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_VARS}
+    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_VARS and not (read_only and _read_only_drop(k))}
     if auth == "oauth":
         env["CLAUDE_CODE_OAUTH_TOKEN"] = credential
     elif auth == "api-key":
@@ -245,13 +274,15 @@ def _check_models(worktree, name, prof):
         raise ProfileError("profile %s: unknown model value %s (in .claude/agents/%s)" % (name, model, fn))
 
 
-def _session_env(worktree):
+def _session_env(worktree, read_only=False):
     """The environment of one session start (ProfileError when the profile cannot be used), checked for the worktree's
-    agent definitions."""
+    agent definitions. read_only: the read-only start's profile and environment (S16-AC-3)."""
     name = profile_name()
     prof = _settings(name)
+    if read_only:
+        _read_only_profile(name, prof)
     _check_models(worktree, name, prof)
-    return _environment(name, prof)
+    return _environment(name, prof, read_only)
 
 
 def _policy_pair():
@@ -811,12 +842,12 @@ def record(state_dir, fresh, pidfile=None):
     return 0
 
 
-def command(op, worktree, state_dir, *args):
+def command(op, worktree, state_dir, *args, read_only=False):
     """What to run for start (prompt, system prompt file, plugin) or resume (session id, prompt): (argv, env, cwd), or
     (None, None, None) after the profile's reason is written to stderr (harness.py then exits 2). The credential is read
-    here once and goes in the environment only."""
+    here once and goes in the environment only. read_only: the read-only start's profile, environment and argv (S16-AC-3)."""
     try:
-        env = _session_env(worktree)
+        env = _session_env(worktree, read_only)
     except ProfileError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
@@ -836,9 +867,9 @@ def command(op, worktree, state_dir, *args):
                 sp = f.read().rstrip("\n")
         except OSError:
             sp = ""
-        return _command(prompt, sp, plugin, pair=pair), env, worktree
+        return _command(prompt, sp, plugin, pair=pair, read_only=read_only), env, worktree
     sid, prompt = args
-    return _command(prompt, *_resume_context(state_dir), resume=sid, pair=pair), env, worktree
+    return _command(prompt, *_resume_context(state_dir), resume=sid, pair=pair, read_only=read_only), env, worktree
 
 
 def _resume_context(state_dir):
@@ -851,9 +882,9 @@ def _resume_context(state_dir):
     return sp, plugin
 
 
-def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
+def _run(worktree, state_dir, argv, fresh, cwd=None, unset=(), read_only=False):
     try:
-        env = _session_env(worktree)
+        env = _session_env(worktree, read_only)
     except ProfileError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
@@ -885,20 +916,30 @@ def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
     return 128 - rc if rc < 0 else rc
 
 
-def _command(prompt, system_prompt, plugin, resume=None, pair=None):
+def _deny_args(read_only):
+    """S16-AC-3: a read-only start's deny flag, given once, then each pattern of READ_ONLY_DENY as an argument of its own (the
+    flag takes a list); nothing for any other start."""
+    return (["--disallowedTools"] + list(READ_ONLY_DENY)) if read_only else []
+
+
+def _command(prompt, system_prompt, plugin, resume=None, pair=None, read_only=False):
     return (["claude", "-p", prompt] + (["--resume", resume] if resume else []) +
             ["--plugin-dir", plugin, "--permission-mode", "auto", "--permission-prompts", "none",
-             "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt] + _model_args(pair))
+             "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt] + _model_args(pair) +
+            _deny_args(read_only))
 
 
-def start(worktree, state_dir, prompt, system_prompt, plugin):
+def start(worktree, state_dir, prompt, system_prompt, plugin, read_only=False):
+    """read_only: the read-only start (S16-AC-3): the deny flag in the argv, a scrubbed environment, and an OAuth profile only
+    (any other is refused by _run, exit 2, before claude runs)."""
     try:
         pair = _policy_pair()
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
         return 2
-    return _run(worktree, state_dir, _command(prompt, system_prompt, plugin, pair=pair), True)
+    return _run(worktree, state_dir, _command(prompt, system_prompt, plugin, pair=pair, read_only=read_only), True,
+                read_only=read_only)
 
 
 def resume(worktree, state_dir, session_id, prompt):

@@ -14,8 +14,10 @@ backend that file names; with no such file, or a name that is no backend, that i
 backend for a start (as small-start does) and the folder's backend for a resume (append), the one its exec-resume ran.
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
+  harness.py start --read-only <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>   (S16: read-only)
   harness.py resume <worktree> <state-dir> <session-id> <prompt>        (the state folder's backend)
   harness.py exec-start|exec-resume <pidfile> <the arguments of start|resume>   (run-session.sh's pipeline, stage 1)
+  harness.py exec-start <pidfile> --read-only <the arguments of start>   (S16: read-only, the exec form)
   harness.py record <state-dir> fresh|append [<pidfile>]                             (run-session.sh's pipeline, stage 2)
   harness.py small-start <state-dir> <prompt-file>     (S09: one small-model, no-tools, one-turn session; exit code = its)
   harness.py small                                     (exit 0 and the small model's name when the backend has it; 1: not)
@@ -138,9 +140,32 @@ def profile():
     return be.profile() if hasattr(be, "profile") else (os.environ.get("SCHED_PROFILE") or "anthropic")
 
 
-def start(worktree, state_dir, prompt, system_prompt, plugin):
+def _has_read_only_start(be):
+    """Whether the backend's start takes read_only (S16-AC-3): codex and the fake harness have none. Read from the code of
+    start, as events() reads its parameters."""
+    code = be.start.__code__
+    return "read_only" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
+
+
+def _refuse_read_only(be):
+    """A read-only start on a backend without one: one line on stderr and exit 2, nothing started."""
+    sys.stderr.write("harness.py: the %s harness has no read-only start (--read-only)\n" % be.NAME)
+    return 2
+
+
+def _read_only_arg(a):
+    """(True, the arguments after it) when a begins with --read-only, the first argument of start and of its exec form."""
+    return (True, a[1:]) if a[:1] == ["--read-only"] else (False, a)
+
+
+def start(worktree, state_dir, prompt, system_prompt, plugin, read_only=False):
     _scrub_env()
-    return backend().start(worktree, state_dir, prompt, system_prompt, plugin)
+    if not read_only:
+        return backend().start(worktree, state_dir, prompt, system_prompt, plugin)
+    be = backend()
+    if not _has_read_only_start(be):
+        return _refuse_read_only(be)
+    return be.start(worktree, state_dir, prompt, system_prompt, plugin, read_only=True)
 
 
 def resume(worktree, state_dir, session_id, prompt):
@@ -217,13 +242,15 @@ def main(argv):
     if not argv:
         return _usage()
     op, a = argv[0], argv[1:]
-    if op == "start" and len(a) == 5:
-        try:
-            with open(a[3]) as f:
-                system_prompt = f.read().rstrip("\n")
-        except OSError:
-            system_prompt = ""   # as $(cat missing-file) was: an empty system prompt
-        return int(start(a[0], a[1], a[2], system_prompt, a[4]))
+    if op == "start" and len(a) in (5, 6):
+        read_only, a = _read_only_arg(a)   # S16-AC-3: --read-only first
+        if len(a) == 5:
+            try:
+                with open(a[3]) as f:
+                    system_prompt = f.read().rstrip("\n")
+            except OSError:
+                system_prompt = ""   # as $(cat missing-file) was: an empty system prompt
+            return int(start(a[0], a[1], a[2], system_prompt, a[4], read_only=read_only))
     if op in ("exec-start", "exec-resume") and len(a) >= 2:
         # run-session.sh runs the session as `exec-X ... | record ...`, so that the agent CLI is a direct child of the
         # script: a backend with command() gets exec'd (this process becomes the agent), another one runs in-process
@@ -233,10 +260,16 @@ def main(argv):
         else:
             be = backend()
         real = op[5:]
+        read_only, a = _read_only_arg(a) if real == "start" else (False, a)   # S16-AC-3: --read-only first
+        if read_only and not _has_read_only_start(be):
+            return _refuse_read_only(be)
         if not hasattr(be, "command"):
-            return main([real] + a)
+            return main([real] + (["--read-only"] if read_only else []) + a)
         _scrub_env()
-        argv, env, cwd = be.command(real, *a)
+        if read_only:
+            argv, env, cwd = be.command(real, *a, read_only=True)
+        else:
+            argv, env, cwd = be.command(real, *a)
         if argv is None:   # the profile refused the session: its reason is already on stderr
             return 2
         try:
