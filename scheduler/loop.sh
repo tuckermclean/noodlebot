@@ -121,6 +121,23 @@
 # built-in profile). A session idle by the usage limit is resumed only on its own profile: one recorded on another
 # profile than the selected one is stopped as a limit exit (its start given back) and restarts fresh on the selected
 # profile through the stopped session's resume path, with one status line naming it and both profiles (S18-AC-11).
+# Profile capacity (T06): with SCHED_PROFILES (the profiles to try, in order, comma separated) or SCHED_PROFILE set, capacity.py gives each
+# start its profile instead of usage.py's one hold: the throttle step asks `capacity.py select` (a plain one: a soft hold refuses; the claim
+# is released at once), while usage.py still runs each tick for usage.json (the pickup's ceiling, the report and the site read it) and its
+# hold is not the throttle's; a start claims the first eligible profile of the order under its unit folder
+# (--priority, which a soft hold does not refuse, for a released or no-throttle start, and with SCHED_THROTTLE=0), runs under that profile
+# (SCHED_PROFILE=<it>, named in its start line, in the unit's profile file) and has no start when no profile can take it; the end of a
+# session is settled on it (capacity.py settle: its result's reported cost, or an unknown basis, or no result, as unknown). A limit-idle
+# session is resumed under its own profile when that is in the order. With neither setting the loop calls usage.py as before and
+# never capacity.py.
+# The usage probe (T06): under a soft hold only (usage.json says hard false, or capacity.py refuses only for soft holds) whose newest reading
+# is older than USAGE_PROBE_AGE (900 s), one small-model start of usage-probe.md (harness.py small-start, in the foreground like the pickup
+# run) runs right after the throttle step in state/<name>/probe/<UTC stamp>/, under the held profile; usage.py reads the folder like a
+# session's, so its usage events refresh the reading. At most one probe starts per USAGE_PROBE_EVERY (300 s) across the machine, counted from
+# the last one's end (state/probe.last, under flock on state/capacities.lock); USAGE_PROBE=0 turns it off. It takes no start, no queue turn
+# and no SCHED_MAX slot; with profiles it takes the profile's capacity like a session (claimed, settled with its result). A failed probe
+# is one status line per streak and keeps the hold. A pickup run with profiles selects its profile first (a priority selection; with
+# none no run starts and the item stays pending), runs under it and is settled at its end.
 # Work scope (S20): SCHED_SCOPE_ISSUES is a comma- or space-separated allowlist of positive issue numbers (each with
 # an optional '#'). Only an unset setting means no scope; one present but empty or whitespace-only, or malformed with
 # no valid number, holds every start (fail closed) with one status line naming it, and a malformed token beside a
@@ -205,6 +222,14 @@ pf=$(python3 -I -B "$nb/scheduler/harness.py" preflight 2>&1) || { echo "loop.sh
 # The selected inference profile (S18): SCHED_PROFILE, unset meaning the built-in anthropic (the backend's resolution;
 # preflight above refused an unknown or credential-less one). The resume guard compares each idle session with this.
 sel_profile=${SCHED_PROFILE:-anthropic}
+# The profiles capacity.py chooses among (T06): SCHED_PROFILES, else SCHED_PROFILE; empty with neither, and then the loop is today's (usage.py's
+# hold, no capacity.py). cap_prof/cap_why: the last selection's profile or its reasons; cap_out: capacity.py's output; cap_soft: the throttle
+# holds for soft holds only (a priority selection takes a profile), cap_soft_prof that profile; cap_last/cap_last_t: the last status line of
+# capacity.py said; cap_said[unit]: the reasons a unit's refused start said; lprof: the profile launch gave the session started last;
+# probe_on: -1 not asked yet, else whether the probe can run (usage-probe.md and the harness's small start); probe_failed: the last probe failed.
+cap_order=${SCHED_PROFILES:-${SCHED_PROFILE:-}} cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof='' cap_last='' cap_last_t=0
+lprof='' probe_on=-1 probe_failed=0
+declare -A cap_said=()
 # The harness's capabilities, read once per loop start; each one lacking is said once and its feature is off.
 hname=${SCHED_HARNESS:-claude-code}
 caps_failed=0
@@ -647,6 +672,9 @@ alive() {
 #   starts  print the number of session starts in the log
 #   cutoff  exit 0 if the harness stopped background tasks still running after the last turn
 #   profile print the profile of the last start event, else the session's profile file, else anthropic (S18-AC-11)
+#   cost    print how the last attempt (the events after the last start) ended, for capacity.py settle (T06): "reported <cost>" when
+#           its result carries a cost whose basis is reported, "unknown" for any other result, "none" when there is no result,
+#           "unstarted" when the log has no start and no result at all (the harness never ran: a failed start)
 hev() {
 	python3 -I -B -c '
 import os, sys
@@ -659,6 +687,17 @@ if mode == "starts":
     print(sum(1 for e in evs if e.get("type") == "start")); sys.exit(0)
 if mode == "cutoff":
     sys.exit(0 if any(e.get("type") == "cutoff" for e in evs) else 1)
+if mode == "cost":
+    r, seen = None, False
+    for e in evs:
+        if e.get("type") == "start": r, seen = None, True
+        elif e.get("type") == "result": r, seen = e, True
+    c = r.get("cost") if r else None
+    if not seen: print("unstarted")
+    elif r is None: print("none")
+    elif r.get("cost_basis") == "reported" and isinstance(c, (int, float)) and not isinstance(c, bool): print("reported", repr(float(c)))
+    else: print("unknown")
+    sys.exit(0)
 if mode == "profile":
     p = None
     for e in evs:
@@ -693,6 +732,52 @@ else: ok = last.get("type") == "result" and last.get("limit")
 if not ok: sys.exit(1)
 print(int(reset), sid or "-")' "$here" "$@"
 }
+
+# The profile capacity (T06), used with SCHED_PROFILES or SCHED_PROFILE set (cap_order), never without.
+# capacity <capacity.py arguments>: one capacity.py call: its output in cap_out, its status returned. Its status lines (stderr) go to the
+# status log, each once until another comes and again every $quiet_s seconds (not note: that would alternate with the other notes).
+capacity() {
+	local rc l now
+	cap_out=$(NOODLEBOT_DATA=$root USAGE_7D_PACE=${USAGE_7D_PACE:-1} timeout 60 python3 -I "$here/capacity.py" "$@" 2>"$state/capacity.err")
+	rc=$?
+	while IFS= read -r l; do
+		[ -n "$l" ] || continue
+		now=$(date +%s)
+		if [ "$l" != "$cap_last" ] || [ $((now - cap_last_t)) -ge "$quiet_s" ]; then say "${saw:+$saw; }$l"; cap_last=$l cap_last_t=$now; fi
+	done <"$state/capacity.err"
+	return $rc
+}
+# cap_sel <claim key> [priority]: the first profile of the order that is eligible, claimed under the key (capacity.py select): sets
+# cap_prof and returns 0, or returns 1 with cap_why the reasons. A soft hold refuses it unless the second word is priority or
+# SCHED_THROTTLE is not 1 (SCHED_THROTTLE=0 turns off the soft holds only; a hard-held profile is never selected).
+cap_sel() {
+	local pr=()
+	{ [ "${2:-}" = priority ] || [ "${SCHED_THROTTLE:-1}" != 1 ]; } && pr=(--priority)
+	cap_prof='' cap_why=''
+	capacity select --profiles "$cap_order" --claim "$1" "${pr[@]}" || { cap_why='capacity.py failed'; return 1; }
+	case $cap_out in
+	"none: "*) cap_why=${cap_out#none: }; return 1 ;;
+	esac
+	[[ $cap_out =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { cap_why='capacity.py gave no profile'; return 1; }
+	cap_prof=$cap_out
+}
+# cap_release <claim key> <profile>: the claim and its reservation are dropped (nothing started).
+cap_release() { capacity release --profile "$2" --claim "$1"; }
+# cap_end <claim key> <profile> <dir> [release]: the session whose log is in <dir> ended: its claim is settled on its profile with the
+# result (capacity.py settle: a reported cost is spent, any other basis and no result are charged as unknown). A start that failed (the
+# harness never ran: nothing in the log) releases its claim, and so does, with `release`, a run with no result (a probe's, a pickup run's).
+cap_end() {
+	local basis='' cost=''
+	read -r basis cost <<<"$(hev cost "$3" 2>/dev/null)"
+	if [ "${basis:-none}" = unstarted ] || { [ "${basis:-none}" = none ] && [ "${4:-}" = release ]; }; then
+		capacity release --profile "$2" --claim "$1"
+	else
+		capacity settle --profile "$2" --claim "$1" --basis "${basis:-none}" ${cost:+--cost "$cost"}
+	fi || say "${saw:+$saw; }capacity.py could not record the end of ${1##*/} on profile $2"
+	return 0
+}
+# on_profile <profile>: a session recorded on it may be resumed (S18-AC-11): it is one of the order with profiles (T06), else the selected one.
+on_profile() { if [ -n "$cap_order" ]; then [[ ",$cap_order," == *",$1,"* ]]; else [ "$1" = "$sel_profile" ]; fi; }
 
 # limit_exit <dir>: the session ended because of the plan's usage limit: its last usage reading is
 # not "allowed", or its last result names a usage or rate limit. Such an end uses up no start.
@@ -755,6 +840,7 @@ ended() {
 	p=$(cat "$d/session.pid"); wait "$p" 2>/dev/null
 	rc=$(cat "$d/session.rc" 2>/dev/null || echo '?')
 	rm -f "$d/session.pid"
+	[ -z "$cap_order" ] || cap_end "$d" "$(hev profile "$d" 2>/dev/null || echo anthropic)" "$d"   # the session's claim is settled on its profile (T06)
 	oo=$(oom_note "$d")
 	if [ -e "$d/resume.starts" ]; then
 		[ "$(hev starts "$d" 2>/dev/null || echo 0)" -gt "$(cat "$d/resume.starts")" ] || {
@@ -954,7 +1040,7 @@ stop_idle() {
 # With no session id to resume, it is stopped and ends as a limit exit (ended); live is kept in step.
 # A session recorded on another profile than the loop's selected one is never resumed: it is stopped as a limit
 # exit (ended, its start given back) and the selected profile's fresh start takes it with the usage-limit prompt
-# (S18-AC-11).
+# (S18-AC-11). With profiles (T06) the loop's profiles are the order, and a session of one of them resumes under its own.
 # With the start queue (SCHED_RAMP=1) such a session is a waiting unit (want, kind resumed) and is left
 # untouched; resume_idle <saw> <dir> then does it, when turn.py grants the turn (returns 1 if it failed).
 resume_idle() {
@@ -984,13 +1070,13 @@ resume_idle() {
 		# stopped as a limit exit (its start given back), and S04's fresh-start path then starts it on the selected
 		# profile with the usage-limit resume prompt; one status line names it and both profiles.
 		sp=$(hev profile "$d" 2>/dev/null) || sp=anthropic
-		if [ "$sp" != "$sel_profile" ]; then
+		if ! on_profile "$sp"; then
 			stop_idle "$d" "$p" || { note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue; }
 			wait "$p" 2>/dev/null
 			nl=()
 			for e in "${live[@]}"; do [ "${e#* }" = "$id" ] || nl+=("$e"); done
 			live=("${nl[@]}")
-			say "$saw; session $name was recorded on profile $sp but the loop selects profile $sel_profile: not resumed; it restarts fresh on $sel_profile"
+			say "$saw; session $name was recorded on profile $sp but the loop selects profile ${cap_order:-$sel_profile}: not resumed; it restarts fresh on ${cap_order:-$sel_profile}"
 			: >"$d/force-limit"
 			ended "$d" "$saw"
 			{ [ "$triaging" = "$id" ] || [ "$triaging" = "adopt-$(basename "$d")" ]; } && triaging=''
@@ -1020,7 +1106,7 @@ resume_idle() {
 		{ cat "$here/limit-resume.md"; printf '\nThe limit window reset at %s UTC (epoch %s).\n' "$(date -u -d "@$reset" +%H:%M:%S)" "$reset"; } >"$d/resume-prompt.md"
 		hev starts "$d" >"$d/resume.starts"
 		rm -f "$d/session.rc" "$d/session.unit"
-		SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		env ${cap_order:+SCHED_PROFILE=$sp} SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
@@ -1070,11 +1156,25 @@ stop_done() {
 }
 
 # launch <worktree> <dir> <prompt>: start a session in the background; sets pid and node (the
-# prompt's last word: a node ID or an issue number).
+# prompt's last word: a node ID or an issue number). With profiles (T06) the unit first claims a profile from capacity.py (a priority
+# selection while the throttle holds: a released or no-throttle start), sets lprof to it and runs under it; with none eligible nothing
+# starts, the reasons are said once per streak, and launch returns 1 (the callers fail the start like any other).
 launch() {
+	lprof=''
+	if [ -n "$cap_order" ]; then
+		local pri=''
+		[ "$throttled" != 1 ] || pri=priority
+		cap_sel "$2" $pri || {
+			[ "${cap_said[$2]:-}" = "$cap_why" ] || { cap_said[$2]=$cap_why; say "${saw:+$saw; }$(task_name "$2"): not started, no profile can take it: $cap_why"; }
+			return 1
+		}
+		unset "cap_said[$2]"
+		lprof=$cap_prof
+		printf '%s\n' "$lprof" >"$2/profile"   # run-session.sh writes it too; the claim's end is settled on it even if that never ran
+	fi
 	rm -f "$2/session.rc" "$2/session.unit" "$2/resumed" "$2/resume.starts" "$2/resume.size" "$2/force-limit" "$2/session.kind"
 	# 9>&-: the session must not hold the loop's lock.
-	SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
+	env ${lprof:+SCHED_PROFILE=$lprof} SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
 	pid=$! node=${3##* }
 	echo "$pid" >"$2/session.pid"
 	set_starts "$2" $(($(starts_of "$2") + 1))
@@ -1228,8 +1328,8 @@ start_adopt() {
 		-e "s|@PLUGIN@|$(sedesc "$nb/plugin")|g" -e "s|@BRANCH@|$(sedesc "$br")|g" -e "s|@REPO@|$(sedesc "$repo")|g" \
 		-e "s|@DIR@|$(sedesc "$d")|g" -e "s|@WT@|$(sedesc "$wt")|g" \
 		-e "s|@LOOP@|$here/loop.sh|g" -e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/unattended-adopt.md" >"$d/unattended.md"
-	launch "$wt" "$d" "$skill"
-	say "$saw; started adopt/$key in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
+	launch "$wt" "$d" "$skill" || return 1
+	say "$saw; started adopt/$key in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
 }
 
 # start_triage <N> <saw>: triage issue N (/noodlebot:triage) in a worktree of origin/main.
@@ -1245,8 +1345,8 @@ start_triage() {
 	skill=$(python3 -I -B "$here/harness.py" skill-command triage "$n") || { note "$saw; #$n: the harness gave no skill command; not started"; return 1; }
 	sed "${ssed[@]}" -e "s|@CMD@|$(sedesc "$skill")|g" -e "s|@N@|$n|g" -e "s|@REPO@|$repo|g" -e "s|@DIR@|$d|g" -e "s|@WT@|$wt|g" \
 		-e "s|@LOOP@|$here/loop.sh|g" -e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/unattended-triage.md" >"$d/unattended.md"
-	launch "$wt" "$d" "$skill"
-	say "$saw; started triage of #$n in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
+	launch "$wt" "$d" "$skill" || return 1
+	say "$saw; started triage of #$n in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
 }
 
 # free_branch <branch> <worktree> <saw> <glob>: no other worktree of the loop (under $wtroot, named like <glob>) has
@@ -1381,8 +1481,8 @@ start_update() {
 		-e "s|@LOOP@|$here/loop.sh|g" -e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/$tmpl" >"$d/unattended.md"
 	echo "$mainc $head" >"$d/from"
 	[ -z "$nid" ] || echo "$nid" >"$d/node"
-	launch "$wt" "$d" "$cmd"
-	say "$saw; started update of PR #$n in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
+	launch "$wt" "$d" "$cmd" || return 1
+	say "$saw; started update of PR #$n in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
 }
 
 # fb_blocked <unit dir> <PR>: feedback for the unit's PR must wait: its own session runs, or a session of pr/<PR>/
@@ -1517,11 +1617,11 @@ start_feedback() {
 		{ rm -f "$blk"; fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
 	rm -f "$blk"
 	unset "fb_said[$name]"
-	launch "$wt" "$d" "$cmd"
+	launch "$wt" "$d" "$cmd" || return 1
 	echo feedback >"$d/session.kind"
 	if [ "$t" = node ]; then live+=("$pid $key"); pn="feedback session of $name on PR #$n"
 	else live+=("$pid $n"); triaging=$n; pn="feedback session of $name"; fi
-	say "$saw; started $pn ($ni items) in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
+	say "$saw; started $pn ($ni items) in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
 }
 
 # graph_clash <branch>: origin/<branch>'s graph gives an ID of origin/main's graph to a node of another name.
@@ -1649,16 +1749,107 @@ report() {
 		2>&1 | sed "s/^/$(date -u +%FT%TZ) /" >>"$state/report.log"
 }
 
+# probe_age <file> [<profile>]: the age in seconds of the newest observation among the windows of usage.json (or of the profile's entry
+# of capacities.json); fails when there is none.
+probe_age() {
+	python3 -I -B -c '
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+    if len(sys.argv) > 2: d = d["profiles"][sys.argv[2]]
+    t = max(w["observed"] for w in d["windows"].values() if isinstance(w.get("observed"), (int, float)))
+except Exception:
+    sys.exit(1)
+print("%.3f" % (time.time() - t))' "$@"
+}
+# probe_gate [<every>]: the machine-wide interval of the probe (state/probe.last, the time of the last one, under flock on state/capacities.lock
+# as the capacity record's own writes are): with <every> seconds it succeeds, and records now, only when the last probe is at least that far
+# back; without it records now.
+probe_gate() {
+	local f=$root/state/probe.last now last=0
+	{
+		flock 8 || return 1
+		now=$(date +%s.%N)
+		if [ $# -gt 0 ]; then
+			{ read -r last <"$f"; } 2>/dev/null
+			[[ $last =~ ^[0-9]+([.][0-9]+)?$ ]] || last=0
+			awk -v n="$now" -v l="$last" -v e="$1" 'BEGIN { exit !(n - l >= e) }' || return 1
+		fi
+		echo "$now" >"$f.tmp" && mv -f "$f.tmp" "$f"
+	} 2>/dev/null 8>>"$root/state/capacities.lock"
+}
+# probe_step <saw>: the usage probe (T06; see the header), right after the throttle step. Only while the throttle holds for soft holds alone
+# (usage.json says hard false; with profiles a priority selection took a profile), the newest reading of the held profile is older than
+# USAGE_PROBE_AGE and no probe started within USAGE_PROBE_EVERY (any loop of the root; counted from the last one's end): one small-model
+# start of usage-probe.md runs here in the foreground, in state/<name>/probe/<UTC stamp>/, with its stream in session.jsonl, where usage.py
+# reads it. With profiles it takes the profile's capacity first (a claim under state/<name>/probe, settled with its result, released with none).
+# It takes no start, no queue turn and no SCHED_MAX slot. A failed probe is one status line per streak; it keeps the hold and the age.
+probe_step() {
+	[ "$throttled" = 1 ] && [ "${USAGE_PROBE:-1}" != 0 ] && [ "$probe_on" != 0 ] || return 0
+	local saw=$1 src who='' age max=${USAGE_PROBE_AGE:-900} every=${USAGE_PROBE_EVERY:-300} dir prof='' rc=0 key=$state/probe
+	if [ -n "$cap_order" ]; then
+		[ "$cap_soft" = 1 ] || return 0
+		src=$root/state/capacities.json who=$cap_soft_prof
+	else
+		src=$root/state/usage.json
+		grep -q '"hard": *false' "$src" 2>/dev/null || return 0   # "hard" is in usage.json with a hold only
+	fi
+	[[ $max =~ ^[0-9]+([.][0-9]+)?$ ]] || max=900
+	[[ $every =~ ^[0-9]+([.][0-9]+)?$ ]] || every=300
+	age=$(probe_age "$src" $who) && awk -v a="$age" -v m="$max" 'BEGIN { exit !(a > m) }' || return 0
+	if [ "$probe_on" = -1 ]; then   # once: the prompt is here and the harness has the small-model start
+		probe_on=0
+		[ -f "$here/usage-probe.md" ] && python3 -I -B "$here/harness.py" small >/dev/null 2>&1 && probe_on=1
+		[ "$probe_on" = 1 ] || return 0
+	fi
+	if [ -n "$cap_order" ]; then
+		cap_sel "$key" priority || return 0
+		prof=$cap_prof
+	fi
+	if probe_gate "$every"; then
+		dir=$state/probe/$(date -u +%Y%m%dT%H%M%SZ)
+		find "$state/probe" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null   # usage.py reads a week of logs
+		if mkdir -p "$state/probe" && mkdir "$dir"; then
+			say "$saw; usage probe: the reading is ${age%.*} s old under a soft hold; probing${prof:+ under profile $prof}"
+			env ${prof:+SCHED_PROFILE=$prof} timeout 120 python3 -I -B "$here/harness.py" small-start "$dir" "$here/usage-probe.md" \
+				</dev/null 9>&- >"$dir/session.jsonl" 2>"$dir/session.stderr" || rc=$?
+			probe_gate   # the interval counts from the end of this probe
+			[ -z "$prof" ] || cap_end "$key" "$prof" "$dir" release
+			if [ "$rc" = 0 ]; then probe_failed=0
+			elif [ "$probe_failed" = 0 ]; then say "$saw; usage probe failed (rc $rc, see $dir/session.stderr): the hold stays"; probe_failed=1
+			fi
+			return 0
+		fi
+	fi
+	[ -z "$prof" ] || cap_release "$key" "$prof"
+	return 0
+}
+
 # pickup: after report, one pickup run when report.py left items for it (pickup.py run; its budget and ceiling decide whether it starts). Each
 # stdout line is one status event; its stderr goes to report.log. Returns 3 when the run recorded an answer, so the loop ticks again
-# at once. A failure never stops the tick.
+# at once. A failure never stops the tick. With profiles (T06) the run first takes a profile's capacity (a priority selection: a soft hold does not
+# refuse it; with none eligible no run starts and the item stays pending), runs under that profile and is settled at its end.
 pickup() {
 	[ "$pickup_on" = 1 ] && [ "${SCHED_REPORT:-1}" = 1 ] && [ -n "$tick_forge" ] || return 0
-	local out line rc=0
+	local out line rc=0 prof='' key=$state/pickup mark=$state/pickup.mark run='' d
 	compgen -G "$state/pickup/pending/*.json" >/dev/null || return 0   # report.py left nothing for it (a pending file stays until its item is handled)
+	if [ -n "$cap_order" ]; then
+		cap_sel "$key" priority || {
+			[ "${cap_said[$key]:-}" = "$cap_why" ] || { cap_said[$key]=$cap_why; say "pickup: no run, no profile can take it: $cap_why"; }
+			return 0
+		}
+		unset "cap_said[$key]"
+		prof=$cap_prof
+		: >"$mark"
+	fi
 	rm -f "$state/pickup/answered"
-	out=$(NOODLEBOT_DATA=$root timeout 150 python3 -I "$here/pickup.py" --repo "$repo" --state "$state" --owner "$owner" --clone "$clone" \
+	out=$(NOODLEBOT_DATA=$root env ${prof:+SCHED_PROFILE=$prof} timeout 150 python3 -I "$here/pickup.py" --repo "$repo" --state "$state" --owner "$owner" --clone "$clone" \
 		--worktrees "$wtroot" --version "$version" --signature "$signature" run 2>>"$state/report.log") || rc=$?
+	if [ -n "$prof" ]; then   # the run's folder is the one whose items.json is newer than the marker; none: no run was made
+		for d in "$state"/pickup/[0-9]*/; do [ "${d}items.json" -nt "$mark" ] && run=${d%/}; done
+		if [ -n "$run" ]; then cap_end "$key" "$prof" "$run" release; else cap_release "$key" "$prof"; fi
+		rm -f "$mark"
+	fi
 	while IFS= read -r line; do [ -z "$line" ] || say "$line"; done <<<"$out"
 	[ "$rc" = 0 ] || [ "$rc" = 1 ] || echo "$(date -u +%FT%TZ) pickup.py exited $rc" >>"$state/report.log"
 	[ ! -e "$state/pickup/answered" ] || return 3
@@ -1873,10 +2064,10 @@ start_node() {
 	shipped=0
 	git -C "$clone" cat-file -e origin/main:.claude/skills/node/SKILL.md 2>/dev/null && shipped=1
 	skill=$(python3 -I -B "$here/harness.py" skill-command node "$id" "$shipped") || { note "$saw; $id: the harness gave no skill command; not started"; return 1; }
-	launch "$wt" "$d" "$skill"
+	launch "$wt" "$d" "$skill" || return 1
 	[ "$resume" = 1 ] && rm -f "$d/leftover.pending"
 	live+=("$pid $id")
-	say "$saw; started $id ($name)${kind:+ as a follow-up on $br} in $wt, pid $pid, start $(starts_of "$d") of 2${turn_note:+; $turn_note}"
+	say "$saw; started $id ($name)${kind:+ as a follow-up on $br} in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
 }
 
 # node_size <ID> <name>: the Size in the header row of the node's spec on origin/main (S, M or L), else -.
@@ -2017,9 +2208,13 @@ prio_sync() {
 	# the no-throttle entries (T07): priority.py writes each entry as one object on the file's one line
 	while read -r n; do pnt[$n]=1; done < <(grep -o '{[^{}]*"level": *"no-throttle"[^{}]*}' "$state/priority.json" 2>/dev/null | grep -o '"number": *[0-9][0-9]*' | grep -o '[0-9][0-9]*$')
 	[ "${#porder[@]}" -gt 0 ] && [ "$throttled" = 1 ] || return 0
-	# a soft hold only: usage.json says hold with hard false; true, or absent (unknown), starts no no-throttle unit
-	f=$(dirname "$state")/usage.json
-	grep -q '"hold": *true' "$f" 2>/dev/null && grep -q '"hard": *false' "$f" 2>/dev/null && pstart=1
+	# a soft hold only: usage.json says hold with hard false; true, or absent (unknown), starts no no-throttle unit. With profiles
+	# (T06) it is what the throttle step found: a priority selection takes a profile that the plain one refused.
+	if [ -n "$cap_order" ]; then [ "$cap_soft" = 1 ] && pstart=1
+	else
+		f=$(dirname "$state")/usage.json
+		grep -q '"hold": *true' "$f" 2>/dev/null && grep -q '"hard": *false' "$f" 2>/dev/null && pstart=1
+	fi
 	preason=${site_usage#hold: }
 	return 0
 }
@@ -2391,9 +2586,20 @@ tick_run() {
 	# one budget). While it says hold, no new session starts; running ones are never stopped. The loop passes
 	# USAGE_7D_PACE=1 (the weekly pace hold on) unless its environment sets it; any value other than 1, 0
 	# included, keeps that hold off. Only this call gets the default; the loop's own environment and its
-	# children's are unchanged.
+	# children's are unchanged. With profiles (T06) capacity.py replaces usage.py's hold: the throttle holds while no profile of the order can
+	# take a start (a plain selection, claimed and released at once), and cap_soft says that a priority selection would take one (soft holds
+	# only); usage.py runs all the same, for usage.json.
 	if [ "${SCHED_THROTTLE:-1}" = 1 ] && has_cap usage; then
 		usage=$(USAGE_7D_PACE=${USAGE_7D_PACE:-1} python3 -I "$here/usage.py" --state-root "$(dirname "$state")" 2>>"$state/report.log") || usage="open: usage unknown"
+		if [ -n "$cap_order" ]; then
+			cap_soft=0
+			if cap_sel "$state/throttle"; then
+				cap_release "$state/throttle" "$cap_prof"; usage="open: profile $cap_prof can take a start"
+			else
+				usage="hold: $cap_why"
+				if cap_sel "$state/throttle" priority; then cap_release "$state/throttle" "$cap_prof"; cap_soft=1 cap_soft_prof=$cap_prof; fi
+			fi
+		fi
 		site_usage=$usage
 		if [[ $usage == hold:* ]]; then
 			[ "$throttled" = 1 ] || say "$saw; throttle engaged, no new sessions: ${usage#hold: }"
@@ -2403,6 +2609,7 @@ tick_run() {
 		fi
 	fi
 	prio_sync "$saw"
+	probe_step "$saw"
 	local wlist=(); local -A wspec=() wdir=() fbnew=()   # the start queue's waiting units (want); PRs with new feedback
 	resume_idle "$saw"
 	# with the queue on, the throttle does not stop units waiting: it only stops the asking

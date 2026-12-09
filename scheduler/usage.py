@@ -4,7 +4,7 @@
   usage.py --state-root DIR [--now EPOCH]
 
 The sessions of one inference profile share one budget: this reads every
-DIR/<repo>/{node,issue,pr,pickup,adopt}/* session whose log changed in the last 7 days and merges what it finds into
+DIR/<repo>/{node,issue,pr,pickup,adopt,probe}/* session whose log changed in the last 7 days and merges what it finds into
 DIR/usage.json. usage.json keeps one entry per profile under `profiles` (S18): each profile's windows, samples and
 holds are its own, so a persisted Claude window cannot hold a deepseek run and one profile's entry is never
 overwritten by another's. The top-level fields are the selected profile's view: with $SCHED_PROFILE=deepseek only the
@@ -79,7 +79,7 @@ def readings(root, now):
     reading is attributed to the attempt whose `start` event is the latest at or before it in its log (the event's
     profile), else to the session's profile file, else anthropic (S18-AC-10)."""
     out = {}
-    pats = [os.path.join(root, "*", k, "*") for k in ("node", "issue", "pr", "pickup", "adopt")]
+    pats = [os.path.join(root, "*", k, "*") for k in ("node", "issue", "pr", "pickup", "adopt", "probe")]
     for d in [d for p in pats for d in glob.glob(p)]:
         try:
             m = harness.log_stat(d).get("mtime")   # the raw log's age, not the events file's: the real clock
