@@ -91,11 +91,15 @@ its own and its `start` is kept by a rebuild too.
 `claude -p <prompt> --model haiku --tools "" --max-turns 1 --strict-mcp-config --disable-slash-commands --output-format stream-json --verbose`,
 run in the state directory with the session credential, no plugin, no permission mode and no added system prompt. The raw stream goes
 to stdout, `events.jsonl` is written as `start` does. `small_capable()` says whether the backend has it; it is not in `capabilities()`. Codex has none: `small` exits 1 and the pickup is off. The small-start run records `<state-dir>/harness` first (S25 D6).
+S23: with `NOODLEBOT_MODELS` (the session's copy of the model policy file) and `NOODLEBOT_MODEL_ROLE` set, the small start uses the
+pair of that role in the copy (the pickup run's role is `pickup`) in place of `--model haiku`: `--model <tier> --effort <effort>`.
+`start` and `resume` add the role's `--model <tier> --effort <effort>` in the same way, and with `NOODLEBOT_MODELS` set their child
+environment and the small start's have no `CLAUDE_CODE_SUBAGENT_MODEL` (S18 sets it otherwise), so the Agent tool's own model
+parameter of each dispatch is what runs. Without the two variables the argv and the environment are the ones above.
 
 ### `roles` (S25 D1, D7)
 
 `roles_capable()` says whether the backend's sessions may dispatch the repository's role agents, as a node build's, update's or feedback's skill does. Claude Code: yes. The fake harness: yes, unless `FAKE_HARNESS_ROLES=0`. Codex: no, until S29's real run shows otherwise. A backend without the function has them. `harness.py roles` exits 0 when it has them and 1 when not. It is not a line of `capabilities()` (the S08 tests pin those lists), as `small` is not. `loop.sh` asks once per loop start; without roles it starts no node build, node-PR or spec/adoption-PR update, or feedback session, fresh or resumed, and says once `harness <name> lacks roles: node builds, updates and feedback off` (S25 D7). Triage and adoption sessions of the scaffold, area and plan modes start as usual.
-
 
 ## Across harnesses
 

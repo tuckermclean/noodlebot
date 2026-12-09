@@ -252,6 +252,63 @@ Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh s
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
 
+## Model policy
+
+The owner chooses the model and the reasoning effort of each role in `~/.config/noodlebot/models.json`. Without that file
+nothing changes: every session starts with the argv and environment it had before, and the status log has no policy line.
+
+The file is one JSON object of these keys, each required, and no other key at any level:
+
+    {
+      "version": 1,
+      "orchestrator": {"model": "opus", "effort": "high"},
+      "triage": {"model": "sonnet", "effort": "medium"},
+      "tester": {"model": "haiku", "effort": "xhigh"},
+      "slice_reviewer": {"model": "sonnet", "effort": "high"},
+      "final_reviewer": {"model": "opus", "effort": "max"},
+      "pickup": {"model": "haiku", "effort": "low"},
+      "implementer": {"ladder": [{"model": "haiku", "effort": "medium"}, {"model": "sonnet", "effort": "max"}]}
+    }
+
+| Key | Its sessions |
+|---|---|
+| `version` | must be the number `1` |
+| `orchestrator` | a node build, a follow-up, a node-PR or spec-PR update, a feedback session, an adopt session, and a resume or restart of these |
+| `triage` | an issue's triage session, and its resume or restart |
+| `pickup` | the small session of the pickup run |
+| `tester`, `slice_reviewer`, `implementer`, `final_reviewer` | the dispatches inside a session (S24); `final_reviewer` also the reviewer App's review session (S17). This version checks them and passes none of them to a session |
+
+`model` is a tier alias, `haiku`, `sonnet` or `opus`. `effort` is one of `low`, `medium`, `high`, `xhigh` or `max`. The
+`implementer` key holds `{"ladder": [...]}`, a non-empty list of `{"model", "effort"}` rungs.
+
+Refused under every profile: a raw model id (a model name with a digit, a slash or a dot, such as `claude-opus-5-5` or
+`deepseek-flash[1m]`), `inherit`, any other value that is not a tier, an unknown key and a missing key. Under a profile that
+has a `BASE_URL`, a tier the profile does not map is refused too: a tier needs its `MODEL_HAIKU`, `MODEL_SONNET` or
+`MODEL_OPUS` key, or `MODEL`. The built-in `anthropic` profile and a profile without a `BASE_URL` map all three tiers.
+
+The loop checks the file at the start of every tick, under the selected profile (`SCHED_PROFILE`, `anthropic` when it is
+unset). While the file is invalid, or cannot be read (a folder, a FIFO, no permission), no new session starts: no node,
+follow-up, triage, update, feedback, adopt, resume or pickup run. Running sessions go on. The status log gets one line that
+names the file and its first problem, said once for each change of that problem. A `model` value that is no tier is quoted
+in that line (as JSON, up to 60 characters), so it can show a raw model id; a version or an effort value is never quoted.
+Once the owner fixes the file, the next tick starts the waiting work. A check that does not finish within 10 seconds holds
+the tick the same way.
+
+Each session start copies the file into the session's state folder (a `models.json` there, checked before the start; the
+pickup run's copy is `pickup/models.json`) and gives the session `NOODLEBOT_MODELS`, the copy's path, and
+`NOODLEBOT_MODEL_ROLE`, its role. The session reads only its copy, so an edit of `~/.config/noodlebot/models.json` after the
+start changes nothing that runs. The backend passes the role's pair as `--model <tier> --effort <effort>` and sets no
+`CLAUDE_CODE_SUBAGENT_MODEL`, so the Agent tool's own model parameter of each dispatch is what runs. The profile's tier
+aliases are set as before.
+
+A tier the harness refuses (the CLI reports the model as unavailable) ends that session with the refusal in its record. No
+session starts with another model in its place. That end is a failed start like any other: it uses one of the unit's starts,
+and once they are used the unit is `FAILED`.
+
+To check the file by hand, run `python3 -I scheduler/models.py check ~/.config/noodlebot/models.json` (add
+`--profile NAME` to check the tiers against a profile). It prints `OK` and exits 0, or one line per problem and exits 1; it
+exits 2 when the file cannot be read.
+
 ## Work scope
 
 `SCHED_SCOPE_ISSUES` confines the loop to an allowlist of issues, for example

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "orchestrator": {"model": "opus", "effort": "high"},
+  "triage": {"model": "haiku", "effort": "medium"},
+  "tester": {"model": "haiku", "effort": "xhigh"},
+  "slice_reviewer": {"model": "opus", "effort": "high"},
+  "final_reviewer": {"model": "opus", "effort": "max"},
+  "pickup": {"model": "haiku", "effort": "low"},
+  "implementer": {
+    "ladder": [
+      {"model": "haiku", "effort": "medium"},
+      {"model": "haiku", "effort": "max"},
+      {"model": "opus", "effort": "xhigh"}
+    ]
+  }
+}
