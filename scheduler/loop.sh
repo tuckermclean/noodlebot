@@ -249,12 +249,13 @@ pf=$(python3 -I -B "$nb/scheduler/harness.py" preflight 2>&1) || { echo "loop.sh
 sel_profile=${SCHED_PROFILE:-anthropic}
 # The profiles capacity.py chooses among (T06): SCHED_PROFILES, else SCHED_PROFILE; empty with neither, and then the loop is today's (usage.py's
 # hold, no capacity.py). cap_prof/cap_why: the last selection's profile or its reasons; cap_out: capacity.py's output; cap_soft: the throttle
-# holds for soft holds only (a priority selection takes a profile), cap_soft_prof that profile; cap_last/cap_last_t: the last status line of
-# capacity.py said; cap_said[unit]: the reasons a unit's refused start said; lprof: the profile launch gave the session started last;
+# holds for soft holds only (a priority selection takes a profile), cap_soft_prof that profile; cap_said_t[line]: when each status line of
+# capacity.py was last said; cap_said[unit]: the reasons a unit's refused start said; lprof: the profile launch gave the session started last;
 # probe_on: -1 not asked yet, else whether the probe can run (usage-probe.md and the harness's small start); probe_failed: the last probe failed.
-cap_order=${SCHED_PROFILES:-${SCHED_PROFILE:-}} cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof='' cap_last='' cap_last_t=0
+cap_order=${SCHED_PROFILES:-${SCHED_PROFILE:-}} cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof=''
 lprof='' probe_on=-1 probe_failed=0
 declare -A cap_said=()
+declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
 declare -A pol_unit_said=()   # S7: pol_held's memory per unit dir: the profile and tier its held line said last (unset when the unit's check passes or its claim is not made)
 # The harness's capabilities, read once per loop start; each one lacking is said once and its feature is off.
 hname=${SCHED_HARNESS:-claude-code}
@@ -781,15 +782,20 @@ print(int(reset), sid or "-")' "$here" "$@"
 
 # The profile capacity (T06), used with SCHED_PROFILES or SCHED_PROFILE set (cap_order), never without.
 # capacity <capacity.py arguments>: one capacity.py call: its output in cap_out, its status returned. Its status lines (stderr) go to the
-# status log, each once until another comes and again every $quiet_s seconds (not note: that would alternate with the other notes).
+# status log, each line once, and again every $quiet_s seconds (not note: that would alternate with the other notes).
 capacity() {
-	local rc l now
+	local rc l now t k
 	cap_out=$(NOODLEBOT_DATA=$root USAGE_7D_PACE=${USAGE_7D_PACE:-1} timeout 60 python3 -I "$here/capacity.py" "$@" 2>"$state/capacity.err")
 	rc=$?
 	while IFS= read -r l; do
 		[ -n "$l" ] || continue
 		now=$(date +%s)
-		if [ "$l" != "$cap_last" ] || [ $((now - cap_last_t)) -ge "$quiet_s" ]; then say "${saw:+$saw; }$l"; cap_last=$l cap_last_t=$now; fi
+		t=${cap_said_t[$l]:-}
+		if [ -z "$t" ] || [ $((now - t)) -ge "$quiet_s" ]; then
+			say "${saw:+$saw; }$l"; cap_said_t[$l]=$now
+			# more than 200 lines held: drop those older than $quiet_s (said again anyway, so nothing changes)
+			if [ "${#cap_said_t[@]}" -gt 200 ]; then for k in "${!cap_said_t[@]}"; do t=${cap_said_t[$k]}; [ $((now - t)) -lt "$quiet_s" ] || unset "cap_said_t[$k]"; done; fi
+		fi
 	done <"$state/capacity.err"
 	return $rc
 }
