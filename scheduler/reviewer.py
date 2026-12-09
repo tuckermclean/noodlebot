@@ -13,8 +13,9 @@ candidates prints one line per open PR whose head the reviewer has not reviewed,
 "<number> TAB <head sha> TAB <state>". The state is `eligible` or the first thing the PR waits for: `outside author`
 (a fork, a stranger, another bot), `bot login unknown` (a bot PR while --bot-login is missing or empty), `draft PR`,
 `CI running`, `settling` (the head was first seen less than --settle seconds ago, default 600), `session live` (a live
-session.pid in the PR's unit folder). A head is reviewed when S/review/N/<sha>/record.json exists or the forge lists a
-review by the reviewer's login on that commit. The only file written is S/review/N/seen ("<sha> <epoch>").
+session.pid in the PR's unit folder). A head is reviewed when S/review/N/<sha>/record.json exists and does not say `head
+moved` or `closed` (post posted nothing), or the forge lists a review by the reviewer's login on that commit. The only file
+written is S/review/N/seen ("<sha> <epoch>").
 
 prepare N refuses (exit 1, one line on stderr) a PR whose state is not `eligible`, before anything is fetched or run.
 For an eligible PR it writes the job folder S/review/N/<sha>/ (context/: pr.md, diff.patch, commits.txt, discussion.md,
@@ -31,11 +32,12 @@ post N SHA posts the review of the job S/review/N/SHA/ (its review.json, as draf
 profile, and records it in the job's record.json. Nothing is posted when the PR's head is not SHA (outcome `head moved`), when
 the PR is not open (`closed`), or when record.json already holds `posted` or `no verdict` (`already recorded`). Otherwise the
 event is APPROVE or REQUEST_CHANGES as the verdict says, or COMMENT when the review names an owner decision or a frozen-line
-count (the first `frozen-line count:` line of checks.md, the review's frozen_lines_changed, the last Fresh review's count) is
-above 0 or unreadable without the owner's `Frozen lines approved at <SHA>` comment; a COMMENT dismisses the reviewer's earlier
-CHANGES_REQUESTED reviews. The body's first line is written here (the summary follows after a blank line); a line the session
-wrote that begins `Frozen lines approved` is defanged with `> `. --no-verdict posts the no-verdict COMMENT instead. Stdout is the
-outcome (`posted`, `no verdict`, `head moved`, `closed` or `already recorded`); an error is exit 1 with one line on stderr.
+count (the first `frozen-line count:` line of checks.md, the review's frozen_lines_changed, the last Fresh review's count by a
+bot, the owner or the PR's author) is above 0 or unreadable without the owner's `Frozen lines approved at <SHA>` comment; a
+COMMENT dismisses the reviewer's earlier CHANGES_REQUESTED reviews. The body's first line is written here (the summary follows
+after a blank line); a line the session wrote that begins `Frozen lines approved` is defanged with `> `. --no-verdict posts the
+no-verdict COMMENT instead. Stdout is the outcome (`posted`, `no verdict`, `head moved`, `closed` or `already recorded`); an
+error is exit 1 with one line on stderr.
 """
 import argparse
 import codecs
@@ -113,9 +115,21 @@ def unit_dirs(state, pr):
     return dirs
 
 
+def posted_nothing(path):
+    """Whether the record.json at path says that post posted nothing: its outcome is `head moved` or `closed`. A record that does
+    not read does not say so (it still counts as a record, as before: post refuses to post on one that does not read)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(rec, dict) and rec.get("outcome") in ("head moved", "closed")
+
+
 def reviewed(fg, state, pr, login):
     n, sha = pr["number"], pr["head_sha"]
-    if os.path.exists(os.path.join(state, "review", str(n), sha, "record.json")):
+    path = os.path.join(state, "review", str(n), sha, "record.json")
+    if os.path.exists(path) and not posted_nothing(path):
         return True
     return any(((r.get("author") or {}).get("login") == login and r.get("commit") == sha) for r in fg.pr_reviews(number=n))
 
@@ -890,6 +904,8 @@ REVIEW_UNREADABLE = "Not approved at %s: the review's frozen-line count could no
 FRESH_UNREADABLE = "Not approved at %s: the frozen-line count of its last Fresh review could not be read."
 VERDICTS = {"approve": ("APPROVE", "Approved at %s."), "request_changes": ("REQUEST_CHANGES", "Changes requested at %s.")}
 APPROVAL_LINE = re.compile(r"\s*frozen lines approved", re.IGNORECASE)  # a line that would read as the owner's approval
+FROZEN_TEXT = re.compile(r"^.*Frozen test lines changed:.*$", re.M | re.I)  # the lines holding the text, in any letter case
+FROZEN_VALUE = re.compile(r"[^\w>\n]*Frozen test lines changed:[*_` \t]*(none|[1-9][0-9]*)[*_` \t\r]*")  # a line U07 reads
 
 
 class PostError(Exception):
@@ -923,19 +939,40 @@ def review_count(rev):
     return n if is_int(n) and n >= 0 else "unreadable"
 
 
-def fresh_count(comments):
-    """The count of the PR's last `Fresh review`: the last conversation comment (any head) whose first line starts `Fresh review (`.
-    None when there is no such comment; else 0 for `Frozen test lines changed: none`, n for `Frozen test lines changed: n`, and
-    "unreadable" when that comment has no such line."""
-    fresh = [c for c in comments if (c.get("body") or "").split("\n", 1)[0].startswith("Fresh review (")]
+def frozen_value(body):
+    """The count the `Frozen test lines changed:` lines of a comment give, read as U07 reads them (report.py): each such line
+    must parse (`none` is 0, a number above 0 is itself; a quoted line, more text, a word, `0` or a leading zero do not) and all
+    of them must give one value. "unreadable" otherwise; None when no line holds the text."""
+    vals = set()
+    for ln in FROZEN_TEXT.findall(body or ""):
+        m = FROZEN_VALUE.fullmatch(ln)
+        if m is None:
+            vals.add("unreadable")
+        else:
+            vals.add(0 if m.group(1) == "none" else int(m.group(1)))
+    if not vals:
+        return None
+    return vals.pop() if len(vals) == 1 else "unreadable"
+
+
+def fresh_author(c, pr_login):
+    """Whether the comment c is by a bot, by the owner (is_owner) or by the PR's author (login pr_login): the authors whose
+    Fresh review counts (a stranger's does not)."""
+    author = c.get("author") or {}
+    return bool(author.get("is_bot") or author.get("is_owner") or (pr_login and author.get("login") == pr_login))
+
+
+def fresh_count(comments, pr_login):
+    """The count of the PR's last `Fresh review`: the last conversation comment by a bot, the owner or the PR's author (pr_login)
+    whose first line starts `Fresh review (`, by created_at, ties by order. None when there is no such comment; else its
+    frozen_value, and "unreadable" when that gives none."""
+    fresh = [c for c in comments if (c.get("body") or "").split("\n", 1)[0].startswith("Fresh review (")
+             and fresh_author(c, pr_login)]
     if not fresh:
         return None
     last = sorted(fresh, key=lambda c: c.get("created_at") or "")[-1]
-    for ln in (last.get("body") or "").split("\n"):
-        m = re.fullmatch(r"Frozen test lines changed: (none|[0-9]+)", ln.strip())
-        if m:
-            return 0 if m.group(1) == "none" else int(m.group(1))
-    return "unreadable"
+    n = frozen_value(last.get("body"))
+    return "unreadable" if n is None else n
 
 
 def owner_approved(comments, head):
@@ -1005,12 +1042,14 @@ def write_record(job, rec):
     write_atomic(os.path.join(job, "record.json"), json.dumps(rec, indent=2, sort_keys=True) + "\n")
 
 
-def decide(fg, number, rev, job, head):
+def decide(fg, number, rev, job, head, pr_login):
     """(event, first line) of the review rev at head. COMMENT when it names an owner decision, or when a frozen-line count (the
     code's, the review's, the last Fresh review's) is above 0 or unreadable and the owner has not approved the frozen lines at this
-    head; else the verdict's event. The first line of a COMMENT is the first of these reasons that holds, written here."""
+    head; else the verdict's event. The first line of a COMMENT is the first of these reasons that holds, written here. pr_login
+    is the PR author's login (its Fresh review counts)."""
     comments = fg.pr_comments(number=number)
-    counts = (checks_count(read_text(os.path.join(job, "context", "checks.md"))), review_count(rev), fresh_count(comments))
+    counts = (checks_count(read_text(os.path.join(job, "context", "checks.md"))), review_count(rev),
+              fresh_count(comments, pr_login))
     reasons = [flatten(r) for r in rev.get("owner_decision", [])]
     above = any(is_int(c) and c > 0 for c in counts)
     unread = any(c == "unreadable" for c in counts)
@@ -1088,7 +1127,7 @@ def post(a):
     else:
         rev = read_review(job)
         diff = diff_lines(read_text(os.path.join(job, "context", "diff.patch")) or "")
-        event, first = decide(fg, a.number, rev, job, head)
+        event, first = decide(fg, a.number, rev, job, head, (pr.get("author") or {}).get("login"))
         body, inline = compose(fg, rev, head, first, diff)
         rec = {"outcome": "posted", "verdict": rev["verdict"]}
     rec.update(event=event, first_line=first)
