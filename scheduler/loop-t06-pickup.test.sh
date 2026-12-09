@@ -66,6 +66,10 @@ one_session() { ge_runs pk 1 && pk_set 9.00 1 && ! t6admits "$RK" pk && pk_set 9
 t6ok "T06-AC-14: the running pickup counts as one session: with MAX_SESSIONS=1 and a budget of 9.00 another is refused, with MAX_SESSIONS=9 admitted" one_session
 spend_exposure() { ge_runs pk 1 && pk_set 1.00 9 && ! t6admits "$RK" pk && pk_set 9.00 9 && t6admits "$RK" pk; }
 t6ok "T06-AC-14: the running pickup counts as spend exposure: with a budget of 1.00 another is refused (0.60 + 0.60), with 9.00 admitted" spend_exposure
+# the start gap over: a claim with no session counts as pending for SCHED_START_GAP seconds only; a running pickup run is a live session
+gap_over() { ( export SCHED_START_GAP=0; "$@" ); }
+one_session_gap_over() { ge_runs pk 1 && pk_set 9.00 1 && ! gap_over t6admits "$RK" pk && pk_set 9.00 9 && gap_over t6admits "$RK" pk; }
+t6ok "T06-AC-14: with the start gap over and the pickup run still running, MAX_SESSIONS=1 refuses another session, MAX_SESSIONS=9 admits one (pk)" one_session_gap_over
 
 echo "== T06-AC-14: its start-queue, start-count and SCHED_MAX exemptions are unchanged"
 no_turn() {   # with the start queue on (pk) the run took no turn, waits for none and started no unit
