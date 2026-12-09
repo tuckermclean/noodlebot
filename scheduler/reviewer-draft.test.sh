@@ -332,5 +332,9 @@ for od1 in '[""]' '["   "]' '[1]' '[null]' '[["x"]]' '[{"a": 1}]' '["ok", ""]'; 
 	strict "S16-AC-4 owner_decision $od1 (not non-empty text only) is rejected naming owner_decision" 1 owner_decision '!verdict'
 done
 
+# round 3 (S16-AC-9): a ci entry without its job id is rejected on its own, every failing job of ci.json properly named
+mkjob "" ci-failing.json; review approve "bad" "$MINOR" '[]' "[$CI1, $CI2, "'{"check": "unit", "run": 501, "reason": "timing"}]'
+strict "S16-AC-9 an extra ci entry without its job id (every failing job named properly) is rejected on one line naming the entry and the job" 1 'ci entry|job' '!verdict' '!failing CI job'
+
 
 [ "$fails" -eq 0 ]
