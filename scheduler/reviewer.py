@@ -17,16 +17,18 @@ review by the reviewer's login on that commit. The only file written is S/review
 
 prepare N refuses (exit 1, one line on stderr) a PR whose state is not `eligible`, before anything is fetched or run.
 For an eligible PR it writes the job folder S/review/N/<sha>/ (context/: pr.md, diff.patch, commits.txt, discussion.md,
-ci.json; draft; prompt.md) and the detached worktree <root>/worktrees/<name>/review-N at the head, then prints the job
-folder and the worktree, one per line (exit 0). <root> is $NOODLEBOT_DATA when set, else the grandparent of S; <name> is
-S's basename; the clone is <root>/repos/<name>. A failure after the eligibility check is exit 1 with one line on stderr,
-and what the run made is removed. prior.json and checks.md are not written yet.
+ci.json, checks.md with the frozen-line count; draft; prompt.md) and the detached worktree <root>/worktrees/<name>/review-N
+at the head, then prints the job folder and the worktree, one per line (exit 0). <root> is $NOODLEBOT_DATA when set, else
+the grandparent of S; <name> is S's basename; the clone is <root>/repos/<name>. A failure after the eligibility check is
+exit 1 with one line on stderr, and what the run made is removed. prior.json is not written yet.
 
 draft JOB FILE validates the review JSON FILE against JOB/context/{diff.patch,prior.json,ci.json,checks.md}. Valid: it
 writes JOB/review.json (a byte copy of FILE) and exits 0. Otherwise it exits 1, writes nothing and prints one line per
 problem on stdout, each naming the finding, thread id, job, check or line to correct.
 """
 import argparse
+import codecs
+import fnmatch
 import glob
 import json
 import os
@@ -273,6 +275,121 @@ def ci_json(fg, head):
     return {"head": head, "runs": runs, "failing": failing}
 
 
+# --- checks.md: the frozen-line count (S16-AC-2; U05 kind (a)), counted here, never copied from the session
+
+DEFAULT_SPEC = ["SPEC.md", "docs/graph.yaml", "nodes/"]  # the spec files when the base's AGENTS.md has no **Spec files:** line
+
+
+def building_section(agents):
+    """The lines of the "Building a node" section of AGENTS.md text, from its ## heading to the next ## heading."""
+    out, on = [], False
+    for line in agents.splitlines():
+        if line.startswith("## "):
+            if on:
+                break
+            on = line[3:].strip().lower().startswith("building a node")
+        elif on:
+            out.append(line)
+    return "\n".join(out)
+
+
+def sentence_with(text, phrase):
+    """The first sentence of text that holds phrase: blocks are split at blank lines and bullets, a block's wrapped lines are
+    joined, and a sentence ends at a period followed by a space."""
+    for block in re.split(r"\n\s*\n|\n(?=\s*- )", text):
+        for sentence in re.split(r"(?<=\.) ", " ".join(block.split())):
+            if phrase in sentence:
+                return sentence
+    return None
+
+
+def spec_files(agents):
+    """The spec files: the backticked paths of the **Spec files:** line of that section, read as check-spec-diff.py reads it,
+    or DEFAULT_SPEC when there is no such line or it names no path."""
+    for line in building_section(agents).split("\n"):
+        if "**Spec files:**" in line:
+            return re.findall(r"`([^`]+)`", line) or DEFAULT_SPEC
+    return DEFAULT_SPEC
+
+
+def in_spec(path, spec):
+    """A path is a spec file when it equals an entry, or lies under an entry that ends in "/"."""
+    return any(path == s or (s.endswith("/") and path.startswith(s)) for s in spec)
+
+
+def frozen_paths(agents):
+    """The backticked paths of the sentence that names `the frozen paths` in that section (that sentence's only), or None when
+    there is no such sentence or it names no path."""
+    s = sentence_with(building_section(agents), "the frozen paths")
+    paths = re.findall(r"`([^`]+)`", s) if s else []
+    return paths or None
+
+
+def frozen_match(path, patterns):
+    """Whether path is under a frozen pattern: a folder by its trailing "/", a glob without "/" by basename anywhere, otherwise
+    an exact file or an fnmatch glob on the whole path."""
+    for pat in patterns:
+        if pat.endswith("/"):
+            hit = path.startswith(pat)
+        elif "/" not in pat and any(c in pat for c in "*?["):
+            hit = fnmatch.fnmatchcase(os.path.basename(path), pat)
+        else:
+            hit = path == pat or fnmatch.fnmatchcase(path, pat)
+        if hit:
+            return True
+    return False
+
+
+def diff_old_path(text):
+    """The path a diff's `---` line names (text is what follows `--- `): the path without its `a/`, or None for /dev/null. Git
+    quotes a name with special bytes as a C string, which is unescaped here."""
+    name = text.split("\t")[0]
+    if len(name) > 1 and name[0] == name[-1] == '"':
+        name = codecs.escape_decode(name[1:-1].encode("utf-8"))[0].decode("utf-8", "surrogateescape")
+    return name[2:] if name.startswith("a/") else None
+
+
+def removed_lines(patch):
+    """{path: its `-` lines} of the hunks of a git diff, by the path the file had (its `---` side, so it exists at the merge
+    base). A `---` line names a file only before the file's first `@@`; inside a hunk every `-` line counts, even one whose
+    text starts with `--`."""
+    out, old, in_hunk = {}, None, False
+    for ln in patch.split("\n"):
+        if ln.startswith("diff --git "):
+            old, in_hunk = None, False
+        elif in_hunk:
+            if ln.startswith("-") and old is not None:
+                out[old] = out.get(old, 0) + 1
+        elif ln.startswith("--- "):
+            old = diff_old_path(ln[4:])
+        elif ln.startswith("@@ "):
+            in_hunk = True
+    return out
+
+
+def checks_md(clone, base, mb, head, patch):
+    """checks.md (S16-AC-2): the informational section `### frozen-line count`. The count is the `-` lines of the diff (patch)
+    in the files under the frozen paths of the base tip's AGENTS.md (never the head's), 0 for a PR that changes only spec files,
+    and `unreadable` with a line naming the cause when the base names no frozen paths."""
+    try:
+        agents = git(clone, "show", base + ":AGENTS.md").decode("utf-8", "replace")
+    except PrepareError:
+        agents = ""  # no AGENTS.md at the base: it names no frozen paths
+    names = git(clone, "diff", "--name-only", "--no-renames", "-z", mb, head).decode("utf-8", "surrogateescape")
+    changed = [p for p in names.split("\0") if p]
+    spec = spec_files(agents)
+    if changed and all(in_spec(p, spec) for p in changed):
+        line = "frozen-line count: 0\n"
+    else:
+        paths = frozen_paths(agents)
+        if paths is None:
+            line = "frozen-line count: unreadable\nthe base's AGENTS.md names no frozen paths\n"
+        else:
+            removed = removed_lines(patch.decode("utf-8", "surrogateescape"))
+            line = "frozen-line count: %d\n" % sum(n for p, n in removed.items() if frozen_match(p, paths))
+    return "### frozen-line count\n\n" + line
+
+
 def make_job(a, sha, p, made):
     """Writes the job folder p["job"] and the worktree p["wt"] of PR a.number at sha. Every read (the forge, the fetches, the
     git reads) comes before anything is removed or written. `made` lists what this run touched, for undo when a step fails."""
@@ -293,6 +410,7 @@ def make_job(a, sha, p, made):
              "commits.txt": git(clone, "log", "--reverse", "--format=%H %s", "%s..%s" % (mb, head)),
              "discussion.md": discussion(fg, a.number),
              "ci.json": json.dumps(ci_json(fg, head), indent=2) + "\n"}
+    texts["checks.md"] = checks_md(clone, base, mb, head, texts["diff.patch"])
     with open(os.path.join(HERE, "unattended-review.md"), "rb") as f:
         prompt = f.read().decode("utf-8").replace("{job}", job).replace("{worktree}", wt)
     made.append(("worktree", wt))
