@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S07, S18 | S17, S24 | L |
+| now | S07, S18 | S17, S24, S26 | L |
 
 **Owns:** `scheduler/models.py` (new: the policy file's check and its resolution), `scheduler/models.test.sh` (new), `scheduler/loop-s23*.test.sh` (new), the fixtures `scheduler/testdata/models/` (new), and their lines in the `Makefile`'s `TESTS`; in `scheduler/loop.sh`, the policy check at the start of each tick (with the selected profile) and the hold it sets on new starts, and the role key each start gives `run-session.sh`; in `scheduler/run-session.sh`, the per-session copy of the validated policy, `NOODLEBOT_MODELS` and `NOODLEBOT_MODEL_ROLE`; in `scheduler/harnesses/claude_code.py`, the model and effort arguments the backend gives a session and the environment rule for the subagent override (S18's profile keys are unchanged); in `scheduler/harnesses/claude_code.py`'s small-session path, the pickup model and effort; in the README, the model policy section (the file, its keys, the validation and the hold).
 **Resolves:** #323

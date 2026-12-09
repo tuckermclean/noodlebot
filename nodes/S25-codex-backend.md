@@ -6,7 +6,8 @@
 
 **Owns:** `scheduler/harnesses/codex.py` (new: the Codex backend: the `codex` command lines of a start and a resume,
 the translation of Codex's JSON lines into the normalised events, its capabilities, `skill_command`, `matches`,
-`preflight` and `log_stat`, its built-in profile name `codex` and the provider variables it names); in
+`preflight` and `log_stat`, the model and effort options of its start and resume and its effort table, its built-in
+profile name `codex` and the provider variables it names); in
 `scheduler/harness.py`, the `codex` name of `SCHED_HARNESS`, the `roles` capability, the removal before a start of the
 provider variables every backend names, the session's recorded harness (`<state-dir>/harness`) and the choice of
 backend by it for the operations given a state folder, and their lines in the docstring; in
@@ -24,7 +25,9 @@ file's source); `scheduler/harness-s25.test.sh` (new), `scheduler/loop-s25.test.
 After this node Codex is a second harness backend. `SCHED_HARNESS=codex` runs a session with `codex exec` in its
 worktree, non-interactively, on the owner's own ChatGPT login (a subscription with usage windows, never a metered
 OpenAI API key), and turns Codex's machine-readable output into S08's normalised `events.jsonl`, so the loop, the
-throttle, the API, the status issue and the site read a Codex session the way they read a Claude one. The backend
+throttle, the API, the status issue and the site read a Codex session the way they read a Claude one. Given a model
+and an effort (S26 gives each session its role's, from the model policy), the backend runs Codex with them, so Codex
+sessions follow the model ladder as Claude sessions do. The backend
 reports its capabilities honestly: what Codex lacks is off, not faked. Node builds rely on Claude Code's role subagents,
 so a new capability, `roles`, is off for Codex until S29's recorded run shows otherwise, and the loop starts no session
 kind that dispatches role agents under a harness without it: an issue triage can run under Codex, a node build cannot
@@ -38,6 +41,10 @@ its own backend.
   - A start runs `codex exec` with the JSON-lines output in the worktree with the prompt, approvals off, the rendered
     system prompt given through Codex's instructions configuration and the plugin's skills reachable, and leaves the
     worktree's tracked files unchanged; a resume runs `codex exec resume <session id>`; both write `session.rc`.
+  - The argv of a start and of a resume, for a model given as each of three marker GPT model names (standing for the
+    models a profile maps `haiku`, `sonnet` and `opus` to) with each of the five efforts (`low`, `medium`, `high`,
+    `xhigh`, `max`), carries `--model <that model>` and `-c model_reasoning_effort=<level>` with the level of Changes
+    8's table; with no model and no effort given it carries neither option.
   - Each recorded output (a normal end; a tool use of each item kind: a command, a file change, an MCP tool call, a web
     search; an agent message; a usage limit with a reset time; a usage limit without one; another error; a resumed log;
     a truncated last line) gives the events of S08's schema listed in Changes 3, and `events.jsonl` rebuilt from the raw
@@ -55,8 +62,8 @@ its own backend.
     `harness` file names, so with `SCHED_HARNESS=codex` a Claude session's folder still reads through the Claude Code
     backend, and a folder with no `harness` file reads as `claude-code`; `SCHED_HARNESS=codex` with `SCHED_PROFILE`
     naming another profile makes `preflight` exit 2 with a message.
-  - The harness README's `op:capabilities` row names `roles` for every column, and the README's harness line names
-    `SCHED_HARNESS=codex` and that it runs no role-dispatching session yet.
+  - The harness README's `op:capabilities` row names `roles` for every column, its Codex column holds the effort table,
+    and the README's harness line names `SCHED_HARNESS=codex` and that it runs no role-dispatching session yet.
 - `scheduler/loop-s25.test.sh` (new), the node's one end-to-end case, with the fake forge and the fake `codex`: a loop
   with `SCHED_HARNESS=codex`, a ready node and an issue labelled for triage starts the triage under Codex and does not
   start the node (no start used, no turn taken, no FAILED), and its status log says once
@@ -76,8 +83,8 @@ its own backend.
    instructions configuration and the plugin's skills through Codex's skill folders, by means that change no tracked
    file of the worktree. A resume runs `codex exec resume <session id>` with the prompt, appending to the same raw log.
    `skill_command` names a skill as Codex does (`$node B03`), and `matches` matches the scheduler's own
-   `run-session.sh` wrapper. The model is Codex's configured default; the argv the backend uses is recorded in the
-   harness README. *S25-AC-1.*
+   `run-session.sh` wrapper. The model and effort are Changes 8's; the argv the backend uses is recorded in the harness
+   README. *S25-AC-1.*
 2. **Credentials.** The session runs on the login Codex keeps in its usual place (`$CODEX_HOME`, default `~/.codex`),
    which only the `codex` command reads; the scheduler never reads, copies or prints it. Each backend names its
    provider variables, and `harness.py` removes the variables every backend names from the child's environment before
@@ -111,6 +118,16 @@ its own backend.
    capabilities, the login), and its `op:capabilities` row names `roles` for each harness; the README's harness part
    names `SCHED_HARNESS=codex`, the login it uses and that role-dispatching sessions do not run under it yet.
    *S25-AC-8.*
+8. **Model and effort.** The backend's start and resume take an optional model (a GPT model name, as a codex profile
+   maps a tier to it, S26) and an optional effort (one of the model policy's five levels, S23). A given model is passed
+   as Codex's model option, `--model <model>`; a given effort as its reasoning-effort setting,
+   `-c model_reasoning_effort=<level>`. Codex's levels are `minimal`, `low`, `medium`, `high` and `xhigh` (its
+   documentation at the version the fixtures name), and an effort Codex does not support is mapped by a table in the
+   backend to its nearest supported level, never refused by the check: `low`, `medium`, `high` and `xhigh` are passed
+   as themselves and `max` as `xhigh`; `minimal` is never chosen. The table rather than a refusal keeps one policy file
+   valid under every profile, so a profile switch to Codex (S28) never holds starts on an effort alone. With no model
+   and no effort given, neither option is passed and Codex's configured default runs, as for a session with no model
+   policy. The harness README's Codex column holds the table. *S25-AC-10.*
 
 ## Gate
 - **S25-AC-1** — With the fake `codex`, a start under `SCHED_HARNESS=codex` runs `codex exec` with JSON-lines output in the worktree with the prompt, approvals off, the system prompt through Codex's instructions configuration and the plugin's skills reachable, changing no tracked file of the worktree; a resume runs `codex exec resume <session id>`; both write `session.rc`. *Verify:* `sh scheduler/harness-s25.test.sh`.
@@ -122,6 +139,7 @@ its own backend.
 - **S25-AC-7** — A Codex session records `codex` in `<state-dir>/harness` and `<state-dir>/profile` and its `start` events; `harness.py events` and `log-stat` of a state folder use the backend its `harness` file names (none: `claude-code`), so a Claude session's folder reads through the Claude Code backend under `SCHED_HARNESS=codex`. *Verify:* `sh scheduler/harness-s25.test.sh`.
 - **S25-AC-8** — The harness README's `op:capabilities` row names `roles` in every column, and the README's harness line names `SCHED_HARNESS=codex` and that role-dispatching sessions do not run under it yet. *Verify:* `sh scheduler/harness-s25.test.sh`.
 - **S25-AC-9** — The existing suite passes with its expectations unchanged. *Verify:* the PR's CI run of `make test`.
+- **S25-AC-10** — For a model given as each of three marker GPT model names and each of the efforts `low`, `medium`, `high`, `xhigh` and `max`, a start's and a resume's argv carry `--model <that model>` and `-c model_reasoning_effort=<level>`, the level being the effort itself and `xhigh` for `max`; with neither given the argv carries neither option; the harness README's Codex column holds that table. *Verify:* `sh scheduler/harness-s25.test.sh`.
 
 ## Risks
 - Codex's JSON-lines schema, its usage-limit wording and its reset field are described from its documentation; where no
@@ -133,5 +151,8 @@ its own backend.
   session under `--permission-mode auto`; the worktree rules of `unattended.md` hold it, not a sandbox.
 - The Codex login lives in Codex's own folder, not `~/.config/noodlebot/`: the scheduler only asks `codex login status`
   and never reads the file, but any process of the user could; S26 adds the rule that sessions never read it.
+- Which efforts a GPT model takes is the model's: one that refuses `xhigh` (or a mapped model that does not exist) ends
+  the session with the refusal in its record, a failed start as S23-AC-8 treats a refused tier, never another model or
+  level in its place; the owner then maps that tier to a model that takes it.
 - `agnostic.test.sh` forbids Claude Code names outside `claude_code.py`, which is why each backend names its own
   provider variables and `harness.py` removes their union.

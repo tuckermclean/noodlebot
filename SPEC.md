@@ -103,11 +103,12 @@ way.
   until a real test-first workload on it is recorded and accepted; only then is it qualified and the independence
   baseline, and a missing qualification never stands in for the operational claim.
 - **Codex** (nodes S25–S29). Codex is a second harness backend, and a profile names its harness: the built-in `codex`
-  profile runs Codex with GPT on the owner's own ChatGPT login, which Codex reads from its usual place and the
-  scheduler never reads or copies; no session of one harness sees another's credential, and a conversation is never
-  resumed across harnesses. A harness without role-agent dispatch (`roles`) runs no node build, update or feedback
-  session, so the roles' rules are never weakened to fit it; which roles and session kinds run under Codex is decided
-  by a recorded real run, not assumed. Its capacity is its own profile's, held by its usage limits and never metered.
+  profile runs Codex with GPT on the owner's own ChatGPT login, which Codex reads from its usual place and the scheduler
+  never reads or copies; it runs under the same model policy, its profile mapping the policy's tiers to GPT models; no
+  session of one harness sees another's credential, and a conversation is never resumed across harnesses. A harness
+  without role-agent dispatch (`roles`) runs no node build, update or feedback session, so the roles' rules are never
+  weakened to fit it; which roles and session kinds run under Codex is decided by a recorded real run, not assumed. Its
+  capacity is its own profile's, held by its usage limits and never metered.
 
 ## 3. Node spec template
 
