@@ -95,6 +95,11 @@ from datetime import datetime, timedelta, timezone
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import harness   # the one interface to the agent harness (S08)
+try:
+    import capacity   # the budget file and the month's spend (T08-AC-4): when it cannot be imported only the budget line goes
+except Exception as e:
+    capacity = None
+    print("report.py: the monthly budget line is left out: %s" % e, file=sys.stderr)
 forge = None   # the one interface to the code forge (G04): imported by main() once it needs the forge (--clause does not)
 
 LABEL = "noodlebot-status"
@@ -765,6 +770,38 @@ def profile_states(state, t=None):
     return [(n, text) for n, text, _ in profile_list(state, t)]
 
 
+def usd(x):
+    """x in USD to two decimals, with no minus sign on a zero (T08-AC-4)."""
+    return "%.2f" % (round(x, 2) + 0.0)
+
+
+def budget_text(state, t=None):
+    """The monthly budget's line (T08-AC-4), shared by the Usage section and status.sh: the UTC month of t, that month's
+    metered spend over every profile of the capacity record beside usage.json (settled, unknown and reserved, as
+    capacity.py counts it), the budget and what remains. None without the budget file (T06 as it is). A budget file that
+    cannot be used is said on the line with no number; a capacity record that cannot be read gives the budget, not the
+    spend. Never raises: a failure is logged and the line is left out (the scheduler never depends on the status issue)."""
+    if capacity is None:
+        return None
+    try:
+        t = now().timestamp() if t is None else t
+        bud, err = capacity.read_budget(capacity.budget_file())   # MONTHLY_USD, or why the file cannot be used
+        if err is not None:
+            return "the monthly budget file is not usable; no metered profile starts until it is fixed"
+        if bud is None:
+            return None
+        led, status = capacity.load(os.path.dirname(state))
+        month = capacity.month_of(t)
+        if status in ("bad", "lost"):
+            return "%s metered spend not known, the capacity record cannot be read; budget %s" % (month, usd(bud))
+        _, settled, unknown, reserved, spend = capacity.monthly(led, t)
+        return "%s metered spend: settled %s, unknown %s, reserved %s; budget %s, remaining %s" % (
+            month, usd(settled), usd(unknown), usd(reserved), usd(bud), usd(bud - spend))
+    except Exception as e:
+        print("report.py: the monthly budget line is left out: %s" % e, file=sys.stderr)
+        return None
+
+
 def usage_lines(state, a=None):
     """The plan's usage from usage.py's file (shared by every repository's loop), or nothing; then each profile's line of
     the capacity record (T06-AC-8). With a capacity record the Throttle line is the profiles': open while one is eligible,
@@ -777,10 +814,12 @@ def usage_lines(state, a=None):
     t = now().timestamp()
     listed = profile_list(state, t)
     profiles = ["- **Profile %s:** %s" % (n, text) for n, text, _ in listed]
+    bud = budget_text(state, t)   # the monthly budget's line, above the profiles; none without the budget file (T08-AC-4)
+    mline = ["- **Monthly budget:** " + bud] if bud is not None else []
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
-        return (["## Usage", ""] + scoped + profiles + [""]) if scoped or profiles else []
+        return (["## Usage", ""] + scoped + mline + profiles + [""]) if scoped or mline or profiles else []
     w = u.get("windows") or {}
     out = ["## Usage", ""]
     names = {"five_hour": "5-hour", "seven_day": "7-day"}
@@ -815,7 +854,7 @@ def usage_lines(state, a=None):
                        % (lim.get("seven_day_margin", 0.10) * 100))
         else:
             out.append("- **Weekly pace hold:** off (`USAGE_7D_PACE=0`)")
-    return out + profiles + [""]
+    return out + mline + profiles + [""]
 
 
 def mtime_key_of(a, task):

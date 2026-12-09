@@ -208,6 +208,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SPEND_LIMIT_USD` | none | Profile key: the **admission budget**. No session is admitted whose reservation would take the profile's settled, unknown and reserved spend past it. A metered profile with no finite value starts nothing (`capacity.py` refuses it: "no finite SPEND_LIMIT_USD"), so `none` is not unlimited. It is not the provider's own cap or balance. |
 | `SPEND_UNKNOWN_USD` | `1.00` | Profile key: the charge for a result whose cost is unknown, and for a session that ends with no result. |
 | `SPEND_RESERVE_USD` | `1.00` | Profile key: the reservation each admitted session makes, released when its result settles its actual cost. |
+| `MONTHLY_USD` | none | Not a profile key: the owner's monthly budget for every metered profile together, in the file `~/.config/noodlebot/budget` (`MONTHLY_USD=<amount>`); see the paragraph below the table. Only the owner sets or raises it. |
 | `MAX_SESSIONS` | none | Profile key: the most sessions running under the profile at once, across every repository. |
 | `COOLDOWN` | `300` | Profile key: seconds the profile stays out of use after a provider error. |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
@@ -221,6 +222,8 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
 | `PICKUP`, `PICKUP_RUNS`, `PICKUP_CEILING` | `1`, `12`, `90%` | The small-model step that places owner comments the log can't: on or off, runs per 5-hour window, no run above this usage. |
+
+The monthly budget is one file for the whole machine, `~/.config/noodlebot/budget`, holding a line `MONTHLY_USD=<amount>` (a finite number, zero or more). With it, a metered session is not started when its reservation would take the month's metered spend past the budget, even under its own `SPEND_LIMIT_USD`. The month's spend is the settled and unknown charges of every metered profile dated in that UTC calendar month, plus the reservations held now and those of sessions that ended without a result that month, so a new month starts from zero with nothing to reset. Subscription profiles are not counted, and running sessions are never stopped. Without the file nothing changes; a file that cannot be used stops every metered session until it is fixed. Only the owner sets or raises it: no scheduler command or session writes the file. The status issue's Usage section and `scheduler/status.sh` show the month's line.
 
 ## Inference profiles
 
