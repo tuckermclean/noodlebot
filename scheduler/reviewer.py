@@ -4,6 +4,7 @@
   reviewer.py candidates --repo R --state S [--settle SECONDS] [--bot-login LOGIN]
   reviewer.py prepare N --repo R --state S [--settle SECONDS] [--bot-login LOGIN]
   reviewer.py draft JOB FILE
+  reviewer.py post N SHA --repo R --state S [--no-verdict]
 
 R is a forge repo spec (forge.py); S is the loop's state folder of that repository (state/<name>). All forge access is
 through forge.py under the reviewer profile (NOODLEBOT_FORGE_PROFILE=reviewer is set here, for reads too).
@@ -25,6 +26,16 @@ exit 1 with one line on stderr, and what the run made is removed. prior.json is 
 draft JOB FILE validates the review JSON FILE against JOB/context/{diff.patch,prior.json,ci.json,checks.md}. Valid: it
 writes JOB/review.json (a byte copy of FILE) and exits 0. Otherwise it exits 1, writes nothing and prints one line per
 problem on stdout, each naming the finding, thread id, job, check or line to correct.
+
+post N SHA posts the review of the job S/review/N/SHA/ (its review.json, as draft wrote it) at SHA, once, through the reviewer
+profile, and records it in the job's record.json. Nothing is posted when the PR's head is not SHA (outcome `head moved`), when
+the PR is not open (`closed`), or when record.json already holds `posted` or `no verdict` (`already recorded`). Otherwise the
+event is APPROVE or REQUEST_CHANGES as the verdict says, or COMMENT when the review names an owner decision or a frozen-line
+count (the first `frozen-line count:` line of checks.md, the review's frozen_lines_changed, the last Fresh review's count) is
+above 0 or unreadable without the owner's `Frozen lines approved at <SHA>` comment; a COMMENT dismisses the reviewer's earlier
+CHANGES_REQUESTED reviews. The body's first line is written here (the summary follows after a blank line); a line the session
+wrote that begins `Frozen lines approved` is defanged with `> `. --no-verdict posts the no-verdict COMMENT instead. Stdout is the
+outcome (`posted`, `no verdict`, `head moved`, `closed` or `already recorded`); an error is exit 1 with one line on stderr.
 """
 import argparse
 import codecs
@@ -38,6 +49,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -869,6 +881,247 @@ def cmd_draft(a):
     return 0
 
 
+# --- post: the one review of a head, composed in code and posted through the reviewer profile (S16-AC-5, AC-6, AC-8, AC-9)
+
+NO_VERDICT = "No verdict at %s: the review session gave no valid review; this head is left to the owner."
+READY = "Ready at %s apart from the owner's approval of its frozen test lines."
+CODE_UNREADABLE = "Not approved at %s: the base's AGENTS.md names no frozen paths, so the frozen-line count could not be made."
+REVIEW_UNREADABLE = "Not approved at %s: the review's frozen-line count could not be read."
+FRESH_UNREADABLE = "Not approved at %s: the frozen-line count of its last Fresh review could not be read."
+VERDICTS = {"approve": ("APPROVE", "Approved at %s."), "request_changes": ("REQUEST_CHANGES", "Changes requested at %s.")}
+APPROVAL_LINE = re.compile(r"\s*frozen lines approved", re.IGNORECASE)  # a line that would read as the owner's approval
+
+
+class PostError(Exception):
+    """A step of post failed or refused to post; the message is the one line reported."""
+
+
+def defang(text):
+    """The text with `> ` before each line that begins (after its leading whitespace, any case) `Frozen lines approved`: the
+    owner's approval comment is the only text that may start such a line."""
+    return "\n".join("> " + ln if APPROVAL_LINE.match(ln) else ln for ln in str(text).split("\n"))
+
+
+def flatten(text):
+    """The text as one line: defanged, its words joined by single spaces."""
+    return " ".join(defang(text).split())
+
+
+def checks_count(text):
+    """The code's frozen-line count (S16-AC-2) from checks.md: the number on its FIRST `frozen-line count:` line, or "unreadable"
+    when there is no such line or it holds no count. Later sections hold checkers' output, which the head steers: never read."""
+    for ln in (text or "").split("\n"):
+        if ln.startswith("frozen-line count:"):
+            value = ln[len("frozen-line count:"):].strip()
+            return int(value) if re.fullmatch(r"[0-9]+", value) else "unreadable"
+    return "unreadable"
+
+
+def review_count(rev):
+    """The review's frozen_lines_changed: its count, or "unreadable" (anything else, a missing key included)."""
+    n = rev.get("frozen_lines_changed")
+    return n if is_int(n) and n >= 0 else "unreadable"
+
+
+def fresh_count(comments):
+    """The count of the PR's last `Fresh review`: the last conversation comment (any head) whose first line starts `Fresh review (`.
+    None when there is no such comment; else 0 for `Frozen test lines changed: none`, n for `Frozen test lines changed: n`, and
+    "unreadable" when that comment has no such line."""
+    fresh = [c for c in comments if (c.get("body") or "").split("\n", 1)[0].startswith("Fresh review (")]
+    if not fresh:
+        return None
+    last = sorted(fresh, key=lambda c: c.get("created_at") or "")[-1]
+    for ln in (last.get("body") or "").split("\n"):
+        m = re.fullmatch(r"Frozen test lines changed: (none|[0-9]+)", ln.strip())
+        if m:
+            return 0 if m.group(1) == "none" else int(m.group(1))
+    return "unreadable"
+
+
+def owner_approved(comments, head):
+    """Whether the owner (is_owner, not a bot) wrote a conversation comment whose first line is `Frozen lines approved at <head>`
+    (trailing whitespace aside; a prefix of the head does not count)."""
+    want = "Frozen lines approved at %s" % head
+    for c in comments:
+        author = c.get("author") or {}
+        if author.get("is_owner") and not author.get("is_bot") and (c.get("body") or "").split("\n", 1)[0].rstrip() == want:
+            return True
+    return False
+
+
+def review_shape(rev):
+    """Why post cannot post the review JSON rev (draft has checked the rest of it), or None."""
+    if not isinstance(rev, dict):
+        return "the review is not a JSON object"
+    if not isinstance(rev.get("verdict"), str) or rev.get("verdict") not in VERDICTS:
+        return "its verdict is neither approve nor request_changes"
+    if not isinstance(rev.get("summary", ""), str):
+        return "its summary is not text"
+    findings = rev.get("findings", [])
+    if not isinstance(findings, list) or not all(isinstance(f, dict) and isinstance(f.get("body"), str) for f in findings):
+        return "its findings are not objects with a body"
+    reasons = rev.get("owner_decision", [])
+    if not isinstance(reasons, list) or not all(isinstance(r, str) and r.strip() for r in reasons):
+        return "its owner_decision is not a list of reasons"
+    ci = rev.get("ci", [])
+    if not isinstance(ci, list) or not all(isinstance(e, dict) and isinstance(e.get("reason"), str) for e in ci):
+        return "its ci is not a list of entries with a reason"
+    return None
+
+
+def read_review(job):
+    """The job's review.json (as draft wrote it): PostError when it is missing or cannot be used."""
+    path = os.path.join(job, "review.json")
+    if not os.path.isfile(path):
+        raise PostError("no review.json in %s (draft writes it): nothing posted" % job)
+    try:
+        with open(path, encoding="utf-8") as f:
+            rev = json.load(f)
+    except (OSError, ValueError, RecursionError) as e:
+        raise PostError("%s does not read as JSON (%s): nothing posted" % (path, e))
+    why = review_shape(rev)
+    if why:
+        raise PostError("%s: %s: nothing posted" % (path, why))
+    return rev
+
+
+def read_record(job):
+    """The job's record.json as a dict, or None when there is none. PostError when there is one that does not read: nothing is
+    posted on a guess about what it held."""
+    path = os.path.join(job, "record.json")
+    if not os.path.lexists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError, RecursionError) as e:
+        raise PostError("%s does not read (%s): nothing posted" % (path, e))
+    if not isinstance(rec, dict):
+        raise PostError("%s is not a record object: nothing posted" % path)
+    return rec
+
+
+def write_record(job, rec):
+    write_atomic(os.path.join(job, "record.json"), json.dumps(rec, indent=2, sort_keys=True) + "\n")
+
+
+def decide(fg, number, rev, job, head):
+    """(event, first line) of the review rev at head. COMMENT when it names an owner decision, or when a frozen-line count (the
+    code's, the review's, the last Fresh review's) is above 0 or unreadable and the owner has not approved the frozen lines at this
+    head; else the verdict's event. The first line of a COMMENT is the first of these reasons that holds, written here."""
+    comments = fg.pr_comments(number=number)
+    counts = (checks_count(read_text(os.path.join(job, "context", "checks.md"))), review_count(rev), fresh_count(comments))
+    reasons = [flatten(r) for r in rev.get("owner_decision", [])]
+    above = any(is_int(c) and c > 0 for c in counts)
+    unread = any(c == "unreadable" for c in counts)
+    if not reasons and not ((above or unread) and not owner_approved(comments, head)):
+        event, line = VERDICTS[rev["verdict"]]
+        return event, line % head
+    if reasons:
+        return "COMMENT", "Needs the owner's decision at %s: %s." % (head, "; ".join(reasons))
+    if above:
+        return "COMMENT", READY % head
+    if counts[0] == "unreadable":
+        return "COMMENT", CODE_UNREADABLE % head
+    if counts[1] == "unreadable":
+        return "COMMENT", REVIEW_UNREADABLE % head
+    return "COMMENT", FRESH_UNREADABLE % head
+
+
+def link(repo, head, path, line):
+    return "%s/blob/%s/%s#L%d" % (repo, head, urllib.parse.quote(path, safe="/"), line)
+
+
+def compose(fg, rev, head, first, diff):
+    """(the body, the inline comments) of the review rev at head: the first line, a blank line, the summary, a blank line, then one
+    line per finding that is not inline (linked at head when it has a path and a line) and one per `ci` entry. A finding on a diff
+    line (not outside_diff) is an inline comment on the RIGHT side, its body `<severity>: <body>`."""
+    inline, lines, repo = [], [], None
+    for f in rev.get("findings", []):
+        sev, path, line = str(f.get("severity")), f.get("path"), f.get("line")
+        anchored = isinstance(path, str) and is_int(line)
+        if anchored and f.get("outside_diff") is not True and line in diff.get(path, ()):
+            inline.append({"path": path, "line": line, "side": "RIGHT", "body": defang("%s: %s" % (sev, f["body"]))})
+            continue
+        item = "- %s: %s" % (flatten(sev), flatten(f["body"]))
+        if anchored:
+            repo = repo or fg.repo_url(kind="repo")
+            item += " (%s:%d, %s)" % (flatten(path), line, link(repo, head, path, line))
+        lines.append(item)
+    for e in rev.get("ci", []):
+        lines.append("- %s: run %s, job %s: %s" % (flatten(e.get("check")), flatten(e.get("run")), flatten(e.get("job")),
+                                                flatten(e["reason"])))
+    parts = [first]
+    summary = rev.get("summary", "").strip("\r\n")
+    if summary.strip():
+        parts.append(defang(summary))
+    if lines:
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts) + "\n", inline
+
+
+def post(a):
+    """post N SHA: posts the job's review at SHA once (or the no-verdict COMMENT with --no-verdict), records it, and prints the
+    outcome. Nothing is posted on a head that moved, a closed PR, or a record that already holds the post."""
+    sha = (a.sha or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{4,64}", sha):
+        raise PostError("%r is not a commit id" % a.sha)
+    job = paths(a, sha)["job"]
+    old = read_record(job)
+    if old and old.get("outcome") in ("posted", "no verdict"):
+        print("already recorded")
+        return 0
+    fg = forge.open(a.repo)
+    pr = fg.pr_view(number=a.number)
+    head = str(pr.get("head_sha") or "").lower()
+    if head != sha:
+        write_record(job, {"outcome": "head moved"})
+        print("head moved")
+        return 0
+    if pr.get("state") != "open":
+        write_record(job, {"outcome": "closed"})
+        print("closed")
+        return 0
+    if a.no_verdict:
+        event, first = "COMMENT", NO_VERDICT % head
+        body, inline, rec = first + "\n", [], {"outcome": "no verdict", "verdict": None}
+    else:
+        rev = read_review(job)
+        diff = diff_lines(read_text(os.path.join(job, "context", "diff.patch")) or "")
+        event, first = decide(fg, a.number, rev, job, head)
+        body, inline = compose(fg, rev, head, first, diff)
+        rec = {"outcome": "posted", "verdict": rev["verdict"]}
+    rec.update(event=event, first_line=first)
+    login = forge._reviewer_login() if event == "COMMENT" and not a.no_verdict else None  # the earlier reviews it dismisses
+    got = fg.pr_review(number=a.number, commit=head, event=event, body=body, comments=inline)
+    rid = got.get("id")
+    try:
+        reviews = fg.pr_reviews(number=a.number)
+        mine = [r for r in reviews if str(r.get("id")) == str(rid)]
+        if not mine:
+            raise PostError("pr reviews does not list the posted review %s" % rid)
+        rec["review"] = {"id": rid, "state": mine[0].get("state"), "head": mine[0].get("commit")}
+    except (forge.ForgeError, PostError) as e:
+        rec["review"] = None
+        write_record(job, rec)
+        raise PostError("review %s at %s is posted, but reading it back failed: %s" % (rid, head, one_line(e)))
+    write_record(job, rec)
+    if login:
+        for r in reviews:
+            if str(r.get("id")) != str(rid) and login_of(r) == login and r.get("state") == "CHANGES_REQUESTED":
+                fg.pr_dismiss_review(number=a.number, review=int(r["id"]), message="Superseded by the review at %s." % head)
+    print(rec["outcome"])
+    return 0
+
+
+def cmd_post(a):
+    try:
+        return post(a)
+    except (PostError, PrepareError) as e:
+        log("post of PR %d at %s failed: %s" % (a.number, a.sha, one_line(e)))
+        return 1
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="reviewer.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -885,6 +1138,13 @@ def main(argv):
     p.add_argument("job")
     p.add_argument("file")
     p.set_defaults(fn=cmd_draft)
+    p = sub.add_parser("post")
+    p.add_argument("number", type=int)
+    p.add_argument("sha")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--state", required=True)
+    p.add_argument("--no-verdict", action="store_true")
+    p.set_defaults(fn=cmd_post)
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
