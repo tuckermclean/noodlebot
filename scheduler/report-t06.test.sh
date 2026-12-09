@@ -124,5 +124,14 @@ sed 's/"hold": false, "reason": ""/"hold": true, "reason": "5-hour window projec
 body one-ok
 throttle one-ok
 ok "T06-AC-8: one profile eligible: the Throttle line is there and does not say holding" sh -c "[ -s '$t6/thr-one-ok' ] && ! grep -qi 'holding' '$t6/thr-one-ok'"
+# lapsed: a cooldown set at T-3600 until T-2700 was over when the report is made, though the record was last written before its end;
+# the cooldown is read at the report's time, not taken from the record's stored reason (T06-AC-8, review of S4)
+mk lapsed
+t06_lapsed "$src" "$t6/lapsed" "$t6/lapsed-w" "$((T - 3600))"
+body lapsed
+ok "T06-AC-8 setup: the report ran over a record of lapsed, whose cooldown has ended" test -s "$t6/sec-lapsed"
+line lapsed lapsed
+has lapsed lapsed "$elig" "T06-AC-8: lapsed, whose cooldown ended before the report, is shown eligible"
+hasnt lapsed lapsed 'cooldown' "T06-AC-8: lapsed, whose cooldown ended before the report, is not shown as in a cooldown"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all T06 report checks"

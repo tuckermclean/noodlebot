@@ -82,3 +82,16 @@ TOKEN_FILE=$_w/key"
 		esac
 	done
 }
+
+# T06 review fix 2: a cooldown that has elapsed by the time the report is made.
+#   t06_lapsed <src> <data root> <scratch> <T0>   one profile, lapsed (not metered, no readings), whose cooldown capacity.py set at
+#   --now <T0> until <T0> + 900: the record was last written at <T0>, before the cooldown's end. A report made after <T0> + 900
+#   (the caller passes <T0> at least an hour before now) reads the cooldown as over; no field of the record says so.
+t06_lapsed() {
+	_src=$1 _root=$2 _w=$3 _T0=$4
+	_home=$_w/home
+	mkdir -p "$_home/.config/noodlebot/profiles" "$_root/state" || return 1
+	printf 'k\n' >"$_w/key"
+	printf 'AUTH=api-key\nTOKEN_FILE=%s/key\n' "$_w" >"$_home/.config/noodlebot/profiles/lapsed"
+	NOODLEBOT_DATA=$_root HOME=$_home SCHED_START_GAP=60 python3 -I "$_src/capacity.py" --now "$_T0" hold --profile lapsed --kind cooldown --until $((_T0 + 900)) >/dev/null 2>&1
+}

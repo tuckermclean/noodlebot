@@ -106,5 +106,26 @@ for p in tight roomy busy; do line ref $p; done
 has ref roomy "$elig" "T06-AC-8: roomy, a metered profile whose exposure and reserve fit its budget, is shown eligible"
 hasnt ref tight "$elig" "T06-AC-13: tight, whose exposure 1.60 plus reserve 0.50 exceeds its budget 2.00, is not shown eligible"
 hasnt ref busy "$elig" "T06-AC-8: busy, at MAX_SESSIONS 1 through a pending claim, is not shown eligible"
+# throttle: with a record the usage: line's throttle word follows the profiles, as the report's Throttle line does, whatever usage.json holds
+usageline() { grep '^usage:' "$T06/screen-$1" >"$T06/usage-$1"; }
+fresh
+t06_extra "$src" "$root" "$T06/none-ok-w" "$T" tight busy
+screen noneok
+usageline noneok
+ok "T06-AC-8: every profile refused: the usage: line is there and does not say open" sh -c "[ -s '$T06/usage-noneok' ] && ! grep -qiw 'open' '$T06/usage-noneok'"
+fresh
+t06_extra "$src" "$root" "$T06/one-ok-w" "$T" tight roomy
+sed 's/"hold": false, "reason": ""/"hold": true, "reason": "5-hour window projected 95% at the reset"/' "$root/state/usage.json" >"$root/state/u.tmp" && mv "$root/state/u.tmp" "$root/state/usage.json"
+screen oneok
+usageline oneok
+ok "T06-AC-8: one profile eligible: the usage: line is there and does not say HOLDING" sh -c "[ -s '$T06/usage-oneok' ] && ! grep -qi 'holding' '$T06/usage-oneok'"
+# lapsed: a cooldown that ended before status.sh ran is not shown, though the record was last written before its end
+fresh
+t06_lapsed "$src" "$root" "$T06/lapsed-w" "$((T - 3600))"
+screen lapsed
+ok "T06-AC-8 setup: status.sh ran over a record of lapsed, whose cooldown has ended" grep -q '^usage:' "$T06/screen-lapsed"
+line lapsed lapsed
+has lapsed lapsed "$elig" "T06-AC-8: lapsed, whose cooldown ended before status.sh ran, is shown eligible"
+hasnt lapsed lapsed 'cooldown' "T06-AC-8: lapsed, whose cooldown ended before status.sh ran, is not shown as in a cooldown"
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all T06 status checks"
