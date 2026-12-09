@@ -543,9 +543,11 @@ def _translate(line, profile=None, offset=None, prev=None):
         out.append({"t": t, "type": "result", "subtype": st, "text": text, "cost": cost if cost_ok else None,
                     "cost_basis": "reported" if cost_ok else "unknown", "turns": turns if turns_ok else None,
                     "limit": LIMIT_RE.search(str(r or "") + " " + str(st or "")) is not None})
-        # S19: a failed call's closing result names its failure in the CLI's own words ("API Error: ..."), unless the line
-        # before it is the failed call's line, which has given the event already
-        if d.get("is_error") is True and isinstance(r, str) and "API Error" in r and not _after_failure(prev):
+        # S19: a failed call's closing result names its failure in the CLI's own words, which start with "API Error: ..." (a
+        # result that mentions one mid-sentence is not a failure), unless the line before it is the failed call's line, which
+        # has given the event already
+        if d.get("is_error") is True and isinstance(r, str) and r.lstrip().startswith("API Error") \
+                and not _after_failure(prev):
             f = _provider_failure(r)
             if f is not None:
                 out.append(_perr(t, f))
@@ -588,13 +590,50 @@ def _paths(state_dir):
             os.path.join(state_dir, "events.pos"), os.path.join(state_dir, "session.stderr"))
 
 
-def _stderr_tail(stderr_path):
-    """The last 100 KB of session.stderr, as text ('' when it cannot be read)."""
+def _offsets(path):
+    """The offsets a companion record holds (one number a line), or None when it is missing or a line is not a number."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            out = []
+            for line in f:
+                fields = line.split()
+                if len(fields) != 1 or not re.fullmatch(r"[0-9]+", fields[0]):
+                    return None
+                out.append(int(fields[0]))
+            return out
+    except OSError:
+        return None
+
+
+def _owned(starts):
+    """The bytes each attempt owns in a file, as (lo, hi): lo its start (the first attempt's from 0), hi the smallest later
+    start (None: the end of the file). A fresh start truncates the files back to an earlier size, so an earlier start can lie
+    beyond a later one, and then the earlier attempt owns nothing: its bytes are gone."""
+    return [(0 if k == 0 else s, min(starts[k + 1:], default=None)) for k, s in enumerate(starts)]
+
+
+def _attempt_spans(state_dir):
+    """The attempts of the unit in order, as (raw-log lo, raw-log hi, session.stderr lo, session.stderr hi): the bytes each
+    attempt owns (see _owned). The starts are profiles.pos and stderr.pos, one line per attempt each, that run-session.sh
+    writes before each harness start. Missing, unreadable or misaligned records make the log one attempt owning both files,
+    as before the reading was per attempt."""
+    raw = _offsets(os.path.join(state_dir, "profiles.pos")) or []
+    err = _offsets(os.path.join(state_dir, "stderr.pos"))
+    if not raw or err is None or len(err) != len(raw):
+        raw, err = [0], [0]
+    return [r + e for r, e in zip(_owned(raw), _owned(err))]
+
+
+def _stderr_tail(stderr_path, lo=0, hi=None):
+    """The last 100 KB of session.stderr's bytes from lo up to hi (the end of the file when None), as text ('' when it cannot
+    be read): the whole file's tail for the cutoff, one attempt's for its failure (S19)."""
     try:
         with open(stderr_path, "rb") as f:
             f.seek(0, 2)
-            f.seek(max(0, f.tell() - 100000))
-            return f.read().decode("utf-8", "replace")
+            end = f.tell() if hi is None else min(hi, f.tell())
+            start = max(lo, end - 100000)
+            f.seek(start)
+            return f.read(max(0, end - start)).decode("utf-8", "replace")
     except OSError:
         return ""
 
@@ -603,24 +642,59 @@ def _cut_off(stderr_path):
     return CUTOFF_RE.search(_stderr_tail(stderr_path).replace("\n", " ")) is not None
 
 
-def _stderr_failure(err):
-    """(kind, retry) of the last provider failure that session.stderr names, or None (S19-AC-11). Only a line that names an
-    API error, a connection error, a credit or a credential message counts: the file holds the session's own text."""
+def _stderr_failure(text):
+    """(kind, retry) of the last provider failure that a text of session.stderr names, or None (S19-AC-11). Only a line that
+    names an API error, a connection error, a credit or a credential message counts: the file holds the session's own text."""
     found = None
-    for line in _stderr_tail(err).splitlines():
+    for line in text.splitlines():
         if PERR_STDERR_RE.search(line):
             found = _provider_failure(line) or found
     return found
 
 
-def _stderr_event(types, err):
-    """The provider_error event that only session.stderr gives, or None. It is given when the stream gave neither a
-    provider_error nor a result (types: the event types the stream gave) and stderr names a failure. The rebuild and the
-    live recorder's finish both add it last, before the cutoff, so that the live events.jsonl equals a rebuild."""
+def _stderr_event(types, err, lo=0, hi=None):
+    """The provider_error event that an attempt's part of session.stderr (its bytes lo to hi) gives, or None. It is given when
+    the attempt's stream gave neither a provider_error nor a result (types: the event types it gave) and its stderr names a
+    failure."""
     if "provider_error" in types or "result" in types:
         return None
-    f = _stderr_failure(err)
+    f = _stderr_failure(_stderr_tail(err, lo, hi))
     return None if f is None else _perr(None, f)
+
+
+class _AttemptStderr:
+    """The provider_error events that session.stderr gives, one per attempt (S19-AC-11), each at the end of its attempt's
+    lines: before the first line of the next attempt, or at the end of the log. Feed it the raw lines in order: at(start)
+    gives the events due before the line at that byte offset, note(events) records the line's own events, end() the rest.
+    The live recorder does not use it: its finish rebuilds the log when an attempt's stderr names a failure."""
+
+    def __init__(self, state_dir):
+        self.err = _paths(state_dir)[3]
+        self.spans = _attempt_spans(state_dir)
+        self.k = 0
+        self.types = set()
+
+    def _close(self):
+        _, _, lo, hi = self.spans[self.k]
+        types, self.types = self.types, set()
+        self.k += 1
+        se = _stderr_event(types, self.err, lo, hi)
+        return [] if se is None else [se]
+
+    def at(self, start):
+        out = []
+        while self.k < len(self.spans) - 1 and start >= self.spans[self.k][1]:
+            out += self._close()
+        return out
+
+    def note(self, events):
+        self.types.update(e.get("type") for e in events)
+
+    def end(self):
+        out = []
+        while self.k < len(self.spans):
+            out += self._close()
+        return out
 
 
 def _tmp(path):
@@ -659,20 +733,23 @@ def _lock(state_dir, block):
 def _build(state_dir, limit=None):
     raw, ev, pos, err = _paths(state_dir)
     profile = _start_profile_source(state_dir)
-    parts, size, prev, types = [], 0, None, set()
+    part = None if limit is not None else _AttemptStderr(state_dir)   # a partial rebuild is the log's prefix only
+    parts, size, prev = [], 0, None
     with open(raw, "rb") as f:
         for line in f:
             if limit is not None and size >= limit:
                 break
             start = size
             size += len(line)
-            for e in _line_events(line, profile, start, prev):
-                types.add(e.get("type"))
-                parts.append(_dump(e))
+            if part is not None:
+                parts.extend(_dump(e) for e in part.at(start))
+            evs = _line_events(line, profile, start, prev)
+            if part is not None:
+                part.note(evs)
+            parts.extend(_dump(e) for e in evs)
             prev = line
-    se = _stderr_event(types, err) if limit is None else None   # a partial rebuild is the log's prefix only
-    if se is not None:
-        parts.append(_dump(se))
+    if part is not None:
+        parts.extend(_dump(e) for e in part.end())
     if _cut_off(err):
         parts.append(_dump({"t": None, "type": "cutoff"}))
     _replace(ev, "".join(parts))
@@ -717,6 +794,8 @@ def _translate_file(state_dir, types=None):
     raw, _, _, err = _paths(state_dir)
     marks = [_MARKERS[t] for t in types] if types and all(t in _MARKERS for t in types) else None
     profile = _start_profile_source(state_dir)
+    # then every line is read (marks is None), and the stream's events are all of them
+    part = _AttemptStderr(state_dir) if types is None or "provider_error" in types else None
     out = []
     size = 0
     prev = None
@@ -725,15 +804,18 @@ def _translate_file(state_dir, types=None):
             for line in f:
                 start = size
                 size += len(line)
+                if part is not None:
+                    out.extend(part.at(start))
                 if marks is None or any(m.search(line) for m in marks):
-                    out.extend(_line_events(line, profile, start, prev))
+                    evs = _line_events(line, profile, start, prev)
+                    if part is not None:
+                        part.note(evs)
+                    out.extend(evs)
                 prev = line
     except OSError:
         return None
-    if types is None or "provider_error" in types:   # then every line was read, and the stream's events are all of them
-        se = _stderr_event({e.get("type") for e in out}, err)
-        if se is not None:
-            out.append(se)
+    if part is not None:
+        out.extend(part.end())
     if (types is None or "cutoff" in types) and _cut_off(err):
         out.append({"t": None, "type": "cutoff"})
     return out
@@ -769,10 +851,11 @@ def events(state_dir, write=True, types=None):
 
 
 def _finish(state_dir):
-    """After the session: the cutoff is the last event, once. When session.stderr names a provider failure, the whole log is
-    rebuilt (the rebuild is what a reader gets, so the live file is that too: an earlier attempt's stderr line stays out)."""
+    """After the session: the cutoff is the last event, once. When an attempt's part of session.stderr names a provider failure,
+    the whole log is rebuilt: the live recorder writes no stderr event, and the rebuild (what a reader gets) places each
+    attempt's at the end of its own lines, so the live file is that too."""
     _, ev, _, err = _paths(state_dir)
-    if _stderr_failure(err) is not None:
+    if any(_stderr_failure(_stderr_tail(err, lo, hi)) is not None for _, _, lo, hi in _attempt_spans(state_dir)):
         try:
             _build(state_dir)
         except Exception as e:   # never a traceback out of the recorder's end (the readers' rule)
