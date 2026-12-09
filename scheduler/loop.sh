@@ -278,7 +278,7 @@ if [ "${#sp_list[@]}" -gt 0 ]; then
 	# Change 11: each listed profile is checked on its own, by the claude-code profile reader (its profile file and credential, which capacity.py
 	# reads under any harness; a fake harness's preflight checks neither). One that fails is noted in sp_bad and said once the loop holds its
 	# lock; the loop starts anyway: capacity.py skips it, and with none available the throttle holds the work and says why. The reader's output
-	# is dropped here, so no path or value of the profile file is printed anywhere.
+	# is dropped here: it can quote a value of the profile file (a key pasted as a path), so none of it is printed.
 	for p in "${sp_list[@]}"; do
 		SCHED_HARNESS=claude-code SCHED_PROFILE=$p python3 -I -B "$nb/scheduler/harness.py" preflight >/dev/null 2>&1 && continue
 		sp_bad+=("$p")
