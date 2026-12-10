@@ -141,7 +141,9 @@
 # the last one's end (state/probe.last, under flock on state/capacities.lock); USAGE_PROBE=0 turns it off. It takes no start, no queue turn
 # and no SCHED_MAX slot; with profiles it takes the profile's capacity like a session (claimed with the loop as the claim's holder, so it
 # counts as a running session until its end, then settled as a session's end is). A failed probe is one status line per streak and
-# keeps the hold. Under a policy hold (S23) no probe starts (S7). A pickup run with profiles selects its profile first (a priority selection, held the same way; with none no run
+# keeps the hold. S27: with profiles the small-model start is asked of the held profile's own harness (SCHED_PROFILE=<it>, harness.py
+# small, before any claim); a profile whose harness has none gets no probe and no claim, and one status line per streak says so.
+# Under a policy hold (S23) no probe starts (S7). A pickup run with profiles selects its profile first (a priority selection, held the same way; with none no run
 # starts and the item stays pending), runs under it and is settled at its end.
 # Roles (S25 D7): under a harness whose `harness.py roles` exits 1 (codex), no node build, node-PR or spec/adoption-PR update
 # or feedback starts or resumes, fresh or resumed, and the loop says once at start `harness <name> lacks roles: node builds,
@@ -268,9 +270,11 @@ sel_profile=${sel_profile:-${SCHED_PROFILE:-anthropic}}
 # hold, no capacity.py). cap_prof/cap_why: the last selection's profile or its reasons; cap_out: capacity.py's output; cap_soft: the throttle
 # holds for soft holds only (a priority selection takes a profile), cap_soft_prof that profile; cap_said_t[line]: when each status line of
 # capacity.py was last said; cap_said[unit]: the reasons a unit's refused start said; lprof: the profile launch gave the session started last;
-# probe_on: -1 not asked yet, else whether the probe can run (usage-probe.md and the harness's small start); probe_failed: the last probe failed.
+# probe_on (without profiles; with them probe_small, S27): -1 not asked yet, else whether the probe can run (usage-probe.md and the harness's small start); probe_failed: the last probe failed.
 cap_order=${SCHED_PROFILES:-${SCHED_PROFILE:-}} cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof=''
 lprof='' probe_on=-1 probe_failed=0
+probe_skipped=''   # S27: the profile whose skip line the current streak of probe_step said ('' when none)
+declare -A probe_small=()   # S27: per profile, whether its harness has the small-model start (1 or 0), asked once by probe_step
 declare -A cap_said=()
 # cap_said_t holds one entry per distinct line: a small set per profile and reason, so it has no prune (an unset of a line's text would evaluate it as a subscript)
 declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
@@ -1918,7 +1922,13 @@ probe_gate() {
 # reads it. With profiles it takes the profile's capacity first (a claim under state/<name>/probe that the loop holds, a running session until
 # cap_end settles it like a session's end: a probe that started and has no result is charged as unknown; one that never ran is released).
 # It takes no start, no queue turn and no SCHED_MAX slot. A failed probe is one status line per streak; it keeps the hold and the age.
+# S27: with profiles, whether the held profile's harness has the small-model start is asked under SCHED_PROFILE=<it> (harness.py small,
+# once per profile: probe_small), before any claim. A profile without it gets no probe and no claim, and the status log says once per
+# streak that its harness has no small-model start. The streak (probe_skipped, the profile said) is kept simple: it ends when the throttle
+# releases, the profile is no longer soft-held, another profile is held, or its reading is no longer stale; the next streak says it again.
 probe_step() {
+	# S27: a streak ends when the throttle releases, no soft hold is on its profile, or another profile is held
+	[ -z "$probe_skipped" ] || { [ "$throttled" = 1 ] && [ "$cap_soft" = 1 ] && [ "$cap_soft_prof" = "$probe_skipped" ]; } || probe_skipped=''
 	[ "$pol_hold" = 1 ] && return 0   # S7 (S23-AC-7, T06-AC-14): under a policy hold no probe starts and no profile is claimed for one
 	[ "$throttled" = 1 ] && [ "${USAGE_PROBE:-1}" != 0 ] && [ "$probe_on" != 0 ] || return 0
 	local saw=$1 src who='' age max=${USAGE_PROBE_AGE:-900} every=${USAGE_PROBE_EVERY:-300} dir prof='' rc=0 key=$state/probe
@@ -1931,15 +1941,25 @@ probe_step() {
 	fi
 	[[ $max =~ ^[0-9]+([.][0-9]+)?$ ]] || max=900
 	[[ $every =~ ^[0-9]+([.][0-9]+)?$ ]] || every=300
-	age=$(probe_age "$src" $who) && awk -v a="$age" -v m="$max" 'BEGIN { exit !(a > m) }' || return 0
-	if [ "$probe_on" = -1 ]; then   # once: the prompt is here and the harness has the small-model start
+	age=$(probe_age "$src" $who) && awk -v a="$age" -v m="$max" 'BEGIN { exit !(a > m) }' || { probe_skipped=''; return 0; }
+	if [ -n "$cap_order" ]; then
+		[ -f "$here/usage-probe.md" ] || return 0   # no prompt: no probe and no line, as before
+		if [ -z "${probe_small[$who]:-}" ]; then   # S27: the held profile's harness, asked under its own profile, once per profile
+			probe_small[$who]=0
+			env SCHED_PROFILE=$who python3 -I -B "$here/harness.py" small >/dev/null 2>&1 && probe_small[$who]=1
+		fi
+		if [ "${probe_small[$who]}" = 0 ]; then
+			[ "$probe_skipped" = "$who" ] || say "$saw; usage probe: profile $who's harness has no small-model start; no probe (the hold releases on the next reading or its reset)"
+			probe_skipped=$who
+			return 0
+		fi
+		probe_skipped=''
+		cap_sel "$key" priority held || return 0
+		prof=$cap_prof
+	elif [ "$probe_on" = -1 ]; then   # once: the prompt is here and the harness has the small-model start
 		probe_on=0
 		[ -f "$here/usage-probe.md" ] && python3 -I -B "$here/harness.py" small >/dev/null 2>&1 && probe_on=1
 		[ "$probe_on" = 1 ] || return 0
-	fi
-	if [ -n "$cap_order" ]; then
-		cap_sel "$key" priority held || return 0
-		prof=$cap_prof
 	fi
 	if probe_gate "$every"; then
 		dir=$state/probe/$(date -u +%Y%m%dT%H%M%SZ)
