@@ -82,3 +82,22 @@ s19idle() {
 s19hlog() { printf '%s\n' "$T06/$1.log"; }
 s19resumes() { local c; c=$(grep -cE "^resume [^ ]*/state/$1/node/$2 " "$T06/$1.log" 2>/dev/null); echo "${c:-0}"; }
 s19calln() { grep -E " start [^ ]*/state/$1/node/$2 " "$T06/$1.calls" 2>/dev/null | sed -n "${3}p" | awk -v f="$4" '{ print (f == "time" ? $1 : $4) }'; }
+# s19idleat ROOT NAME ID PROFILE RESET: s19idle with the rejected window's reset RESET (epoch s) in the log, in the future (the
+# pre-reset case, slice H) or a minute ago (still inside S06's 120 s grace). The stand-in, the pid and the log are s19idle's.
+s19idleat() {
+	local d=$1/state/$2/node/$3 r=$5
+	mkdir -p "$d" "$1/worktrees/$2/$3"
+	printf '%s\n' "$4" >"$d/profile"
+	printf '%s %s\n' "$(date +%s)" "$4" >"$d/profiles"
+	echo 0 >"$d/profiles.pos"
+	printf 'fake\n' >"$d/harness"
+	echo 1 >"$d/starts"
+	{ printf '{"t":null,"type":"start","session":"sid-old","profile":"%s"}\n' "$4"; t6usage 1.0 "$r" rejected; } >"$d/events.jsonl"
+	cp "$d/events.jsonl" "$d/session.jsonl"
+	sh "$T06/idle/run-session.sh" "$1/worktrees/$2/$3" "$d" "/fake:node $3" &
+	t6live_pid=$!
+	disown "$t6live_pid"
+	pids+=("$t6live_pid")
+	printf '%s\n' "$t6live_pid" >"$d/session.pid"
+	wait_until 5 grep -q "node $3" "/proc/$t6live_pid/cmdline"
+}

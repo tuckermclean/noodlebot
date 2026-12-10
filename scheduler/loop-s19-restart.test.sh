@@ -34,6 +34,15 @@
 #   r4  a limit result with NO rejected reading: the profile gets a cooldown of its COOLDOWN (10 s): the first start takes pa, the second
 #       pb, and a later one pa again, not before 9 s after the first (a is eligible again when its cooldown ends).
 # The priority pair of AC-8 (a priority unit passes a soft hold, not a hard one) is T06's: loop-t06*.test.sh, capacity.test.sh.
+# Slice H (rework, S19-AC-2): the move does not wait for the reset. s19idleat gives the idle session a reset that is still ahead:
+#   r7  N01 idle on pa, its rejected window resetting in 3 hours, pa held until then (a cooldown hold to the reset, as limit_hold
+#       makes it), pb eligible: the session is stopped and N01 restarts fresh on pb at once (no resume, start given back, one
+#       unattended.md line naming pa and pb, the resume section, same worktree and branch), long before reset + 120 s.
+#   r8  the same, pb held too (a balance hold): no other profile is eligible; the session stays idle (not stopped, not resumed,
+#       no start, no FAILED) as S06 leaves it until the reset.
+#   r9  pa NOT held (its reset was a minute ago, inside S06's 120 s grace): the order pa,pb takes pa; the session is left alone
+#       as S06 does (not stopped, not restarted, not resumed before reset + 120 s). A pre-reset session on a not-held profile
+#       cannot exist: its rejected reading holds the profile until the reset.
 #   sh scheduler/loop-s19-restart.test.sh
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # the runner runs *.test.sh with sh
 for v in $(env | cut -d= -f1 | grep -E '^(SCHED_|FAKE_|PICKUP|NOODLEBOT_|USAGE_|S09_|S08_|T06_|TMUX)'); do unset "$v"; done
@@ -93,6 +102,25 @@ s19loopr "$s19remote" "$R5" r5 SCHED_PROFILES=pm,pn USAGE_PROBE=0 SCHED_THROTTLE
 # r6: a limit end with no reading on pq, which already has a cooldown of an hour (set once the first start is running, held by the gate)
 s19loopr "$s19remote" "$R6" r6 SCHED_PROFILES=pq,pr USAGE_PROBE=0 SCHED_THROTTLE=0 \
 	FAKE_HARNESS_SCRIPT="$T06/s-lim-none.events" FAKE_HARNESS_RC=1 T06_HOLD_START="$T06/hold-r6"
+# r7, r8, r9 (slice H): idle-by-limit sessions BEFORE their reset; roots of their own
+R7=$(t6root r7) R8=$(t6root r8) R9=$(t6root r9)
+RESET7=$(($(date +%s) + 10800))
+s19wt "$R7" r7 N01 && s19idleat "$R7" r7 N01 pa "$RESET7" && pass "S19 setup: r7: N01's session on pa is idle by the usage limit, its reset is 3 hours away" ||
+	fail "S19 setup: r7: N01's session on pa is idle by the usage limit, its reset is 3 hours away"
+OLD7=$(cat "$(s19unit "$R7" r7 N01)/session.pid" 2>/dev/null)
+SNAP7=$(s19snap "$R7" r7 N01)
+s19wt "$R8" r8 N01 && s19idleat "$R8" r8 N01 pa "$RESET7" && pass "S19 setup: r8: N01's session on pa is idle by the usage limit, its reset is 3 hours away" ||
+	fail "S19 setup: r8: N01's session on pa is idle by the usage limit, its reset is 3 hours away"
+OLD8=$(cat "$(s19unit "$R8" r8 N01)/session.pid" 2>/dev/null)
+s19wt "$R9" r9 N01 && s19idleat "$R9" r9 N01 pa "$(($(date +%s) - 60))" && pass "S19 setup: r9: N01's session on pa is idle by the usage limit, its reset was a minute ago" ||
+	fail "S19 setup: r9: N01's session on pa is idle by the usage limit, its reset was a minute ago"
+OLD9=$(cat "$(s19unit "$R9" r9 N01)/session.pid" 2>/dev/null)
+t6cap "$R7" hold --profile pa --kind cooldown --until "$RESET7" 2>/dev/null
+t6cap "$R8" hold --profile pa --kind cooldown --until "$RESET7" 2>/dev/null
+t6cap "$R8" hold --profile pb --kind balance 2>/dev/null
+s19loopr "$s19remote" "$R7" r7 SCHED_PROFILES=pa,pb USAGE_PROBE=0 SCHED_THROTTLE=0 T06_HOLD_START="$T06/hold-r7"
+s19loopr "$s19remote" "$R8" r8 SCHED_PROFILES=pa,pb USAGE_PROBE=0 SCHED_THROTTLE=0 T06_HOLD_START="$T06/hold-r8"
+s19loopr "$s19remote" "$R9" r9 SCHED_PROFILES=pa,pb USAGE_PROBE=0 SCHED_THROTTLE=0 T06_HOLD_START="$T06/hold-r9"
 DL=$(($(date +%s) + 26))
 
 firstp() { [ "$(s19calln "$1" N01 1 profile)" = "$2" ]; }   # firstp NAME PROFILE
@@ -215,4 +243,36 @@ sys.exit(0 if isinstance(v, (int, float)) and v >= float(sys.argv[2]) - 1 else 1
 }
 cool6_after() { second6 && cool6; }   # not vacuous: only once the limit end has happened (the unit started again)
 t6ok "S19-AC-2: pq's cooldown_until is still the hour away it was: the limit end with no reading did not shorten it (r6)" cool6_after
+
+DL=$(($(date +%s) + 20))   # r7, r8 and r9 started with the others
+echo "== S19-AC-2: an idle session on a held profile moves at once, before its reset; with no other eligible profile it waits (slice H)"
+U7=$(s19unit "$R7" r7 N01) U8=$(s19unit "$R8" r8 N01) U9=$(s19unit "$R9" r9 N01) UM7=$U7/unattended.md
+restart7() { firstp r7 pb && [ "$(s19resumes r7 N01)" = 0 ]; }
+t6ok "S19-AC-2: pa held until a reset 3 hours away, pb eligible: the unit restarts on pb at once, the first start call is under pb, no resume (r7)" dl restart7
+old7_stopped() { _s19gone "$OLD7" && [ "$(s19resumes r7 N01)" = 0 ]; }
+t6ok "S19-AC-2: ... the idle session on pa was stopped (its process is gone) and not resumed in its place (r7)" dl old7_stopped
+t6ok "S19-AC-2: ... the unit's profile file and last profiles line are pb, the start line names pb (r7)" dl sh -c \
+	"[ \"\$(cat '$U7/profile' 2>/dev/null)\" = pb ] && [ \"\$(tail -n 1 '$U7/profiles' | awk '{print \$2}')\" = pb ] && grep -qE 'started N01 .*, profile pb([;,]|\$)' '$R7/state/r7/status.log'"
+same7() { restart7 && [ -n "$SNAP7" ] && [ "$(s19snap "$R7" r7 N01)" = "$SNAP7" ]; }
+t6ok "S19-AC-2: ... same worktree and branch; the commits, the frozen test, the brief and the evidence are byte-identical (r7)" dl same7
+given7() { [ "$(cat "$U7/starts" 2>/dev/null)" = 1 ] && [ "$(t6logn "$R7/state/r7" 'started N01 ')" = 1 ] && [ ! -e "$U7/FAILED" ]; }
+t6ok "S19-AC-2: ... the start is given back: starts is 1, one start line, no FAILED (r7)" dl given7
+fresh7() { ! grep -q 'sid-old' "$(s19hlog r7)" && grep -qE "^start [^ ]*/state/r7/node/N01 /fake:node N01\$" "$(s19hlog r7)"; }
+t6ok "S19-AC-4: ... the restart is a new session of the node skill, the harness never names sid-old (r7)" dl fresh7
+switch7() {
+	[ -s "$UM7" ] && grep -q 'RESUMING AFTER A STOP' "$UM7" && grep -E "$(pword pa)" "$UM7" | grep -E "$(pword pb)" | grep -i 'conversation' | grep -qiE 'not available|unavailable'
+}
+t6ok "S19-AC-4: ... unattended.md has the resume section and one line naming pa and pb that says the old conversation is not available (r7)" dl switch7
+t6quiet r8 5
+t6quiet r9 5
+waits8() {
+	[ -n "$OLD8" ] && kill -0 "$OLD8" 2>/dev/null && [ ! -e "$U8/session.rc" ] && [ "$(s19resumes r8 N01)" = 0 ] &&
+		[ "$(t6starts r8 N01)" = 0 ] && [ ! -e "$U8/FAILED" ] && [ "$(cat "$U8/starts")" = 1 ]
+}
+t6ok "S19-AC-2: pa held until its reset, pb held too, five ticks: the session is not stopped, resumed or restarted, no FAILED, starts 1 (r8)" waits8
+alone9() {
+	[ -n "$OLD9" ] && kill -0 "$OLD9" 2>/dev/null && [ ! -e "$U9/session.rc" ] && [ "$(s19resumes r9 N01)" = 0 ] &&
+		[ "$(t6starts r9 N01)" = 0 ] && [ ! -e "$U9/FAILED" ] && [ "$(cat "$U9/starts")" = 1 ] && ! t6logq "$R9/state/r9" 'restarts fresh'
+}
+t6ok "S19-AC-2: pa not held, its reset a minute ago: five ticks, S06 leaves the session alone: not stopped, resumed or restarted (r9)" alone9
 t6done
