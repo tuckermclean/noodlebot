@@ -14,6 +14,7 @@
 # The fake claude logs "<kind> <key> run <n> <prompt> | <pwd> | <branch>" to $GD/claude.log and holds
 # while $GD/hold.<key> exists (key: the PR number, or t for the triage of issue 46); $GD/limit.<key>.<run>
 # makes that run exit 1 with a usage-limit event, $GD/rc.<key>.<run> sets its exit code (default 0).
+# A run's claude.log line is written before its count (runs.<key>), so a reader that sees the count finds the line.
 GD=$tmp/g01; export GD
 mkdir -p "$GD" "$tmp/bin6" "$tmp/nb6/scheduler" "$tmp/nb6/plugin" "$tmp/data6"
 data6=$(cd "$tmp/data6" && pwd -P)
@@ -243,8 +244,9 @@ case "$2" in
 "/noodlebot:triage "*) k=t; kind=triage ;;
 *) k=other; kind=other ;;
 esac
-n=$(( $(cat "$GD/runs.$k" 2>/dev/null || echo 0) + 1 )); echo $n >"$GD/runs.$k"
+n=$(( $(cat "$GD/runs.$k" 2>/dev/null || echo 0) + 1 ))
 echo "$kind $k run $n $2 | $(pwd -P) | $(git branch --show-current 2>/dev/null)" >>"$GD/claude.log"
+echo $n >"$GD/runs.$k"
 while [ -e "$GD/hold.$k" ]; do sleep 0.2; done
 [ $kind = triage ] && echo "Q1: x" >"$GD_STATE/issue/46/QUESTION.md"
 if [ -e "$GD/limit.$k.$n" ]; then
