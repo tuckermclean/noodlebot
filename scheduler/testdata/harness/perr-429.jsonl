@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"sess-perr-429","timestamp":"2026-12-09T10:00:00Z"}
+{"type":"assistant","timestamp":"2026-12-09T10:00:01Z","error":"rate_limit","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Too many requests\"}} (retry-after: 37)"}]}}
+{"type":"result","subtype":"success","timestamp":"2026-12-09T10:00:02Z","is_error":true,"result":"API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Too many requests\"}} (retry-after: 37)","total_cost_usd":0,"num_turns":1}
