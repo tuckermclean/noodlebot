@@ -363,4 +363,127 @@ ck "C03-AC-1 fill of three lines with one label and two dispatches exits 0" rc0
 ck "C03-AC-1 same label: line 1 takes the first dispatch in order, line 2 the second (ids and costs differ)" py five-order
 ck "C03-AC-3 a third line with that label has no dispatch left: matched false, null figures" py five-third
 
+
+# --- C03-AC-7: the wording of the node skill's role-run record (change 1) and the triage skill's line (change 2).
+# Plain greps over text extracted from the skills; the record is found by its own anchor (the first heading naming
+# role-run, or the paragraph holding the first line that names role-runs or the label form, to the next heading), so
+# that existing text cannot satisfy a check. A skill without the record gives an empty extraction: every check FAILs.
+# NODE_SKILL / TRIAGE_SKILL point the checks at another copy of the skills (the prototype of the wording).
+NODE_SKILL=${NODE_SKILL:-$src/../plugin/skills/node/SKILL.md}
+TRIAGE_SKILL=${TRIAGE_SKILL:-$src/../plugin/skills/triage/SKILL.md}
+c7=$tmp/C03-skills
+mkdir -p "$c7"
+# c7flat <out>: whitespace collapsed to single spaces on one line, so that a clause can wrap
+c7flat() { tr -s '[:space:]' ' ' <"$1" >"$1.flat" 2>/dev/null; mv "$1.flat" "$1"; }
+# c7rec <skill> <out>: the record's text
+c7rec() {
+	awk '
+		function lvl(s,   m) { m = s; sub(/[^#].*/, "", m); return length(m) }
+		st == 0 && /^#+ .*role-run/ { st = 1; l = lvl($0); print; next }
+		st == 0 && (/role-runs/ || index($0, "<ID> s<slice>")) { st = 2; printf "%s", para; print; next }
+		st == 0 { if ($0 ~ /^[ \t]*$/ || $0 ~ /^#/) para = ""; else para = para $0 "\n"; next }
+		st == 1 { if (/^#+ / && lvl($0) <= l) { st = 3; next } print; next }
+		st == 2 { if (/^#+ /) { st = 3; next } print; next }
+	' "$1" >"$2" 2>/dev/null
+	c7flat "$2"
+}
+# c7step <skill> <out> <heading ERE without backslashes>: from the heading to the next heading of its level or a higher one
+c7step() {
+	awk -v re="$3" '
+		function lvl(s,   m) { m = s; sub(/[^#].*/, "", m); return length(m) }
+		st == 0 && $0 ~ re { st = 1; l = lvl($0); print; next }
+		st == 1 { if (/^#+ / && lvl($0) <= l) { st = 3; next } print; next }
+	' "$1" >"$2" 2>/dev/null
+	c7flat "$2"
+}
+# c7para <skill> <out> <paragraph's first words>: that paragraph, up to the next blank line or heading
+c7para() {
+	awk -v s="$3" '
+		st == 0 && index($0, s) == 1 { st = 1; print; next }
+		st == 1 { if (/^[ \t]*$/ || /^#/) { st = 3; next } print; next }
+	' "$1" >"$2" 2>/dev/null
+	c7flat "$2"
+}
+c7has() { LC_ALL=C grep -qiE -- "$2" "$1"; }
+c7hasf() { LC_ALL=C grep -qiF -- "$2" "$1"; }
+# c7span <file> <ERE opening a JSON line> <out>: from the opening to the closing brace
+c7span() { LC_ALL=C grep -oiE -- "$2[^}]*" "$1" | head -n 1 >"$3"; }
+# c7key <file> <key>: the run line names the key, quoted
+c7key() { c7span "$1" '"kind"[": ]*"run"' "$c7/runline"; c7has "$c7/runline" "[\"\`]$2[\"\`]"; }
+
+# c7in <file> <ERE opening a JSON line> <ERE>: the JSON line (opening to closing brace) matches the ERE
+c7in() { c7span "$1" "$2" "$c7/line"; c7has "$c7/line" "$3"; }
+# c7aft <file> <ERE opening a JSON line> <ERE>: the ERE follows the line's closing brace, before the next brace opens
+c7aft() { LC_ALL=C grep -qiE -- "$2[^}]*[}][^{]{0,160}($3)" "$1"; }
+
+R=$c7/node.rec
+c7rec "$NODE_SKILL" "$R"
+ck "C03-AC-7 the node skill has a record section (text naming role-runs.jsonl or the label form)" test -s "$R"
+ck "C03-AC-7 the record appends to the file out/node/<ID>/role-runs.jsonl" c7has "$R" 'append[a-z]*.{0,80}out/node/<ID>/role-runs[.]jsonl'
+ck "C03-AC-7 the orchestrator appends one JSON line" c7has "$R" 'append[a-z]* (one|a) (json )?line'
+ck "C03-AC-7 the line is appended once the orchestrator has judged the run" c7has "$R" 'once[^.]{0,60}judged'
+ck "C03-AC-7 the label form <ID> s<slice> <role> a<attempt>" c7hasf "$R" '<ID> s<slice> <role> a<attempt>'
+ck "C03-AC-7 a fresh review's label <ID> fresh review <n>" c7hasf "$R" '<ID> fresh review <n>'
+ck "C03-AC-7 a resolution review's label <ID> resolution review <n>" c7hasf "$R" '<ID> resolution review <n>'
+ck "C03-AC-7 a label is unique in the session" c7has "$R" 'unique.{0,40}session|session.{0,40}unique'
+ck "C03-AC-7 the label is the description the dispatch gives" c7has "$R" 'description.{0,60}dispatch|dispatch.{0,60}description'
+for k in kind node slice role attempt review label model_asked effort_asked outcome findings; do
+	ck "C03-AC-7 the run line (kind run) names the key $k" c7key "$R" "$k"
+done
+ck "C03-AC-7 a tester's outcome red_ok" c7has "$R" 'tester.{0,200}["`]red_ok["`]'
+ck "C03-AC-7 a tester's outcome red_invalid" c7has "$R" 'tester.{0,240}["`]red_invalid["`]'
+ck "C03-AC-7 implementer green: its handoff passed (the GREEN checks)" c7has "$R" '["`]green["`].{0,160}passed'
+ck "C03-AC-7 implementer green: and the slice review approved" c7has "$R" '["`]green["`].{0,160}approv'
+ck "C03-AC-7 implementer gate_failed: a GREEN check failed" c7has "$R" '["`]gate_failed["`].{0,120}check'
+ck "C03-AC-7 implementer review_rejected: the slice review's request_changes" c7has "$R" '["`]review_rejected["`].{0,160}request_changes'
+ck "C03-AC-7 implementer review_rejected: its finding count in findings" c7has "$R" '["`]review_rejected["`].{0,200}(finding count|findings count|number of findings|count of (its |the )?findings)'
+ck "C03-AC-7 implementer abandoned: its handoff was blocked" c7has "$R" '["`]abandoned["`].{0,200}blocked'
+ck "C03-AC-7 implementer abandoned: a resumed session finds a dispatch without an outcome" c7has "$R" '["`]abandoned["`].{0,260}resum'
+ck "C03-AC-7 reviewer outcome approve" c7has "$R" 'reviewer.{0,200}["`]approve["`]'
+ck "C03-AC-7 reviewer outcome request_changes (with findings)" c7has "$R" 'reviewer.{0,200}["`]request_changes["`]'
+ck "C03-AC-7 reviewer outcome test_spec_conflict" c7has "$R" '["`]test_spec_conflict["`]'
+ck "C03-AC-7 the review kind slice" c7has "$R" 'review[a-z]*[^.]{0,80}["`]slice["`]'
+ck "C03-AC-7 the review kind fresh" c7has "$R" 'review[a-z]*[^.]{0,80}["`]fresh["`]'
+ck "C03-AC-7 the review kind resolution" c7has "$R" 'review[a-z]*[^.]{0,80}["`]resolution["`]'
+ck "C03-AC-7 a reviewer's attempt is the implementer attempt it reviewed" c7has "$R" "reviewer.s [\`]?attempt[\`]?[^.]{0,100}implementer[^.]{0,40}attempt"
+ck "C03-AC-7 attempts count from 1" c7has "$R" '(count|counted|numbered|numbering)[^.]{0,30}from 1'
+ck "C03-AC-7 attempts count per slice and role" c7has "$R" 'per slice and (per )?role'
+ck "C03-AC-7 attempt 4 is the strongest-model attempt" c7has "$R" 'attempt 4[^.]{0,60}strongest|strongest[^.]{0,60}attempt 4'
+ck "C03-AC-7 model_asked is the agent definition's model" c7has "$R" 'model_asked[^.]{0,50}definition'
+ck "C03-AC-7 model_asked is the override the orchestrator set" c7has "$R" 'model_asked[^.]{0,70}override'
+ck "C03-AC-7 effort_asked is null" c7has "$R" 'effort_asked[^.]{0,120}null'
+ck "C03-AC-7 effort_asked is null with neither definition nor override" c7has "$R" 'null[^.]{0,80}neither|neither[^.]{0,80}null'
+ck "C03-AC-7 the slice line (kind slice) has passed_at" c7in "$R" '"kind"[": ]*"slice"' 'passed_at'
+ck "C03-AC-7 the slice line's outcome passed" c7in "$R" '"kind"[": ]*"slice"' '"passed"'
+ck "C03-AC-7 the slice line's other outcome stopped" c7aft "$R" '"kind"[": ]*"slice"' 'stopped'
+ck "C03-AC-7 the node line (kind node) has the outcome pr_opened" c7in "$R" '"kind"[": ]*"node"' 'pr_opened'
+ck "C03-AC-7 the node line has the key pr" c7in "$R" '"kind"[": ]*"node"' '"pr"'
+ck "C03-AC-7 the node line's other outcome stopped" c7aft "$R" '"kind"[": ]*"node"' 'stopped'
+ck "C03-AC-7 feedback dispatches are recorded the same way" c7has "$R" 'feedback.{0,100}same way'
+ck "C03-AC-7 feedback dispatches go in the same file" c7has "$R" 'same file'
+ck "C03-AC-7 feedback continues the slice and attempt numbers" c7has "$R" 'continu[a-z]* [^.]{0,80}(slice|attempt)'
+ck "C03-AC-7 a file that is not there starts at 1" c7has "$R" '(not there|absent|missing|not exist)[^.]{0,80}start[^.]{0,20}1'
+ck "C03-AC-7 an update run (--update) is named" c7has "$R" '[-][-]update'
+ck "C03-AC-7 an update run works in worktrees/<name>/pr-<N>" c7hasf "$R" 'worktrees/<name>/pr-<N>'
+ck "C03-AC-7 an update run records its resolution reviews" c7has "$R" '[-][-]update.{0,500}resolution reviews?'
+ck "C03-AC-7 they go in a new role-runs.jsonl of the update's own worktree" c7has "$R" 'new[^.]{0,60}role-runs[.]jsonl[^.]{0,80}worktree'
+ck "C03-AC-7 an update run's lines have slice and attempt null" c7has "$R" '[-][-]update.{0,700}slice[^.]{0,40}attempt[^.]{0,40}null'
+
+# the steps point to the record
+S=$c7/step
+c7step "$NODE_SKILL" "$S" '^## 2[.] RED';       ck "C03-AC-7 step 2 (RED) points to the record" c7has "$S" 'role-runs|role-run record'
+c7step "$NODE_SKILL" "$S" '^## 3[.] GREEN';     ck "C03-AC-7 step 3 (GREEN) points to the record" c7has "$S" 'role-runs|role-run record'
+c7step "$NODE_SKILL" "$S" '^## 4[.] Review';    ck "C03-AC-7 step 4 (Review) points to the record" c7has "$S" 'role-runs|role-run record'
+c7para "$NODE_SKILL" "$S" '**Fresh review on the PR.**'; ck "C03-AC-7 step 6's fresh review paragraph points to the record" c7has "$S" 'role-runs|role-run record'
+c7step "$NODE_SKILL" "$S" '^### Resolution review'; ck "C03-AC-7 the resolution review points to the record" c7has "$S" 'role-runs|role-run record'
+c7step "$NODE_SKILL" "$S" '^## 8[.] Feedback';  ck "C03-AC-7 step 8 (Feedback) points to the record" c7has "$S" 'role-runs|role-run record'
+
+# the triage skill's section 4
+T=$c7/triage.s4
+c7step "$TRIAGE_SKILL" "$T" '^## 4[.] Update a spec PR'
+ck "C03-AC-7 triage section 4 names out/triage/pr-<N>/role-runs.jsonl" c7hasf "$T" 'out/triage/pr-<N>/role-runs.jsonl'
+ck "C03-AC-7 triage section 4: the resolution review appends the reviewer line to it" c7has "$T" 'resolution review.{0,200}append[a-z]*.{0,120}role-runs|append[a-z]*.{0,120}role-runs.{0,200}resolution review'
+ck "C03-AC-7 triage section 4: the line has node null" c7has "$T" 'role-runs.{0,200}node[^.]{0,30}null'
+ck "C03-AC-7 triage section 4: the line has pr the PR's number" c7has "$T" 'role-runs.{0,200}["`]pr["`][^.]{0,60}(number|<N>)'
+
 [ "$fails" -eq 0 ]
