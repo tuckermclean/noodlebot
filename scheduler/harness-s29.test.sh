@@ -248,7 +248,8 @@ ck "S29-AC-5: in a directory that is no git repository the argv has no --add-dir
 
 # The real sandbox, no model call and no login: codex sandbox with a profile whose writable paths are the argv's git paths.
 if command -v codex >/dev/null 2>&1; then
-	mkdir -p "$HOME/.cache" && s5=$(mktemp -d "$HOME/.cache/s29-test.XXXXXX") && [ -d "$s5" ] || s5=
+	mkdir -p "$HOME/.cache" || :
+	s5=$(mktemp -d "$HOME/.cache/s29-test.XXXXXX") && [ -d "$s5" ] || exit 1
 fi
 if ! command -v codex >/dev/null 2>&1; then
 	echo "SKIP: S29-AC-5: codex is not on PATH; the PR's rerun is its evidence"
