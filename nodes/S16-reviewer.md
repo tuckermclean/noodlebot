@@ -68,7 +68,7 @@ runs it from the loop.
     `node/<ID>-*` PR: the RED commit and GREEN commits named, the last `Fresh review` and the head it names, and
     `check-owns-diff.py` when the graph has ownership. For every PR: closing keywords before an issue number in the
     body or in a commit message, the CI result, and the frozen-line count.
-  - The frozen-line count is made in code: each `-` line of the head's diff against its merge base made without rename detection (`diff.patch` itself keeps git's rename detection, as the forge's own diff does, so that a file renamed away counts all its lines) in a file under the repository's frozen paths
+  - The frozen-line count is made in code: each `-` line of the head's diff against its merge base made without rename detection, so that a file renamed away counts all its lines (`diff.patch` itself keeps git's rename detection, as the forge's own diff does), in a file under the repository's frozen paths
     that exists at the merge base, each line once (U05's kind (a)). The frozen paths are the paths in backticks of the
     sentence that names `the frozen paths` in the "Building a node" section of `AGENTS.md` at the base branch (for
     noodlebot `*.test.sh` and `scheduler/testdata/`), never the head's copy. A PR that changes only spec files counts 0;
