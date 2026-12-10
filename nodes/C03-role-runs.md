@@ -45,13 +45,14 @@ ends, and keeps every filled line in one ledger per repository for the stats (C0
    retry budget spent or a question asked); when the build ends, `{"kind": "node", "node", "outcome": "pr_opened", "pr":
    <N>}` or `"outcome": "stopped"`. The feedback procedure, which runs in the node's own worktree, records its
    dispatches the same way in the same file, continuing its slice and attempt numbers (a file that is not there starts
-   at 1). An update run (`--update`) works in `worktrees/<name>/pr-<N>`, where the build's file is absent (`out/` is not
+   at 1; a feedback fix that goes through a new tester is a new slice, numbered after the highest the file holds). An update run (`--update`) works in `worktrees/<name>/pr-<N>`, where the build's file is absent (`out/` is not
    in git): it records its resolution reviews the same way in a new `out/node/<ID>/role-runs.jsonl` of that worktree,
    with `slice` and `attempt` `null`; the fill puts them in the ledger (change 4), and only the ledger keeps them (the
    archive holds the build's worktree only). The skill names no harness: the label is "the description the dispatch
    gives". *AC-1, AC-7.*
 2. **The record (triage skill).** §4's resolution review appends the same reviewer line to
-   `out/triage/pr-<N>/role-runs.jsonl` (`node` `null`, `pr` the PR's number). *AC-7.*
+   `out/triage/pr-<N>/role-runs.jsonl` (`node` `null`, `pr` the PR's number, `label` the dispatch's description,
+   `pr-<N> resolution review <n>`); the session appends it, not the reviewer. *AC-7.*
 3. **The fill (`scheduler/role_runs.py`, new).** `role_runs.py fill <worktree> <state-dir> --repo <owner/name>` reads
    every `<worktree>/out/*/*/role-runs.jsonl`, takes the session's dispatches from `harness.py dispatches <state-dir>`,
    and gives each run line not yet filled (no `session` key) the dispatch with the same label (the first one not yet
