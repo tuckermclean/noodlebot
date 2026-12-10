@@ -373,6 +373,78 @@ To check the file by hand, run `python3 -I scheduler/models.py check ~/.config/n
 `--profile NAME` to check the tiers against a profile). It prints `OK` and exits 0, or one line per problem and exits 1; it
 exits 2 when the file cannot be read.
 
+## Model catalog
+
+The owner lists the models the machine may run in one file, `~/.config/noodlebot/catalog.json`: for each model its pool,
+its model id, the reasoning efforts it supports, its tier and its cost. Without that file nothing changes: every session
+starts with the argv and environment it had before.
+
+A valid file has one subscription model on the built-in `anthropic` pool and one metered model on the pool `deepseek`, a
+profile file (see [Inference profiles](#inference-profiles)) with `METERED=1` added to the one shown there. The prices are
+examples:
+
+    {
+      "version": 1,
+      "models": [
+        {"name": "opus", "pool": "anthropic", "model": "claude-opus-5-5",
+         "efforts": ["high", "max"], "tier": 3, "cost": "subscription"},
+        {"name": "flash", "pool": "deepseek", "model": "deepseek-flash[1m]",
+         "efforts": ["medium", "high"], "tier": 1,
+         "cost": {"input_usd_per_mtok": 0.5, "output_usd_per_mtok": 2}}
+      ],
+      "token_mix": {"input": 3, "output": 1}
+    }
+
+Each model is an object with exactly six keys, all required, and the file allows no other key at any level. The keys:
+
+| Key | What it is |
+|---|---|
+| `version` | must be the number `1` |
+| `models` | a non-empty list of model objects |
+| `name` | a label of one printable word with no spaces, unique in the file |
+| `pool` | the name of an inference profile: `anthropic`, `codex`, or a profile file under `~/.config/noodlebot/profiles/` |
+| `model` | the model id, one printable word with no spaces, that the pool's harness is given |
+| `efforts` | a non-empty list of distinct reasoning efforts, each `low`, `medium`, `high`, `xhigh` or `max` |
+| `tier` | an integer from 0 to 6 |
+| `cost` | `"subscription"`, or an object with `input_usd_per_mtok` and `output_usd_per_mtok` (see below) |
+| `token_mix` | `{"input": n, "output": n}`, required when any model's cost is metered (see below) |
+| `input_usd_per_mtok`, `output_usd_per_mtok` | the two prices of a metered cost: non-negative numbers, in USD per million tokens |
+| `input`, `output` | the two numbers of `token_mix`: non-negative, not both 0 |
+
+`cost` is either the string `"subscription"`, for a model under a subscription, or an object with the two prices of a
+metered model, `input_usd_per_mtok` and `output_usd_per_mtok`, in USD per million tokens of input and output. A metered
+cost is allowed only on a pool whose profile sets `METERED=1` (the pool bills each call), and a subscription only on one
+that does not. The check's problem line names the model and its pool when either is wrong.
+
+`token_mix` is the share of input and output tokens that a metered price is weighed by: two non-negative numbers, not both
+0, read as a ratio, so `3` and `1` weigh input three parts to one part output. It is required when any model's cost is
+metered.
+
+The tiers 0 to 6 are the owner's provisional ranking of the models, and the owner may change any model's tier. Nothing in
+the code names a model's tier.
+
+A `pool` is an inference profile (see [Inference profiles](#inference-profiles)): the built-in `anthropic` or `codex`, or a
+profile file. Several models may share one pool. A model's harness is its pool's: the profile's `HARNESS` key, else
+`SCHED_HARNESS` (`claude-code` by default), and `codex` for the built-in `codex` pool. It is never a key of the catalog, so
+it cannot disagree with its pool.
+
+`python3 -I scheduler/catalog.py check ~/.config/noodlebot/catalog.json` prints `OK` and exits 0, or one line per problem,
+each starting with its key path (such as `models[1].tier`), and exits 1; it exits 2 when the file cannot be read.
+`python3 -I scheduler/catalog.py list ~/.config/noodlebot/catalog.json` prints one line per model with its name, pool,
+harness, model id, tier, efforts and cost; `--json` prints the same fields as one JSON list. A list of an invalid file
+prints the check's problem lines and exits 1.
+
+The loop checks the file at the start of every tick, right after the model policy check and before any start. While the
+file is invalid, or cannot be read (a folder, a FIFO, no permission), no new session starts, of any kind the model policy
+holds back (a node, follow-up, triage, update, feedback, adopt, resume or pickup run). Running sessions go on. A check that
+does not finish within 10 seconds holds the tick the same way.
+
+The status log gets one line that names the file and its first problem, said once for each change of that problem. Once the
+owner fixes the file, the next tick starts the waiting work.
+
+Nothing reads the catalog to choose a model yet: the router that S31 adds will do that. Until then a valid catalog changes
+no session.
+
 ## Work scope
 
 `SCHED_SCOPE_ISSUES` confines the loop to an allowlist of issues, for example
