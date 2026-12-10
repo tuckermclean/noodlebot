@@ -302,6 +302,7 @@ TESTS = \
 	scheduler/reviewer.test.sh \
 	scheduler/reviewer-draft.test.sh \
 	scheduler/reviewer-prepare.test.sh \
+	scheduler/reviewer-prior.test.sh \
 	scheduler/reviewer-frozen.test.sh \
 	scheduler/reviewer-checks.test.sh \
 	scheduler/reviewer-post.test.sh \
