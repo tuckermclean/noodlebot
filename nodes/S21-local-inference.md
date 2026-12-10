@@ -9,7 +9,7 @@
 `scheduler/harness-s21.test.sh` (new); if the qualification shows the existing backend cannot complete the workload,
 `scheduler/harnesses/local.py` (new) and the `local` value of S26's profile key `HARNESS`, which selects it, with the
 backend's cases in `scheduler/harness.test.sh` and
-`scheduler/harness-s21.test.sh`; `scheduler/loop-s21.test.sh` (new) and its line in the `Makefile`'s `TESTS`; the
+`scheduler/harness-s21.test.sh`; `scheduler/loop-s21.test.sh` (new) and `scheduler/report-s21.test.sh` (new) and their lines in the `Makefile`'s `TESTS`; the
 local profile section, the qualification record and rows of `README.md` and `scheduler/readme-s21.test.sh` (new).
 **Resolves:** #319, #344
 
@@ -91,7 +91,7 @@ never satisfies the operational definition.
 - **S21-AC-4** — The record says whether the existing backend completed the workload; if it did not, the node adds `scheduler/harnesses/local.py`, selected by the profile's `HARNESS=local` (S26's key), the new backend passes `scheduler/harness.test.sh`'s conformance cases and the existing loop tests, and the local profile's sessions run through it; if it did, no new backend exists. *Verify:* `sh scheduler/harness-s21.test.sh` and `sh scheduler/harness.test.sh`, and the record.
 - **S21-AC-5** — The README's "Local inference" section and its Tuning rows name the endpoint, the profile, the auth, the aliases, `METERED=0`, `SCHED_PROFILES` and (when the adapter is added) `HARNESS=local`, and say the profile stays off until the owner enables it. *Verify:* `sh scheduler/readme-s21.test.sh`.
 - **S21-AC-6** — Without the local profile and `HARNESS=local`, the deployment behaves as before and the existing tests pass unchanged. *Verify:* the PR's CI and `sh scheduler/harness-s21.test.sh`.
-- **S21-AC-7** — A local profile without `QUALIFIED=1` (an unfinished record or the owner's no-endpoint answer) is reported as unqualified and is not the independence baseline; `QUALIFIED=1` is set only after the owner accepts the real workload record, and the status issue's Usage section and `status.sh` show `local: qualified` or `local: unqualified`; the node's PR and record say which claim (infrastructure support or the operational definition) it supports. *Verify:* `sh scheduler/report-t06.test.sh` (the local line) and the record in the PR.
+- **S21-AC-7** — A local profile without `QUALIFIED=1` (an unfinished record or the owner's no-endpoint answer) is reported as unqualified and is not the independence baseline; `QUALIFIED=1` is set only after the owner accepts the real workload record, and the status issue's Usage section and `status.sh` show `local: qualified` or `local: unqualified`; the node's PR and record say which claim (infrastructure support or the operational definition) it supports. *Verify:* `sh scheduler/report-s21.test.sh` (the local line, in report.py's Usage section and in `status.sh`) and the record in the PR.
 
 ## Risks
 - The existing Claude Code backend may drive a local server only incompletely (tool use, long contexts, cost fields);
