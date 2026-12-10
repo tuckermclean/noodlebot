@@ -14,6 +14,11 @@
 # <state-dir>/tmp, emptied first and removed at the end. As soon as the first stage exits, what it left is ended: the scope
 # is stopped, else (or when that fails) its process group gets SIGTERM, SIGKILL after 3 s, except this script and the
 # record stage; the exit code is still the first stage's.
+# C03: after the record stage and before session.rc, a worktree with a role-run file (out/<kind>/<key>/role-runs.jsonl) gets the
+# fill: SCHED_FILL_CMD (default `python3 -I <scheduler>/role_runs.py fill`) with <worktree> <state-dir> --repo <owner/name>
+# (NOODLEBOT_FORGE_REPO) appended, under `timeout -k 1` for SCHED_FILL_TIMEOUT whole seconds (default 60; empty, non-numeric or
+# zero: the default). Its output is discarded; a failure or a timeout is one stderr line, and the exit code and session.rc stay
+# the session's.
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
 here=$(cd "$(dirname "$0")" && pwd -P)   # before the cd: $0 may be relative
@@ -104,6 +109,13 @@ fi
 # the unit's settings are read once; neither stage (the agent CLI, the tests it runs) inherits them
 units=${SCHED_UNITS:-} mmax_in=${SCHED_MEMORY_MAX:-} smax_in=${SCHED_SWAP_MAX:-} mem=${SCHED_MEMINFO:-/proc/meminfo}
 unset SCHED_UNITS SCHED_MEMORY_MAX SCHED_SWAP_MAX SCHED_MEMINFO SCHED_OOM_ADJ
+# the fill's settings (C03-AC-6) are read once the same way: its command as words (the default when empty), its timeout in whole
+# seconds (empty, non-numeric or zero: 60)
+fcmd=${SCHED_FILL_CMD:-} ftmo=${SCHED_FILL_TIMEOUT:-}
+unset SCHED_FILL_CMD SCHED_FILL_TIMEOUT
+fill=($fcmd); [ ${#fill[@]} -gt 0 ] || fill=(python3 -I "$here/role_runs.py" fill)
+case $ftmo in '' | *[!0-9]*) ftmo=60 ;; esac
+case $ftmo in *[1-9]*) ;; *) ftmo=60 ;; esac
 
 # the unit: the first stage's scope when the units are on and systemd-run --user can make one
 unit= mmax= smax= nounit=
@@ -184,6 +196,19 @@ if [ -n "$unit" ]; then
 fi
 [ -n "$stopped" ] || group_kill
 wait "$recpid"
+# the role-run fill (C03-AC-6): once the record stage has ended and before session.rc, a worktree with a role-run file is filled
+# (out/*/*/role-runs.jsonl); the fill's output goes nowhere, and its failure or timeout is one stderr line about it
+fq=
+for f in "$wt"/out/*/*/role-runs.jsonl; do [ -f "$f" ] && fq=1 && break; done
+if [ -n "$fq" ]; then
+	timeout -k 1 "$ftmo" "${fill[@]}" "$wt" "$dir" --repo "${NOODLEBOT_FORGE_REPO:-}" </dev/null >/dev/null 2>&1
+	frc=$?
+	case $frc in
+	0) ;;
+	124 | 137) echo "run-session.sh: the role-run fill timed out after $ftmo s (exit $frc), the record is left as it was" >&2 ;;
+	*) echo "run-session.sh: the role-run fill failed (exit $frc), the record is left as it was" >&2 ;;
+	esac
+fi
 rm -f "$pf" "$fifo"
 [ -z "$tmpmade" ] || [ "$tmpd" != "$dir/tmp" ] || rm -rf "$tmpd"
 echo "$rc" >"$dir/session.rc.tmp" && mv "$dir/session.rc.tmp" "$dir/session.rc"
