@@ -45,3 +45,67 @@ s19desc() {
 	done
 	return 1
 }
+
+# ---- slice D rework (loop-s19-error2.test.sh): a session that recovered is no provider error; a node's feedback session is infrastructure
+#   s19recovered FILE                 a session script: a start, a provider_error (server, from an API retry), then work (text, a tool and its
+#                                     result) and a successful result: the session recovered
+#   s19tr ROOT NAME                   a triage unit of issue #7 as a restarted loop finds it (state/NAME/issue/7): its session's pid gone, rc 0, its
+#                                     log a start, a provider_error, a text and a successful result (profile a, starts 1); its worktree
+#                                     worktrees/NAME/issue-7; the fake forge $T06/fk/NAME with the issue #7 labelled `noodlebot`
+#   s19tr_labels NAME                 the labels of issue #7 in that forge, one line
+#   s19fb ROOT NAME                   s19strand ... perr, as the unit of a node's FEEDBACK session: session.kind feedback, a FEEDBACK.md for PR #30, its
+#                                     branch on origin (the forge's repo.git), so that a restart can start the feedback session again
+s19recovered() {
+	{
+		printf '%s\n' '{"t":null,"type":"start","session":"sess-s19"}'
+		printf '%s\n' '{"t":null,"type":"provider_error","kind":"server","retry":null}'
+		printf '%s\n' '{"t":null,"type":"text","text":"Back at work.","subagent":false}'
+		printf '%s\n' '{"t":null,"type":"tool","id":"toolu_r1","name":"Bash","text":"make test","label":"make test","subagent":false,"background":false,"delay":null,"desc":null}'
+		printf '%s\n' '{"t":null,"type":"tool_result","id":"toolu_r1","subagent":false,"bg_id":null}'
+		printf '%s\n' '{"t":null,"type":"result","subtype":"success","text":"Done.","cost":0.4,"turns":4,"limit":false,"cost_basis":"reported"}'
+	} >"$1"
+}
+s19tr() {
+	local root=$1 n=$2 clone=$1/repos/$2 d=$1/state/$2/issue/7 p now f=$T06/fk/$2
+	now=$(date +%s)
+	mkdir -p "$root/worktrees/$n" "$f" "$d"
+	[ -d "$clone" ] || git clone -q "$s19remote" "$clone"
+	git -C "$clone" worktree add -q --detach "$root/worktrees/$n/issue-7" origin/main
+	git clone -q --bare "$s19remote" "$f/repo.git"
+	python3 -I - "$f" <<'PY'
+import json, os, sys
+f = sys.argv[1]
+bot = {"login": "noodlebot[bot]", "is_bot": True, "is_owner": False}
+iss = {"number": 7, "title": "an issue", "body": "", "state": "open", "labels": ["noodlebot"], "is_pr": False, "author": bot,
+       "created_at": "2026-06-01T08:00:00Z"}
+for name, data in (("forge", {"owner": "owner", "name": "repo", "private": False, "default_branch": "main", "bot": "noodlebot[bot]"}),
+                   ("prs", []), ("issues", [iss]), ("comments", {}), ("labels", [{"name": "noodlebot", "color": "000000", "description": ""}])):
+    with open(os.path.join(f, name + ".json"), "w") as fh:
+        json.dump(data, fh)
+PY
+	echo a >"$d/profile"
+	printf 'fake\n' >"$d/harness"
+	{
+		printf '%s\n' '{"t":null,"type":"start","session":"sess-s19","profile":"a"}'
+		printf '%s\n' '{"t":null,"type":"provider_error","kind":"server","retry":null}'
+		printf '%s\n' '{"t":null,"type":"text","text":"Back at work.","subagent":false}'
+		printf '%s\n' '{"t":null,"type":"result","subtype":"success","text":"Done.","cost":0.4,"turns":4,"limit":false,"cost_basis":"reported"}'
+	} | tee "$d/events.jsonl" >"$d/session.jsonl"
+	touch -d "@$((now - 60))" "$d/events.jsonl" "$d/session.jsonl"
+	echo 1 >"$d/starts"
+	sh -c 'exit 0' &
+	p=$!
+	wait "$p"
+	echo "$p" >"$d/session.pid"
+	echo 0 >"$d/session.rc"
+}
+s19tr_labels() { python3 -I -c 'import json, sys
+print(" ".join(sorted(next(i for i in json.load(open(sys.argv[1] + "/issues.json")) if i["number"] == 7)["labels"])))' "$T06/fk/$1"; }
+s19fb() {
+	local root=$1 n=$2 wt=$1/worktrees/$2/N01 d=$1/state/$2/node/N01 clone=$1/repos/$2
+	s19strand "$root" "$n" perr none
+	echo feedback >"$d/session.kind"
+	printf 'PR: 30\nkind: comment\nurl: fake://owner/repo/issues/30#c9\n\nPlease change the name.\n' >"$d/FEEDBACK.md"
+	git -C "$wt" push -q "$T06/fk/$n/repo.git" node/N01-first &&
+		git -C "$clone" remote set-url origin "$T06/fk/$n/repo.git" && git -C "$clone" fetch -q origin
+}
