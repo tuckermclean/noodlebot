@@ -79,6 +79,7 @@ TESTS = \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t07.test.sh \
 	scheduler/loop-t07-order.test.sh \
+	scheduler/preempt.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
 	scheduler/loop-t05-adopt.test.sh \
