@@ -420,10 +420,11 @@ def removed_lines(patch):
     return out
 
 
-def checks_md(clone, base, mb, head, patch):
-    """checks.md (S16-AC-2): the informational section `### frozen-line count`. The count is the `-` lines of the diff (patch)
-    in the files under the frozen paths of the base tip's AGENTS.md (never the head's), 0 for a PR that changes only spec files,
-    and `unreadable` with a line naming the cause when the base names no frozen paths."""
+def checks_md(clone, base, mb, head):
+    """checks.md (S16-AC-2): the informational section `### frozen-line count`. The count is the `-` lines of the hunks of a diff
+    made here without rename detection (not diff.patch, which keeps it for GitHub's own diff), in the files under the frozen paths
+    of the base tip's AGENTS.md (never the head's), so a frozen file renamed away counts all its lines. 0 for a PR that changes
+    only spec files, and `unreadable` with a line naming the cause when the base names no frozen paths."""
     try:
         agents = git(clone, "show", base + ":AGENTS.md").decode("utf-8", "replace")
     except PrepareError:
@@ -438,6 +439,7 @@ def checks_md(clone, base, mb, head, patch):
         if paths is None:
             line = "frozen-line count: unreadable\nthe base's AGENTS.md names no frozen paths\n"
         else:
+            patch = git(clone, "diff", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", mb, head)
             removed = removed_lines(patch.decode("utf-8", "surrogateescape"))
             line = "frozen-line count: %d\n" % sum(n for p, n in removed.items() if frozen_match(p, paths))
     return "### frozen-line count\n\n" + line
@@ -617,13 +619,15 @@ def make_job(a, sha, p, made):
     base = fetch(clone, url, "refs/heads/" + (pr.get("base") or ""), refs + "/base")
     mb = git(clone, "merge-base", head, base).decode("utf-8").strip()
     addressed = os.path.join(os.path.dirname(job), "addressed")  # S/review/N/addressed: the thread ids post answered, one a line
+    # diff.patch keeps rename detection (-M, so that git config cannot turn it off): it is GitHub's own diff, and draft and post
+    # anchor inline comments only inside its hunks (a comment outside them makes GitHub refuse the whole review).
     texts = {"pr.md": pr_markdown(pr),
-             "diff.patch": git(clone, "diff", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", mb, head),
+             "diff.patch": git(clone, "diff", "--no-color", "--no-ext-diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", mb, head),
              "commits.txt": git(clone, "log", "--reverse", "--format=%H %s", "%s..%s" % (mb, head)),
              "discussion.md": discussion(fg, a.number),
              "ci.json": json.dumps(ci_json(fg, head), indent=2) + "\n",
              "prior.json": json.dumps(prior_json(fg, a.number, addressed), indent=2) + "\n"}
-    texts["checks.md"] = checks_md(clone, base, mb, head, texts["diff.patch"])
+    texts["checks.md"] = checks_md(clone, base, mb, head)
     with open(os.path.join(HERE, "unattended-review.md"), "rb") as f:
         prompt = f.read().decode("utf-8").replace("{job}", job).replace("{worktree}", wt)
     made.append(("worktree", wt))
