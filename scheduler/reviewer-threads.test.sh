@@ -325,5 +325,44 @@ print("%d/%s" % (n, ",".join(sorted(toks))))' "$d/world/calls.jsonl")
 eq "S16-AC-5: the GitHub backend: a reply and a resolve call, each with the reviewer's marker token and no other" "$tw" "2/$REVTOK"
 eq "S16-AC-5: the GitHub backend: no other marker token is in a gh call" "$(grep -cF -e "$DEFTOK" -e "$CALLERTOK" "$d/world/calls.jsonl")" 0
 
+# --- S16-AC-5 (failure paths): an addressed open thread whose resolve fails: replied, not in addressed, exit 1 ------------------------
+thcase resolve-fails 50 "$ADDR1" T1:401:0:-
+"$real_py" -I -c 'import json,sys
+p = sys.argv[1] + "/forge.json"
+f = json.load(open(p))
+f["capabilities"] = ["pin", "site", "visibility"]   # resolve_threads off: pr resolve-thread is refused (CapabilityOff)
+json.dump(f, open(p, "w"))' "$d/world"
+post 50 "$SHA"
+eq "S16-AC-5: a failing resolve: exit 1, one stderr line" "$rc/$(wc -l <"$d/err" | tr -d ' ')" "1/1"
+eq "S16-AC-5: a failing resolve: the review stays posted and recorded" "$(v n50)/$(v rec_outcome)" "1/posted"
+eq "S16-AC-5: a failing resolve: the thread was replied to once and stays open" "$(v nreply)/$(v replies)/$(v world)" "1/$REPLY1/T1=0"
+eq "S16-AC-5: a failing resolve: its id is not in addressed" "$(v addressed)" "<none>"
+eq "S16-AC-5: a failing resolve: record.json lists it as replied and not resolved" "$(v rec_threads)" '{"replied": ["T1"], "resolved": []}'
+
+# --- S16-AC-5 (failure paths): an outstanding thread resolved by someone the forge does not name: `unknown`, still a line -------------
+thcase out-unknown 50 '[{"id":"T4","status":"outstanding"}]' T4:411:1:-::src/b.c:77
+post 50 "$SHA"
+eq "S16-AC-5: outstanding thread resolved by nobody named: posted" "$rc/$(cat "$d/out")" "0/posted"
+has "S16-AC-5: outstanding thread resolved by nobody named: the line names unknown" "$d/body" \
+	"- thread resolved by unknown but still outstanding (src/b.c:77, https://example.test/pull/50#r411)"
+
+# --- S16-AC-5 (failure paths): an addressed thread the reviewer itself resolved: a reply only, no resolve call ------------------------
+thcase addr-own 50 "$ADDR1" T1:401:1:"$REV":rev
+post 50 "$SHA"
+eq "S16-AC-5: addressed thread resolved by the reviewer itself: exit 0, one reply naming the sha, no resolve call" \
+	"$rc/$(v nreply)/$(v replies)/$(v nresolve)" "0/1/$REPLY1/0"
+eq "S16-AC-5: addressed thread resolved by the reviewer itself: its id is in addressed" "$(v addressed)" "T1"
+
+# --- S16-AC-5 (failure paths): an addressed thread of prior.json that the live `pr threads` no longer lists ----------------------------
+newcase gone
+q rev "$d/rev.json" "threads=$ADDR1"
+job 50 "$SHA" "$d/rev.json"
+q prior "$jobdir" T1:401:0:-
+post 50 "$SHA"
+eq "S16-AC-5: an addressed thread missing from the live list: exit 1, one stderr line" "$rc/$(wc -l <"$d/err" | tr -d ' ')" "1/1"
+eq "S16-AC-5: an addressed thread missing from the live list: no reply and no resolve call" "$(v nreply)/$(v nresolve)" "0/0"
+eq "S16-AC-5: an addressed thread missing from the live list: not in addressed, the review stays posted and recorded" \
+	"$(v addressed)/$(v n50)/$(v rec_outcome)" "<none>/1/posted"
+
 [ "$fails" -eq 0 ] || { echo "reviewer-threads: $fails check(s) failed"; exit 1; }
 echo "reviewer-threads: all checks passed"
