@@ -160,7 +160,7 @@
 # runs at most every max(5, SCHED_HANG / 20) seconds per session, and each session's launch and log path are read once per pid.
 # A stranded PR (S19, Change 6; with profiles): a node session (not a feedback session, whose end is its feedback's) that ends rc not 0 on a hard
 # limit or a provider error, with its PR still open and no QUESTION.md, WAITING-PR or FAILED, is stranded unless the PR has a `Fresh review (<verdict>) at <sha>` first line at its head (the
-# comments are read only for such an end, once per head: <unit>/pr-review). Stranded: stopped holds the end reason ("usage limit" or
+# comments are read at such an end, once per end: <unit>/pr-review keeps the answer until the next end). Stranded: stopped holds the end reason ("usage limit" or
 # "provider error (<kind>)") although the session ended with a PR, its start is given back, and <unit>/stranded (the PR number) keeps it.
 # Its ready line (stranded_ready) starts it as a resumed session at its turn on the first eligible profile, the unit's PR and branch kept (its
 # profile switch as any other, the same worktree); with none eligible it waits with no start, one status line per streak names the PR and the
@@ -1223,8 +1223,8 @@ open_pr_of() {
 
 # pr_review_at <dir> <PR number> <head sha>: 0 when the PR has a Fresh review at its head (S19, Change 6): the first line of one of its comments is
 # `Fresh review (<verdict>) at <sha>` with <sha> (7-40 hex digits) a prefix of the head, read as report.py reads them. 1 when none does, 2 when the
-# comments cannot be read (logged to report.log). The answer is kept in <dir>/pr-review ("<PR> <head> fresh" or "... none"), and the comments are
-# read again only for another PR or head.
+# comments cannot be read (logged to report.log). The answer is kept in <dir>/pr-review ("<PR> <head> fresh" or "... none") for the ticks until the
+# next end: ended drops it at each end with a PR, so each such end reads the comments again (S19, Change 6).
 pr_review_at() {
 	local d=$1 pr=$2 head=$3 cur rc v
 	cur=$(cat "$d/pr-review" 2>/dev/null)
@@ -1287,7 +1287,7 @@ stranded_end() {
 # stranded_ready: sets sready to the stranded nodes' lines in ready.py's form ("<ID> <name>", and a third word followup for a follow-up), the
 # nodes this tick may start as resumed sessions (S19, Change 6). A marker is dropped when its node has a session running, its PR is no longer open,
 # or the node has a question, a WAITING-PR or FAILED (its ready line would not start it); when its PR has a Fresh review at its head (pr_review_at
-# reads the comments again only for a new head). A failed read keeps the marker and starts nothing this tick.
+# answers from the end's read, see there). A failed read keeps the marker and starts nothing this tick.
 declare -A strd_said=()   # the stranded nodes waiting for an inference profile: one status line per streak (unset when they start or are not stranded)
 stranded_ready() {
 	local f d id pr head name fu
@@ -1333,7 +1333,7 @@ record_stop() {
 }
 
 # ended <dir> <saw>: a recorded session is gone; report how it ended and clear its pid file. The end's checks share one answer to limit_exit
-# (lim_dir), and the session's stuck_check cache goes (a pid can be taken again by a later session).
+# (lim_dir), and the session's stuck_check cache goes (a pid can be taken again by a later session); a PR's end drops pr-review too (S19, Change 6).
 ended() {
 	local rc_ended
 	unset "sc_pid[$1]" "sc_launch[$1]" "sc_hang[$1]" "sc_log[$1]"
@@ -1387,7 +1387,7 @@ ended_body() {
 	if [ -e "$d/FAILED" ]; then record_stop "$d" "$rc"; say "$saw; session $id ended (rc $rc)$oo, held by FAILED"
 	elif [ -e "$d/QUESTION.md" ]; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) with QUESTION.md"
 	elif [ -e "$d/WAITING-PR" ]; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) waiting for spec PR #$(cat "$d/WAITING-PR")"
-	elif has_pr "$d" "$id"; then rm -f "$d/stopped" "$d/stranded"; stranded_end "$d" "$id" "$rc" "$saw" || say "$saw; session $id ended (rc $rc) with a PR"
+	elif has_pr "$d" "$id"; then rm -f "$d/stopped" "$d/stranded" "$d/pr-review"; stranded_end "$d" "$id" "$rc" "$saw" || say "$saw; session $id ended (rc $rc) with a PR"
 	elif bg_cut_off "$d"; then
 		record_stop "$d" "$rc"
 		not_counted "$d"
