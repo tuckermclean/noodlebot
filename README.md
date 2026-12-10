@@ -211,6 +211,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SPEND_RESERVE_USD` | `1.00` | Profile key: the reservation each admitted session makes, released when its result settles its actual cost. |
 | `MAX_SESSIONS` | none | Profile key: the most sessions running under the profile at once, across every repository. |
 | `COOLDOWN` | `300` | Profile key: seconds the profile stays out of use after a provider error. |
+| `QUALIFIED` | unset (unqualified) | Profile key, for the [local profile](#local-inference): `1` marks it qualified, which is set only after the owner accepts its recorded real workload. Any other value, or none, leaves it unqualified: infrastructure support, not the independence baseline. |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
 | label `noodlebot-priority` | none | Not a variable: the owner's label on an issue orders that issue's units (triage, nodes, feedback, updates) ahead of the others, and they respect the throttle: while it holds for any reason (the 5-hour projection, the 7-day pace, or a rejected window) they wait, with one status line per wait. The API mark does the same. With `SCHED_RAMP=0` priority changes nothing. |
 | label `noodlebot-priority-no-throttle` | none | Not a variable: the owner's override. It lets that issue's units start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace), ahead of the `noodlebot-priority` ones. It passes the soft holds only, never a hard hold (a rejected window, the 5-hour `allowed_warning` hold, or an unknown reading), `SCHED_MAX` or the machine budget. Create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`. |
@@ -309,6 +310,43 @@ a session already running is never cut off, though it may spend more than its re
 is a different number, recorded beside the budget with `scheduler/capacity.py provider --profile <name> --cap <usd>` (or
 `--balance <usd>` for the balance); a cap or balance below the admission budget makes the profile ineligible. The provider's
 own limit is the only hard one, and the report and `scheduler/status.sh` label which of the two numbers is which.
+
+## Local inference
+
+A local Anthropic-compatible inference server, on this machine or one the owner runs, can be a profile like the ones in
+[Inference profiles](#inference-profiles). Its sessions go through the existing Claude Code backend, with no commercial
+quota behind them. The profile stays off until the owner enables it: it is not in `SCHED_PROFILES` by default. The owner
+adds `local` to that comma-separated list to enable it; failover tries the listed profiles in order, so the position of
+`local` is the owner's choice.
+
+Its file is `~/.config/noodlebot/profiles/local` (mode 0600), with the keys of the profile table above:
+
+    # ~/.config/noodlebot/profiles/local (mode 0600)
+    BASE_URL=http://127.0.0.1:<port>
+    AUTH=none
+    MODEL=<the server's model>
+    MODEL_HAIKU=<the server's model>
+    MODEL_SONNET=<the server's model>
+    MODEL_OPUS=<the server's model>
+    METERED=0
+
+`BASE_URL` is the endpoint: an Anthropic-compatible one, reachable on this machine. `AUTH=none` sends no credential, for a
+server that checks none. `AUTH=api-key` with a `TOKEN_FILE` sends a local key from a file outside any repository instead.
+`MODEL`, `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS` name the server's models; a missing tier alias falls back to
+`MODEL`. `METERED=0` says the profile bills nothing, so no admission budget holds it. Leave `HARNESS` unset, so its sessions
+use the existing `claude-code` harness; no separate backend exists for the profile.
+
+`AUTH=none` means that any process that can reach the endpoint can use it, with no login. Bind `BASE_URL` to this machine
+(the loopback address `127.0.0.1`), not to a network address, unless the owner means to share the server.
+
+`QUALIFIED` says whether the profile counts as the independence baseline. Leave it unset until a recorded real workload has
+run on the local endpoint: one real node on a scratch repository, built test-first with tools and ending in its PR.
+`QUALIFIED=1` is set only after the owner accepts that record. Until then the profile is unqualified.
+
+An unqualified profile is infrastructure support: it may be configured for manual use, but it is not the independence
+baseline, and the operational definition of inference independence is not met by it. The status issue's Usage section and
+`scheduler/status.sh` show `local: qualified` or `local: unqualified`, and show no local line while the profile file does
+not exist.
 
 ## Model policy
 
