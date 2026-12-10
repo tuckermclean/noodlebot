@@ -486,4 +486,20 @@ ck "C03-AC-7 triage section 4: the resolution review appends the reviewer line t
 ck "C03-AC-7 triage section 4: the line has node null" c7has "$T" 'role-runs.{0,200}node[^.]{0,30}null'
 ck "C03-AC-7 triage section 4: the line has pr the PR's number" c7has "$T" 'role-runs.{0,200}["`]pr["`][^.]{0,60}(number|<N>)'
 
+# second round (slice review): the stopped lines pinned on the JSON text, the reviewer's findings, the null slice of a
+# fresh and a resolution review, the triage label and who appends it.
+# c7stopped <file> <ERE opening a JSON line>: the text has `"outcome": "stopped"` on that line's form: right after the line's
+# closing brace (within 160 characters, before the next brace), or inside a JSON line of that kind that does not say passed
+c7stopped() {
+	c7aft "$1" "$2" '"outcome"[": ]*"stopped"' && return 0
+	LC_ALL=C grep -oiE -- "$2[^}]*" "$1" | LC_ALL=C grep -iE '"outcome"[": ]*"stopped"' | LC_ALL=C grep -qivE 'passed'
+}
+ck "C03-AC-7 the slice line's stopped form is the JSON text \"outcome\": \"stopped\" tied to the slice line" c7stopped "$R" '"kind"[": ]*"slice"'
+ck "C03-AC-7 the node line's stopped form is the JSON text \"outcome\": \"stopped\" tied to the node line" c7stopped "$R" '"kind"[": ]*"node"'
+ck "C03-AC-7 a reviewer's request_changes has its finding count in findings" c7has "$R" 'reviewer.s outcome[^.]{0,200}["`]request_changes["`][^.]{0,200}["`]findings["`]'
+ck "C03-AC-7 a fresh review has slice and attempt null" c7has "$R" 'fresh review[^.]{0,100}["`]?slice["`]?[^.]{0,40}["`]?attempt["`]?[^.]{0,40}null'
+ck "C03-AC-7 a resolution review has slice and attempt null" c7has "$R" 'resolution review[^.]{0,100}["`]?slice["`]?[^.]{0,40}["`]?attempt["`]?[^.]{0,40}null'
+ck "C03-AC-7 triage section 4: the line's label is pr-<N> resolution review <n>" c7hasf "$T" 'pr-<N> resolution review <n>'
+ck "C03-AC-7 triage section 4: the session appends the line (not the reviewer)" c7has "$T" 'session.{0,100}append'
+
 [ "$fails" -eq 0 ]
