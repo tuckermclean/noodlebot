@@ -38,8 +38,13 @@ count (the first `frozen-line count:` line of checks.md, the review's frozen_lin
 bot, the owner or the PR's author) is above 0 or unreadable without the owner's `Frozen lines approved at <SHA>` comment; a
 COMMENT dismisses the reviewer's earlier CHANGES_REQUESTED reviews. The body's first line is written here (the summary follows
 after a blank line); a line the session wrote that begins `Frozen lines approved` is defanged with `> `. --no-verdict posts the
-no-verdict COMMENT instead. Stdout is the outcome (`posted`, `no verdict`, `head moved`, `closed` or `already recorded`); an
-error is exit 1 with one line on stderr.
+no-verdict COMMENT instead. Its threads (S16-AC-5): the live `pr threads` are matched by id to the review's `threads` and to
+prior.json. Each thread marked `addressed` gets one reply `Addressed at <SHA>.` to its root comment, and is resolved unless the
+forge already resolved it; its id is appended to the job's `addressed` file (S/review/N/) once those calls succeeded, and
+record.json gets `threads` with the ids replied to and resolved. An `outstanding` thread that another author resolved is a body
+line `- thread resolved by <login> but still outstanding (<path>:<line>, <url>)`. A thread whose call fails is left out and the
+others are still handled; the review stays posted and recorded, and post exits 1 with one line on stderr. Stdout is the outcome
+(`posted`, `no verdict`, `head moved`, `closed` or `already recorded`); an error is exit 1 with one line on stderr.
 """
 import argparse
 import codecs
@@ -1094,10 +1099,11 @@ def link(repo, head, path, line):
     return "%s/blob/%s/%s#L%d" % (repo, head, urllib.parse.quote(path, safe="/"), line)
 
 
-def compose(fg, rev, head, first, diff):
+def compose(fg, rev, head, first, diff, thread_lines=()):
     """(the body, the inline comments) of the review rev at head: the first line, a blank line, the summary, a blank line, then one
-    line per finding that is not inline (linked at head when it has a path and a line) and one per `ci` entry. A finding on a diff
-    line (not outside_diff) is an inline comment on the RIGHT side, its body `<severity>: <body>`."""
+    line per finding that is not inline (linked at head when it has a path and a line), the thread_lines (the outstanding threads
+    another author resolved, S16-AC-5) and one per `ci` entry. A finding on a diff line (not outside_diff) is an inline comment on
+    the RIGHT side, its body `<severity>: <body>`."""
     inline, lines, repo = [], [], None
     for f in rev.get("findings", []):
         sev, path, line = str(f.get("severity")), f.get("path"), f.get("line")
@@ -1110,6 +1116,7 @@ def compose(fg, rev, head, first, diff):
             repo = repo or fg.repo_url(kind="repo")
             item += " (%s:%d, %s)" % (flatten(path), line, link(repo, head, path, line))
         lines.append(item)
+    lines.extend(thread_lines)
     for e in rev.get("ci", []):
         lines.append("- %s: run %s, job %s: %s" % (flatten(e.get("check")), flatten(e.get("run")), flatten(e.get("job")),
                                                 flatten(e["reason"])))
@@ -1122,9 +1129,83 @@ def compose(fg, rev, head, first, diff):
     return "\n\n".join(parts) + "\n", inline
 
 
+# --- the threads of a review (S16-AC-5): read live before the post, answered after it
+
+def read_prior(job):
+    """The job's prior.json (prepare wrote it): its entries that have a thread id; [] when there is no such file. PostError when
+    the file does not read as a list: nothing is posted on a guess about the threads."""
+    path = os.path.join(job, "context", "prior.json")
+    if not os.path.lexists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            prior = json.load(f)
+    except (OSError, ValueError, RecursionError) as e:
+        raise PostError("%s does not read as JSON (%s): nothing posted" % (path, e))
+    if not isinstance(prior, list):
+        raise PostError("%s is not a list: nothing posted" % path)
+    return [t for t in prior if isinstance(t, dict) and isinstance(t.get("id"), str)]
+
+
+def marks_of(rev):
+    """[(thread id, status)] of the review's `threads` entries in their order (draft has checked them against prior.json)."""
+    entries = rev.get("threads") if isinstance(rev.get("threads"), list) else []
+    return [(t["id"], t["status"]) for t in entries
+            if isinstance(t, dict) and isinstance(t.get("id"), str) and t.get("status") in ("addressed", "outstanding")]
+
+
+def outstanding_lines(marks, prior, live, login):
+    """The body lines of the outstanding threads that another author resolved: `- thread resolved by <login> but still outstanding
+    (<path>:<line>, <url>)`, the login `unknown` when the forge names none. A thread the reviewer's login resolved has no line,
+    nor has one that is not live or not in prior.json."""
+    by_id = {t["id"]: t for t in prior}
+    out = []
+    for tid, status in marks:
+        p, lv = by_id.get(tid), live.get(tid)
+        if status == "outstanding" and p is not None and lv is not None and lv["resolved"] and lv["resolved_by"] != login:
+            out.append("- thread resolved by %s but still outstanding (%s:%s, %s)" % (
+                flatten(lv["resolved_by"] or "unknown"), flatten(p.get("path") or "?"), p.get("line") or "?",
+                flatten(p.get("url") or "?")))
+    return out
+
+
+def answer_threads(fg, number, head, job, marks, prior, live):
+    """The reply to each addressed thread of the review: `Addressed at <head>.` to its root comment, then a resolve when the live
+    thread is open. Its id is appended to the job's sibling file `addressed` once those calls succeeded. A thread whose call fails
+    is left out and the others are still handled. Returns (replied ids, resolved ids, [(thread id, what failed)])."""
+    by_id = {t["id"]: t for t in prior}
+    replied, resolved, failed = [], [], []
+    for tid, status in marks:
+        if status != "addressed" or tid not in by_id:
+            continue
+        if tid not in live:
+            failed.append((tid, "not a thread of the PR"))
+            continue
+        try:
+            fg.pr_reply(number=number, to=by_id[tid].get("comment"), body="Addressed at %s." % head)
+        except forge.ForgeError as e:
+            failed.append((tid, "reply: %s" % one_line(e)))
+            continue
+        replied.append(tid)
+        if not live[tid]["resolved"]:
+            try:
+                fg.pr_resolve_thread(thread=tid)
+            except forge.ForgeError as e:
+                failed.append((tid, "resolve: %s" % one_line(e)))
+                continue
+            resolved.append(tid)
+        try:
+            with open(os.path.join(os.path.dirname(job), "addressed"), "a", encoding="utf-8") as f:
+                f.write(tid + "\n")
+        except OSError as e:
+            failed.append((tid, "addressed file: %s" % one_line(e)))
+    return replied, resolved, failed
+
+
 def post(a):
-    """post N SHA: posts the job's review at SHA once (or the no-verdict COMMENT with --no-verdict), records it, and prints the
-    outcome. Nothing is posted on a head that moved, a closed PR, or a record that already holds the post."""
+    """post N SHA: posts the job's review at SHA once (or the no-verdict COMMENT with --no-verdict), records it, answers its
+    addressed threads, and prints the outcome. Nothing is posted on a head that moved, a closed PR, or a record that already
+    holds the post."""
     sha = (a.sha or "").lower()
     if not re.fullmatch(r"[0-9a-f]{4,64}", sha):
         raise PostError("%r is not a commit id" % a.sha)
@@ -1144,6 +1225,7 @@ def post(a):
         write_record(job, {"outcome": "closed"})
         print("closed")
         return 0
+    login, marks, prior, live = None, [], [], {}  # the reviewer's login and the threads of a verdict (none on --no-verdict)
     if a.no_verdict:
         event, first = "COMMENT", NO_VERDICT % head
         body, inline, rec = first + "\n", [], {"outcome": "no verdict", "verdict": None}
@@ -1151,10 +1233,13 @@ def post(a):
         rev = read_review(job)
         diff = diff_lines(read_text(os.path.join(job, "context", "diff.patch")) or "")
         event, first = decide(fg, a.number, rev, job, head, (pr.get("author") or {}).get("login"))
-        body, inline = compose(fg, rev, head, first, diff)
+        login = forge._reviewer_login()  # the reviewer's own threads, and the earlier reviews it dismisses
+        prior = read_prior(job)
+        live = {t["id"]: t for t in fg.pr_threads(number=a.number)}
+        marks = marks_of(rev)
+        body, inline = compose(fg, rev, head, first, diff, outstanding_lines(marks, prior, live, login))
         rec = {"outcome": "posted", "verdict": rev["verdict"]}
     rec.update(event=event, first_line=first)
-    login = forge._reviewer_login() if event == "COMMENT" and not a.no_verdict else None  # the earlier reviews it dismisses
     got = fg.pr_review(number=a.number, commit=head, event=event, body=body, comments=inline)
     rid = got.get("id")
     try:
@@ -1168,11 +1253,19 @@ def post(a):
         write_record(job, rec)
         raise PostError("review %s at %s is posted, but reading it back failed: %s" % (rid, head, one_line(e)))
     write_record(job, rec)
-    if login:
+    replied, resolved, failed = [], [], []
+    if not a.no_verdict:
+        replied, resolved, failed = answer_threads(fg, a.number, head, job, marks, prior, live)
+        rec["threads"] = {"replied": replied, "resolved": resolved}
+        write_record(job, rec)
+    if event == "COMMENT" and login:
         for r in reviews:
             if str(r.get("id")) != str(rid) and login_of(r) == login and r.get("state") == "CHANGES_REQUESTED":
                 fg.pr_dismiss_review(number=a.number, review=int(r["id"]), message="Superseded by the review at %s." % head)
     print(rec["outcome"])
+    if failed:
+        raise PostError("the review is posted and recorded, but these threads were not all answered: %s"
+                        % "; ".join("%s (%s)" % f for f in failed))
     return 0
 
 
