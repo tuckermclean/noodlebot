@@ -618,7 +618,7 @@ def make_job(a, sha, p, made):
     mb = git(clone, "merge-base", head, base).decode("utf-8").strip()
     addressed = os.path.join(os.path.dirname(job), "addressed")  # S/review/N/addressed: the thread ids post answered, one a line
     texts = {"pr.md": pr_markdown(pr),
-             "diff.patch": git(clone, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", mb, head),
+             "diff.patch": git(clone, "diff", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", mb, head),
              "commits.txt": git(clone, "log", "--reverse", "--format=%H %s", "%s..%s" % (mb, head)),
              "discussion.md": discussion(fg, a.number),
              "ci.json": json.dumps(ci_json(fg, head), indent=2) + "\n",
