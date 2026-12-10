@@ -121,6 +121,9 @@
 # built-in profile). A session idle by the usage limit is resumed only on its own profile: one recorded on another
 # profile than the selected one is stopped as a limit exit (its start given back) and restarts fresh on the selected
 # profile through the stopped session's resume path, with one status line naming it and both profiles (S18-AC-11).
+# The selected profile's backend (its HARNESS key; the built-in codex profile's is codex; else SCHED_HARNESS) gives the loop's
+# capability lines, preflight, process match and skill command (S26). The profile the model policy is checked under is the
+# selected one: codex when SCHED_HARNESS=codex alone selects it (S26).
 # Profile capacity (T06): with SCHED_PROFILES (the profiles to try, in order, comma separated) or SCHED_PROFILE set, capacity.py gives each
 # start its profile instead of usage.py's one hold: the throttle step asks `capacity.py select` (a plain one: a soft hold refuses; the claim
 # is released at once), while usage.py still runs each tick for usage.json (the pickup's ceiling, the report and the site read it) and its
@@ -208,7 +211,8 @@
 # line (said again only when it changes), is one status line starting housekeeping:; a failed run is no status line (its
 # stderr goes to report.log) and holds nothing.
 # Model policy (S23): ~/.config/noodlebot/models.json, when it exists (tested with -e), is checked at the start of every tick
-# by models.py check under the selected profile (SCHED_PROFILE, else anthropic). An invalid or unreadable file holds every new start of any kind (a node, a
+# by models.py check under the selected profile (SCHED_PROFILE, else codex when SCHED_HARNESS=codex alone selects it (S26), else
+# anthropic). An invalid or unreadable file holds every new start of any kind (a node, a
 # follow-up, a triage, an update, a feedback, an adoption, a resume and the pickup run) and leaves running sessions alone; one
 # status line names the file and its first problem, once per change of that problem. A valid file, or none, changes nothing.
 # With profiles (T06) a start or a resume is also checked under the profile capacity.py selected for that start (S7: launch, after the claim,
@@ -328,11 +332,13 @@ fi
 # cap_order: the profiles capacity.py chooses among (T06): the listed order (SCHED_PROFILES, each name once), else SCHED_PROFILE alone, else
 # empty, and then the loop is today's (usage.py's hold, no capacity.py). The order is written for report.py once the loop holds its lock.
 if [ "${#sp_list[@]}" -gt 0 ]; then cap_order=$(IFS=,; echo "${sp_list[*]}"); else cap_order=${SCHED_PROFILE:-}; fi
-# The selected inference profile (S18): SCHED_PROFILE, unset meaning the built-in anthropic. With SCHED_PROFILE alone the preflight above refused
-# an unknown or credential-less one (exit 2). With SCHED_PROFILES and no SCHED_PROFILE, sel_profile is anthropic, which no check here covers (the
-# per-name check covers the listed names only). Its uses: the model policy check (policy_check, the pickup run's copy) and, with no order, the
-# profile an idle session must have been recorded on to be resumed (on_profile).
-sel_profile=${SCHED_PROFILE:-anthropic}
+# The selected inference profile (S18, S26): harness.py profile prints it (SCHED_PROFILE; codex when SCHED_HARNESS=codex alone selects it; else
+# the built-in anthropic). With SCHED_PROFILE alone the preflight above refused an unknown or credential-less one (exit 2). With SCHED_PROFILES and
+# no SCHED_PROFILE, sel_profile is that default (anthropic), which no check here covers (the per-name check covers the listed names only). Its
+# uses: the model policy check (policy_check, the pickup run's copy) and, with no order, the profile an idle session must have been recorded on to
+# be resumed (on_profile).
+sel_profile=$(python3 -I -B "$nb/scheduler/harness.py" profile 2>/dev/null) || sel_profile=
+sel_profile=${sel_profile:-${SCHED_PROFILE:-anthropic}}
 # SCHED_START_TIMEOUT and SCHED_HANG (S19, Change 12): seconds. A unit session with no start event that long after its launch (default 120), and
 # one whose raw log is silent that long with no live child (default 900); a value that is no positive whole number is the default. ahdir: the auth
 # holds (S19-AC-14), one file a profile holding its credential file's mtime at the refused call (auth_held); start_ok: the sessions seen to start.
@@ -359,8 +365,10 @@ declare -A cap_said=()
 # cap_said_t holds one entry per distinct line: a small set per profile and reason, so it has no prune (an unset of a line's text would evaluate it as a subscript)
 declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
 declare -A pol_unit_said=()   # S7: pol_held's memory per unit dir: the profile and tier its held line said last (unset when the unit's check passes or its claim is not made)
-# The harness's capabilities, read once per loop start; each one lacking is said once and its feature is off.
-hname=${SCHED_HARNESS:-claude-code}
+# The harness's capabilities, read once per loop start; each one lacking is said once and its feature is off. hname is the
+# selected profile's backend (harness.py name, S26), named in the lines that say a capability is lacking.
+hname=$(python3 -I -B "$nb/scheduler/harness.py" name 2>/dev/null) || hname=
+hname=${hname:-${SCHED_HARNESS:-claude-code}}
 caps_failed=0
 caps=$(python3 -I -B "$nb/scheduler/harness.py" capabilities 2>/dev/null) || { caps='usage resume bg-wait'; caps_failed=1; }
 caps=" $(echo $caps) "

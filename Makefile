@@ -45,6 +45,7 @@ TESTS = \
 	scheduler/loop-s23-pickrole.test.sh \
 	scheduler/models-s23-secret.test.sh \
 	scheduler/models-s23-echo.test.sh \
+	scheduler/models-s26.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
@@ -274,11 +275,14 @@ TESTS = \
 	scheduler/loop-s19-stranded.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-c02.test.sh \
+	scheduler/harness-s26.test.sh \
 	scheduler/harness-s29.test.sh \
 	scheduler/loop-s25.test.sh \
+	scheduler/loop-s26.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
+	scheduler/readme-s26.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
