@@ -271,6 +271,7 @@ TESTS = \
 	scheduler/harness-s29.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
+	scheduler/loop-s27.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
