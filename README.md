@@ -184,6 +184,7 @@ repositories' builds use containers. Or run [the container](#running-it-in-a-con
    | `units` | Present (its contents do not matter): `loops.sh start` runs the tmux server in a systemd user unit, `noodlebot-loops`, so the loops outlive the login session. Without a user manager or without the file the loops run in the calling shell's session. | no |
    | `deploy-ci` | Deploy on CI instead of local tests ([How it deploys itself](#how-it-deploys-itself)). | no |
    | `gist`, `gist-token`, `site` | The status site ([Status site](#status-site)). | no |
+   | `housekeeping` | Present (its contents do not matter): the loops keep the disk in hand. At most once a day (`SCHED_HOUSEKEEP_EVERY`), and once more when the disk hold engages, one loop removes the podman images no name points at and the unused images that can be pulled again, and the `buildah*` folders older than a day in the build folder (`SCHED_BUILD_TMP`). Images built on the machine are kept, and the status issue's Disk line shows how many and their size. The image step waits while a session runs, and both steps wait while a podman or buildah process runs. Every tick the free disk is read: below `SCHED_DISK_MIN_GB` no new session starts ([Tuning](#tuning)). Without the file nothing changes. | no |
 
 3. `scheduler/loops.sh start`, then `scheduler/loops.sh status`.
 
@@ -221,6 +222,9 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `HARNESS` | unset: the profile's own harness, else `SCHED_HARNESS` | Profile key (in the profile's file, [Inference profiles](#inference-profiles)): the harness that runs the profile's sessions, `claude-code`, `codex` or `fake`. |
 | `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
+| `SCHED_DISK_MIN_GB` | `5` | **The disk hold:** below this many GB (of 10^9 bytes) free on the runtime root's filesystem, no new session starts and the status issue says why, as while the throttle holds. Running sessions go on, and an idle one at the usage limit is still resumed. `0` turns the hold off. |
+| `SCHED_HOUSEKEEP_EVERY` | `86400` | Seconds between housekeeping runs (the `housekeeping` file in [Setting it up](#setting-it-up)); a disk hold that engages starts one run. |
+| `SCHED_BUILD_TMP` | `/var/tmp` | The build folder whose `buildah*` folders housekeeping removes once they are older than a day. Empty or a relative path means `/var/tmp`. |
 | `PICKUP`, `PICKUP_RUNS`, `PICKUP_CEILING` | `1`, `12`, `90%` | The small-model step that places owner comments the log can't: on or off, runs per 5-hour window, no run above this usage. |
 
 ## Inference profiles
