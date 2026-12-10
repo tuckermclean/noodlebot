@@ -167,6 +167,122 @@ else
 	echo "SKIP: S29-AC-4: no git repository or no origin/main to diff against"
 fi
 
+echo "--- S29-AC-5: the argv keeps the sandbox and a Codex session commits, merges and fetches in a loop-made linked worktree"
+# The scratch for the real-sandbox cases is outside /tmp (a default writable root, which would hide the effect); only that
+# one mktemp directory is removed, by the trap, which replaces the one above with a list that still removes $tmp.
+s5=
+trap 'rm -rf "$tmp" "$s5"' EXIT
+cat >"$tmp/dump.py" <<'EOF'
+import json, sys
+sys.path.insert(0, sys.argv[1] + "/harnesses")
+import codex
+op, wt, st, out = sys.argv[2:6]
+if op == "start":
+    argv, env, cwd = codex.command("start", wt, st, "the prompt", st + "/no-system-prompt.md", st + "/no-plugin")
+else:
+    argv, env, cwd = codex.command("resume", wt, st, "sid-1", "the prompt")
+json.dump(argv, open(out, "w"))
+EOF
+cat >"$tmp/chk.py" <<'EOF'
+import json, os, sys
+mode, f = sys.argv[1:3]
+argv = json.load(open(f))
+rp = os.path.realpath
+adds = [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir" and i + 1 < len(argv)]
+if mode == "flags":
+    i = argv.index("--sandbox")
+    assert argv[i + 1] == "workspace-write", argv[i + 1]
+    for bad in ("danger-full-access", "--dangerously-bypass-approvals-and-sandbox", "--yolo"):
+        assert not any(bad in a for a in argv), bad
+elif mode == "order":
+    assert argv[-3] == "resume" and argv[-2] == "sid-1", argv[-3:]
+    assert adds and all(i < len(argv) - 3 for i, a in enumerate(argv) if a == "--add-dir")
+elif mode in ("has", "only"):
+    state = rp(sys.argv[3])
+    got = set(rp(a) for a in adds) - {state}
+    want = set(rp(a) for a in sys.argv[4:])
+    assert state in set(rp(a) for a in adds), "the state dir is not an --add-dir"
+    if mode == "has":
+        assert want <= got, "missing %s; the argv's --add-dir values: %s" % (sorted(want - got), adds)
+    else:
+        assert got == want, "got %s, want %s" % (sorted(got), sorted(want))
+elif mode == "profile":
+    state = rp(sys.argv[3])
+    paths = []
+    for a in adds:
+        if rp(a) != state and a not in paths:
+            paths.append(a)
+    print("{" + ",".join('"%s"="write"' % a for a in paths) + "}")
+EOF
+g5=$tmp/g5
+st5=$tmp/g5state
+mkdir -p "$g5" "$st5"
+gq() { git -c user.email=t@t -c user.name=t -c init.defaultBranch=main "$@"; }
+# a plain clone with one commit, a linked worktree made by git worktree add, a non-git directory
+gq init -q "$g5/plain" && : >"$g5/plain/a" && gq -C "$g5/plain" add a && gq -C "$g5/plain" commit -qm one
+gq init -q "$g5/clone" && : >"$g5/clone/a" && gq -C "$g5/clone" add a && gq -C "$g5/clone" commit -qm one
+gq -C "$g5/clone" worktree add -q -b feat "$g5/wt"
+mkdir -p "$g5/nogit"
+ck "S29-AC-5: set-up: the linked worktree's own git dir is <clone>/.git/worktrees/wt" test -d "$g5/clone/.git/worktrees/wt"
+for op in start resume; do
+	j=$tmp/argv-$op.json
+	if python3 -I "$tmp/dump.py" "$src" "$op" "$g5/wt" "$st5" "$j" 2>"$tmp/dump.err"; then
+		ck "S29-AC-5: a $op's argv keeps --sandbox workspace-write and holds none of danger-full-access, --dangerously-bypass-approvals-and-sandbox, --yolo" \
+			python3 -I "$tmp/chk.py" flags "$j"
+		ck "S29-AC-5: a $op's argv in a linked worktree adds the clone's git common dir with --add-dir" \
+			python3 -I "$tmp/chk.py" has "$j" "$st5" "$g5/clone/.git"
+		ck "S29-AC-5: a $op's argv in a linked worktree adds the worktree's own git dir <clone>/.git/worktrees/wt with --add-dir" \
+			python3 -I "$tmp/chk.py" has "$j" "$st5" "$g5/clone/.git/worktrees/wt"
+	else
+		fail "S29-AC-5: could not build a $op's argv with codex.command"; head -n 4 "$tmp/dump.err" | sed 's/^/    /'
+	fi
+done
+ck "S29-AC-5: a resume's --add-dir options come before 'resume <id> <prompt>', which stays last" \
+	python3 -I "$tmp/chk.py" order "$tmp/argv-resume.json"
+python3 -I "$tmp/dump.py" "$src" start "$g5/plain" "$st5" "$tmp/argv-plain.json" 2>/dev/null
+ck "S29-AC-5: in a plain clone the argv keeps --sandbox workspace-write and adds the git dir (the common dir) with --add-dir" \
+	sh -c 'python3 -I "$1" flags "$2" && python3 -I "$1" has "$2" "$3" "$4"' sh "$tmp/chk.py" "$tmp/argv-plain.json" "$st5" "$g5/plain/.git"
+python3 -I "$tmp/dump.py" "$src" start "$g5/nogit" "$st5" "$tmp/argv-nogit.json" 2>/dev/null
+ck "S29-AC-5: in a directory that is no git repository the argv has no --add-dir but the state dir's" \
+	sh -c 'python3 -I "$1" flags "$2" && python3 -I "$1" only "$2" "$3"' sh "$tmp/chk.py" "$tmp/argv-nogit.json" "$st5"
+
+# The real sandbox, no model call and no login: codex sandbox with a profile whose writable paths are the argv's git paths.
+if command -v codex >/dev/null 2>&1; then
+	mkdir -p "$HOME/.cache" && s5=$(mktemp -d "$HOME/.cache/s29-test.XXXXXX") && [ -d "$s5" ] || s5=
+fi
+if ! command -v codex >/dev/null 2>&1; then
+	echo "SKIP: S29-AC-5: codex is not on PATH; the PR's rerun is its evidence"
+elif [ -z "$s5" ]; then
+	fail "S29-AC-5: no scratch directory under \$HOME/.cache for the sandbox cases"
+else
+	gq init -q --bare "$s5/origin.git"
+	gq init -q "$s5/clone" && : >"$s5/clone/a" && gq -C "$s5/clone" add a && gq -C "$s5/clone" commit -qm one
+	gq -C "$s5/clone" remote add origin "$s5/origin.git" && gq -C "$s5/clone" push -q origin main
+	gq -C "$s5/clone" worktree add -q -b feat "$s5/wt"
+	gq clone -q "$s5/origin.git" "$s5/other" && : >"$s5/other/b" && gq -C "$s5/other" add b && gq -C "$s5/other" commit -qm two \
+		&& gq -C "$s5/other" push -q origin main
+	python3 -I "$tmp/dump.py" "$src" start "$s5/wt" "$st5" "$tmp/argv-real.json" 2>/dev/null
+	fs5=$(python3 -I "$tmp/chk.py" profile "$tmp/argv-real.json" "$st5" 2>"$tmp/prof.err")
+	[ -n "$fs5" ] || fs5='{}'
+	sbx() { (cd "$s5/wt" && codex sandbox -P gw -C "$s5/wt" -c 'permissions.gw.extends=":workspace"' -c "permissions.gw.filesystem=$fs5" -- "$@"); }
+	denied() { ! sbx "$@"; }
+	if ! sbx touch "$s5/wt/probe" >"$tmp/probe.out" 2>&1; then
+		echo "SKIP: S29-AC-5: codex sandbox cannot run here; the PR's rerun is its evidence"
+		head -n 3 "$tmp/probe.out" | sed 's/^/    /'
+	else
+		echo "x" >"$s5/wt/f" && gq -C "$s5/wt" add f
+		ck "S29-AC-5: git commit exits 0 in the linked worktree under the sandbox the argv sets" sbx git -c user.email=t@t -c user.name=t commit -qm x
+		ck "S29-AC-5: git fetch origin exits 0 in the linked worktree under the sandbox the argv sets" sbx git fetch -q origin
+		ck "S29-AC-5: git merge --no-edit origin/main exits 0 in the linked worktree under the sandbox the argv sets" \
+			sbx git -c user.email=t@t -c user.name=t merge -q --no-edit origin/main
+		ck "S29-AC-5: a write outside the paths the argv names (the clone's working tree root) still fails under the sandbox" \
+			denied touch "$s5/clone/outside-file"
+		ck "S29-AC-5: the file that write tried to make does not exist" test ! -e "$s5/clone/outside-file"
+	fi
+fi
+rm -rf "$s5"
+s5=
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
