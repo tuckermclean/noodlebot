@@ -1,0 +1,105 @@
+{
+  "version": 2,
+  "orchestrator": {
+    "ladder": [
+      {
+        "tiers": [
+          4,
+          5
+        ],
+        "effort": "high"
+      }
+    ]
+  },
+  "triage": {
+    "ladder": [
+      {
+        "tiers": [
+          2,
+          2
+        ],
+        "effort": "medium"
+      }
+    ]
+  },
+  "pickup": {
+    "ladder": [
+      {
+        "tiers": [
+          2,
+          2
+        ],
+        "effort": "medium"
+      }
+    ]
+  },
+  "tester": {
+    "ladder": [
+      {
+        "tiers": [
+          4,
+          5
+        ],
+        "effort": "high"
+      }
+    ]
+  },
+  "slice_reviewer": {
+    "ladder": [
+      {
+        "tiers": [
+          4,
+          5
+        ],
+        "effort": "high"
+      }
+    ]
+  },
+  "final_reviewer": {
+    "ladder": [
+      {
+        "tiers": [
+          5,
+          5
+        ],
+        "effort": "high"
+      }
+    ]
+  },
+  "implementer": {
+    "ladder": [
+      {
+        "tiers": [
+          2,
+          2
+        ],
+        "effort": "medium"
+      },
+      {
+        "tiers": [
+          4,
+          4
+        ],
+        "effort": "high"
+      },
+      {
+        "tiers": [
+          5,
+          7
+        ],
+        "effort": "high"
+      }
+    ]
+  },
+  "difficult": {
+    "ladder": [
+      {
+        "tiers": [
+          5,
+          6
+        ],
+        "effort": "high"
+      }
+    ]
+  }
+}
