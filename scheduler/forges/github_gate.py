@@ -114,12 +114,13 @@ def _app_id(self, path):
 
 
 def branch_protection(self, branch, app=None):
-    """What a branch requires before a merge: `required_checks` (each {context, app_id, app}: app_id is the integration id the check
-    must come from, null for any source; app is the slug `app` names when that is the App of the id, null for another App, any source
-    or no `app`, "unknown" when the App's id cannot be read), `required_approvals` and `dismiss_stale` (from the branch's active rules
-    on every page: the largest approval count of the pull_request rules, and true when one of them dismisses on a push), and the
-    repository's `allow_auto_merge` and `allow_squash_merge`. A part the token may not read (the rules: 403; the settings: 403) is
-    "unknown"; any other failure is a failed call."""
+    """What a branch requires before a merge: `required_checks` (each {context, app_id, app}, one per (context, app_id) pair of the
+    branch's active rules, in the order each pair first appears: app_id is the integration id the check must come from, null for any
+    source; app is the slug `app` names when that is the App of the id, null for another App, any source or no `app`, "unknown" when
+    the App's id cannot be read), `required_approvals` and `dismiss_stale` (from the branch's active rules on every page: the largest
+    approval count of the pull_request rules, and true when one of them dismisses on a push), and the repository's
+    `allow_auto_merge` and `allow_squash_merge` (each "unknown" when the answer omits it, as GitHub does without push access). A part
+    the token may not read (the rules: 403; the settings: 403) is "unknown"; any other failure is a failed call."""
     rules_path = self._r("/rules/branches/%s?per_page=100" % _seg(branch, "branch"))
     app_path = None if app is None else "apps/%s" % _seg(app, "app")  # both values are checked before any request
     out = {"required_checks": "unknown", "required_approvals": "unknown", "dismiss_stale": "unknown",
@@ -130,12 +131,16 @@ def branch_protection(self, branch, app=None):
         if e.status != 403:
             raise
     else:
-        checks, approvals, dismiss = [], 0, False
+        checks, approvals, dismiss, seen = [], 0, False, set()
         for r in rules:
             params = r.get("parameters") or {}
             if r.get("type") == "required_status_checks":
-                checks += [{"context": c.get("context"), "app_id": c.get("integration_id")}
-                           for c in params.get("required_status_checks") or []]
+                for c in params.get("required_status_checks") or []:
+                    # a (context, app id) pair is one requirement: the same pair again, in another rule, is dropped
+                    pair = (c.get("context"), c.get("integration_id"))
+                    if pair not in seen:
+                        seen.add(pair)
+                        checks.append({"context": pair[0], "app_id": pair[1]})
             elif r.get("type") == "pull_request":
                 approvals = max(approvals, params.get("required_approving_review_count") or 0)
                 dismiss = dismiss or params.get("dismiss_stale_reviews_on_push") is True
