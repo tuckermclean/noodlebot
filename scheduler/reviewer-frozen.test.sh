@@ -281,5 +281,50 @@ if [ "$rc" -eq 0 ] && [ "$nl" -eq 1 ] && [ "$cnt" = unreadable ] && grep -qF "th
 	pass "S16-AC-2: a base without any AGENTS.md and a non-spec PR give 'frozen-line count: unreadable', the line naming it, and prepare exits 0"
 else fail "S16-AC-2: a base without any AGENTS.md and a non-spec PR give 'frozen-line count: unreadable', the line naming it, and prepare exits 0 (rc=$rc, $nl count lines, value '$cnt': $(head -n 1 "$G/p.err"))"; fi
 
+# ---- more cases (S16-AC-2, S16-AC-6): a frozen file renamed away. The count is U05's kind (a) form, `git diff <merge-base>..<head>
+# -- <frozen paths>`, in which a rename is a deletion of the old file (every line removed) plus an addition of the new one;
+# diff.patch is made with rename detection, so a rename shows no `-` line (or only the edited ones) and must not be counted from it.
+# r1: sub/b.test.sh (3 lines) renamed out of the frozen paths, content unchanged -> 3
+br r1 main
+g mv sub/b.test.sh sub/b.sh.off
+cm 'r1'
+# r2: a.test.sh (6 lines) renamed to another frozen path, content unchanged -> 6 (the new file is an addition)
+br r2 main
+g mv a.test.sh z.test.sh
+cm 'r2'
+# r3: a.test.sh (6 lines) renamed out of the frozen paths with one line edited -> 6 (the old file's lines; the new content is an addition)
+br r3 main
+g mv a.test.sh a.sh.off
+printf 'l1\nL2\nl3\nl4\nl5\nl6\n' >"$w/a.sh.off"
+cm 'r3'
+g push -q "$bare" --all 2>/dev/null
+for b in r1 r2 r3; do
+	git -C "$bare" rev-parse -q --verify "refs/heads/$b" >/dev/null || { echo "FAIL: the git world was not made ($b)"; exit 1; }
+done
+: >"$G/prs3.tsv"
+n=40
+for b in r1 r2 r3; do
+	n=$((n + 1))
+	printf '%s\t%s\t%s\t%s\n' "$n" "$b" main "$(git -C "$bare" rev-parse "refs/heads/$b")" >>"$G/prs3.tsv"
+	eval "N_$b=$n"
+done
+"$real_py" -I - "$G/world" "$G/prs3.tsv" <<'PY'
+import json, os, sys
+world, tsv = sys.argv[1:3]
+OWNER = {"login": "acme", "is_bot": False, "is_owner": True}
+pj = os.path.join(world, "prs.json")
+prs = json.load(open(pj))
+for line in open(tsv):
+    n, head, base, sha = line.rstrip("\n").split("\t")
+    prs.append({"number": int(n), "title": "PR " + head, "body": "body of " + head, "state": "open", "head": head, "head_sha": sha,
+                "base": base, "author": OWNER, "mergeable": "MERGEABLE", "created_at": "2026-05-03T10:00:00Z", "merged_at": None,
+                "closed_at": None, "draft": False, "fork": False})
+with open(pj, "w") as f:
+    json.dump(prs, f)
+PY
+expect r1 3 "a frozen file renamed out of the frozen paths, content unchanged, counts all its 3 lines"
+expect r2 6 "a frozen file renamed to another frozen path, content unchanged, counts all its 6 lines"
+expect r3 6 "a frozen file renamed out of the frozen paths with one line edited counts all its 6 lines"
+
 [ "$fails" -eq 0 ] || exit 1
 echo "reviewer-frozen.test.sh: all passed"
