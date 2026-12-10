@@ -26,6 +26,8 @@ pyc_setup
 . "$fakegh_lib/report-sessions.sh"
 . "$fakegh_lib/capacity-t06.sh"
 TZ=UTC; export TZ
+# the report's Deployed line shows HEAD's subject of $NOODLEBOT_LIVE (else of the real checkout): a folder that is no checkout, so it reads unknown
+NOODLEBOT_LIVE=$tmp/nolive; export NOODLEBOT_LIVE
 ustatus_init
 s21=$tmp/S21
 mkdir -p "$s21"
@@ -122,6 +124,23 @@ ok "S21-AC-7 (status.sh, QUALIFIED=0): it prints local: unqualified" SL c0 '(^|[
 ok "S21-AC-7 (status.sh, QUALIFIED=yes): it prints local: unqualified" SL cy '(^|[[:space:]])local: unqualified'
 ok "S21-AC-7 (status.sh, no profile file): it prints no local: line" sh -c "grep -q '^loop:' '$s21/status-d' && ! grep -qE 'local: (un)?qualified' '$s21/status-d'"
 ok "S21-AC-7 (status.sh): its local line repeats no endpoint, token path or model of the profile file" sh -c "grep -qE 'local: (un)?qualified' '$s21/status-a' && ! grep -qiE '$SECRETS' '$s21/status-a' '$s21/status-b'"
+
+# (g) the Deployed line carries the live checkout's HEAD subject: even one saying "local:" and "Local inference" is no Local inference bullet
+live=$tmp/livegit
+git init -q "$live" && git -C "$live" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m 'S99 local: Local inference demo'
+mk g; saved_live=$NOODLEBOT_LIVE; NOODLEBOT_LIVE=$live; export NOODLEBOT_LIVE
+body g "$(nohome g)"
+NOODLEBOT_LIVE=$saved_live; export NOODLEBOT_LIVE
+ok "S21-AC-7 (live subject): the report ran and its Deployed line carries the live checkout's subject" sh -c "[ -s '$s21/sec-g' ] && grep -q 'S99 local: Local inference demo' '$s21/body-g'"
+ok "S21-AC-7 (live subject, no profile file): the Usage section has no Local inference bullet" NL g 'Local inference'
+ok "S21-AC-7 (live subject, no profile file): the issue body has no Local inference bullet" sh -c "[ -s '$s21/body-g' ] && ! grep -q '[*][*]Local inference:[*][*]' '$s21/body-g'"
+
+# (h) a profile path that cannot be read as a file (a folder; no chmod, so root too): unqualified in the report and in status.sh
+mk h; hh=$(nohome h); mkdir -p "$hh/.config/noodlebot/profiles/local"
+body h "$hh"
+unq h "the profile path is a folder"
+sh_status h "$hh"
+ok "S21-AC-7 (status.sh, the profile path is a folder): it prints local: unqualified" SL h '(^|[[:space:]])local: unqualified'
 
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all S21 report checks"
