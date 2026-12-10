@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","session_id":"sess-perr-rec","timestamp":"2026-12-09T10:00:00Z"}
+{"type":"assistant","timestamp":"2026-12-09T10:00:01Z","error":"unknown","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}"}]}}
+{"type":"result","subtype":"success","timestamp":"2026-12-09T10:00:02Z","is_error":true,"result":"API Error: 500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}","total_cost_usd":0,"num_turns":1}
+{"type":"system","subtype":"init","session_id":"sess-perr-rec","timestamp":"2026-12-09T10:05:00Z"}
+{"type":"assistant","timestamp":"2026-12-09T10:05:01Z","message":{"content":[{"type":"text","text":"Back at work."}]}}
+{"type":"assistant","timestamp":"2026-12-09T10:05:02Z","message":{"content":[{"type":"tool_use","id":"toolu_r1","name":"Bash","input":{"command":"make test"}}]}}
+{"type":"user","timestamp":"2026-12-09T10:05:03Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_r1","content":"ok"}]}}
+{"type":"result","subtype":"success","timestamp":"2026-12-09T10:05:04Z","is_error":false,"result":"Done.","total_cost_usd":0.4,"num_turns":4}

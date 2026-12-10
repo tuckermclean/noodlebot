@@ -8,8 +8,9 @@ A file or profile that cannot be read exits 2 with a message on stderr. A FIFO, 
 regular file nor a folder is refused before it is opened (opening a FIFO blocks). A problem line names a key path and the
 kind of problem; a model value that is no tier is shown in its line (up to 60 characters), a version or an effort value
 never is (SPEC principle 4). A profile is the KEY=value file
-$HOME/.config/noodlebot/profiles/NAME that the S18 harness reads; only BASE_URL, MODEL, MODEL_HAIKU, MODEL_SONNET and
-MODEL_OPUS are read, never a credential. Standard library only.
+$HOME/.config/noodlebot/profiles/NAME that the S18 harness reads; only BASE_URL, HARNESS, MODEL, MODEL_HAIKU,
+MODEL_SONNET and MODEL_OPUS are read, never a credential. A codex profile (S26: the built-in codex, or a file with
+HARNESS=codex) maps a tier by its MODEL_<TIER> key alone, and the built-in codex needs no file. Standard library only.
 """
 import json
 import os
@@ -20,7 +21,7 @@ TIERS = ("haiku", "sonnet", "opus")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ROLES = ("orchestrator", "triage", "tester", "slice_reviewer", "final_reviewer", "pickup")
 TIER_KEY = {"haiku": "MODEL_HAIKU", "sonnet": "MODEL_SONNET", "opus": "MODEL_OPUS"}
-PROFILE_KEYS = ("BASE_URL", "MODEL", "MODEL_HAIKU", "MODEL_SONNET", "MODEL_OPUS")
+PROFILE_KEYS = ("BASE_URL", "HARNESS", "MODEL", "MODEL_HAIKU", "MODEL_SONNET", "MODEL_OPUS")
 
 
 class Unreadable(Exception):
@@ -49,7 +50,9 @@ def not_regular(path):
 
 
 def load_profile(name):
-    """The settings of profile NAME; None for the built-in anthropic profile (native, its file is never read)."""
+    """The settings of profile NAME; None for the built-in anthropic profile (native, its file is never read).
+    The built-in codex profile needs no file (S26): an absent one is no settings. Its settings hold HARNESS=codex,
+    as a file with HARNESS=codex does: the built-in codex is a codex profile whatever its file says."""
     if name == "anthropic":
         return None
     path = os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "profiles", name)
@@ -58,6 +61,10 @@ def load_profile(name):
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
+    except FileNotFoundError as e:
+        if name != "codex":
+            raise Unreadable("profile %s: cannot read %s: %s" % (name, path, e.strerror))
+        text = ""
     except UnicodeDecodeError:
         # the decoder's message names a byte of the file: the kind of problem is named instead
         raise Unreadable("profile %s: %s is not UTF-8 text" % (name, path))
@@ -75,11 +82,17 @@ def load_profile(name):
         k = k.strip()
         if k in PROFILE_KEYS:
             settings[k] = v.strip()
+    if name == "codex":
+        settings["HARNESS"] = "codex"
     return settings
 
 
 def tier_unmapped(settings, tier):
-    """True when a profile with a BASE_URL maps no value for TIER: its own key and MODEL are both missing or empty."""
+    """True when a profile maps no value for TIER. A codex profile (S26) maps it by its own tier key alone: MODEL and
+    BASE_URL play no part. Otherwise a profile with a BASE_URL maps it by its own key or MODEL, and one without maps
+    every tier."""
+    if settings and settings.get("HARNESS") == "codex":
+        return not settings.get(TIER_KEY[tier])
     if not settings or not settings.get("BASE_URL"):
         return False
     return not (settings.get(TIER_KEY[tier]) or settings.get("MODEL"))
