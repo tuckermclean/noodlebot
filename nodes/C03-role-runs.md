@@ -37,8 +37,8 @@ ends, and keeps every filled line in one ledger per repository for the stats (C0
    "effort_asked" (the definition's or the override's effort, `null` with neither), "outcome", "findings"}`. Outcomes:
    a tester `red_ok` or `red_invalid`; an implementer `green` (its handoff passed the GREEN checks and the slice review
    approved), `gate_failed` (a GREEN check failed), `review_rejected` (the slice review's `request_changes`, with its
-   finding count in `findings`) or `abandoned` (no result was judged: its handoff was `blocked`, or a resumed session
-   finds a dispatch it made without an outcome); a reviewer `approve`, `request_changes` (with `findings`) or
+   finding count in `findings`) or `abandoned` (no result was judged: its handoff was `blocked`, a resumed session
+   finds a dispatch it made without an outcome, or its slice review ended in `test_spec_conflict`); a reviewer `approve`, `request_changes` (with `findings`) or
    `test_spec_conflict`. A reviewer's `attempt` is the implementer attempt it reviewed. Attempts count from 1 per slice
    and role; attempt 4 is the strongest-model attempt. When a slice ends it appends
    `{"kind": "slice", "node", "slice", "outcome": "passed", "passed_at": <attempt>}` or `"outcome": "stopped"` (the
