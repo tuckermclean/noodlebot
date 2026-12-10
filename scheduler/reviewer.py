@@ -1164,7 +1164,7 @@ def outstanding_lines(marks, prior, live, login):
         p, lv = by_id.get(tid), live.get(tid)
         if status == "outstanding" and p is not None and lv is not None and lv["resolved"] and lv["resolved_by"] != login:
             out.append("- thread resolved by %s but still outstanding (%s:%s, %s)" % (
-                flatten(lv["resolved_by"] or "unknown"), flatten(p.get("path") or "?"), p.get("line") or "?",
+                flatten(lv["resolved_by"] or "unknown"), flatten(p.get("path") or "?"), flatten(str(p.get("line") or "?")),
                 flatten(p.get("url") or "?")))
     return out
 
@@ -1242,6 +1242,7 @@ def post(a):
     rec.update(event=event, first_line=first)
     got = fg.pr_review(number=a.number, commit=head, event=event, body=body, comments=inline)
     rid = got.get("id")
+    unread = None  # the read-back failure: the review stays posted and recorded, and its threads are still answered
     try:
         reviews = fg.pr_reviews(number=a.number)
         mine = [r for r in reviews if str(r.get("id")) == str(rid)]
@@ -1250,14 +1251,17 @@ def post(a):
         rec["review"] = {"id": rid, "state": mine[0].get("state"), "head": mine[0].get("commit")}
     except (forge.ForgeError, PostError) as e:
         rec["review"] = None
-        write_record(job, rec)
-        raise PostError("review %s at %s is posted, but reading it back failed: %s" % (rid, head, one_line(e)))
+        unread = "review %s at %s is posted, but reading it back failed: %s" % (rid, head, one_line(e))
     write_record(job, rec)
     replied, resolved, failed = [], [], []
     if not a.no_verdict:
         replied, resolved, failed = answer_threads(fg, a.number, head, job, marks, prior, live)
         rec["threads"] = {"replied": replied, "resolved": resolved}
         write_record(job, rec)
+    if unread is not None:  # the dismissal below needs the reviews that were not read back: it is skipped here
+        if failed:
+            unread += "; these threads were not all answered: %s" % "; ".join("%s (%s)" % f for f in failed)
+        raise PostError(unread)
     if event == "COMMENT" and login:
         for r in reviews:
             if str(r.get("id")) != str(rid) and login_of(r) == login and r.get("state") == "CHANGES_REQUESTED":
