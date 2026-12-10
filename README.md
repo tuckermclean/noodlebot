@@ -217,8 +217,9 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_RAMP`, `SCHED_START_GAP` | `1`, the tick | The start queue: new sessions start one per gap across all loops (triages, updates and resumes first). `SCHED_RAMP=0` starts every ready unit at once. |
 | `SCHED_STARVE` | `21600` | A unit waiting longer than this (seconds) goes first. |
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
-| `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in: `claude-code` (the default, Claude Code on its own login) or `codex` (Codex on the owner's ChatGPT login, checked by `codex login status`, never an OpenAI API key). Under `codex`, role-dispatching sessions (node builds, updates and feedback) do not run yet: the loop starts none of them, and triage and adoption sessions run. |
+| `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in: `claude-code` (the default, Claude Code on its own login) or `codex` (Codex on the owner's ChatGPT login, checked by `codex login status`, never an OpenAI API key). Under `codex`, role-dispatching sessions (node builds, updates and feedback) do not run yet: the loop starts none of them, and triage and adoption sessions run. The per-role and per-kind statement is in "Roles and session kinds under Codex" of [`scheduler/harnesses/README.md`](scheduler/harnesses/README.md). |
 | `SCHED_PROFILE` | `anthropic` | The [inference profile](#inference-profiles) the sessions run under: its endpoint, credential and model aliases. Unset means the built-in `anthropic` profile. |
+| `HARNESS` | unset: the profile's own harness, else `SCHED_HARNESS` | Profile key (in the profile's file, [Inference profiles](#inference-profiles)): the harness that runs the profile's sessions, `claude-code`, `codex` or `fake`. |
 | `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
 | `SCHED_DISK_MIN_GB` | `5` | **The disk hold:** below this many GB (of 10^9 bytes) free on the runtime root's filesystem, no new session starts and the status issue says why, as while the throttle holds. Running sessions go on, and an idle one at the usage limit is still resumed. `0` turns the hold off. |
@@ -236,6 +237,7 @@ A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=va
 
 | Key | What it is |
 |---|---|
+| `HARNESS` | The harness that runs the profile's sessions: `claude-code`, `codex` or `fake`. Unset, it is `codex` for the built-in `codex` profile, else `SCHED_HARNESS` (default `claude-code`). A profile whose harness is `codex` takes no `AUTH`, `BASE_URL`, `TOKEN_FILE`, `MODEL` or `MODEL_SUBAGENT`. |
 | `AUTH` | `oauth`, `api-key` or `none`: where the credential comes from. |
 | `BASE_URL` | The Anthropic-compatible endpoint (`api-key` and `none` need it). |
 | `TOKEN_FILE` | For `AUTH=api-key`: an absolute path to the credential file, outside any repository. |
@@ -243,8 +245,9 @@ A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=va
 | `MODEL_HAIKU`, `MODEL_SONNET`, `MODEL_OPUS` | The three tiers' model aliases (a missing one falls back to `MODEL`). |
 | `MODEL_SUBAGENT` | The model subagents run on (missing: `MODEL_SONNET`). |
 
-The credential lives in `~/.config/noodlebot/` only: it is never part of a repository, and never in an argv, an event
-log or a state file. `AUTH=oauth` reads `~/.config/noodlebot/oauth-token` (the built-in `anthropic` profile's own file
+The credential lives in `~/.config/noodlebot/` only (a Codex profile's login is Codex's own, see below): it is never
+part of a repository, and never in an argv, an event log or a state file. `AUTH=oauth` reads
+`~/.config/noodlebot/oauth-token` (the built-in `anthropic` profile's own file
 is never read); `AUTH=api-key` reads its `TOKEN_FILE`; `AUTH=none` sends no credential. A missing or unreadable
 credential, an unreadable profile or an unknown name stops the loop at its start, naming the profile.
 
@@ -261,6 +264,38 @@ The tested DeepSeek Flash configuration, with the DeepSeek key in `~/.config/noo
     MODEL_SUBAGENT=deepseek-flash[1m]
 
 Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh start`.
+
+**Codex profile.** `SCHED_PROFILE=codex` names the built-in `codex` profile, which needs no file and whose harness is `codex`: its
+sessions run under Codex on the owner's ChatGPT login, but a loop pinned to it starts nothing until S27 (see below).
+The login is made with `codex login` on the ChatGPT account, and
+`codex login status` checks it: an API key is never used. Codex reads the login from its own login folder (`$CODEX_HOME`,
+default `~/.codex`), and it is never copied into a repository, a state folder, a log or a prompt, never printed and never
+sent to another provider. A profile file with `HARNESS=codex` (under any name) is a Codex profile too. The credentials stay apart:
+a Codex session never sees the Claude token, a provider's token or a forge credential, and a Claude session never sees
+Codex's login.
+
+A profile file with `HARNESS=codex` takes the tier keys `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS`, each naming a GPT
+model; a file named `codex` gives the built-in `codex` profile its tier keys. The model policy needs every tier it names
+mapped under the codex profile: a tier the profile leaves unmapped holds new starts before any session runs, and
+`models.py check --profile` reports it. A key a codex profile does not take (`AUTH`, `BASE_URL`, `TOKEN_FILE`, `MODEL` or
+`MODEL_SUBAGENT`) is an error at the loop's start, naming the profile and the key. An example file, with placeholder model
+names for the owner's GPT models:
+
+    # ~/.config/noodlebot/profiles/codex (mode 0600)
+    HARNESS=codex
+    MODEL_HAIKU=gpt-example-small
+    MODEL_SONNET=gpt-example-medium
+    MODEL_OPUS=gpt-example-large
+
+Role-dispatching sessions (node builds, updates and feedback) do not run on Codex yet: the loop starts none of them until
+S29's recorded run shows they can. Triage and adoption sessions run under Codex in a loop started with
+`SCHED_HARNESS=codex`.
+
+Until the codex profile has its own capacity record (S27), start a loop on Codex with
+`SCHED_HARNESS=codex scheduler/loops.sh start`. With no `SCHED_PROFILE` there is no capacity step, and the model policy
+and each session use the built-in `codex` profile: its login, and its tier keys from a file named `codex`. A loop pinned
+with `SCHED_PROFILE=codex`, or with a profile file that has `HARNESS=codex` (under any name), starts nothing at the
+capacity step, because `capacity.py select` refuses a Codex profile until then.
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
@@ -307,22 +342,28 @@ The file is one JSON object of these keys, each required, and no other key at an
 Refused under every profile: a raw model id (a model name with a digit, a slash or a dot, such as `claude-opus-5-5` or
 `deepseek-flash[1m]`), `inherit`, any other value that is not a tier, an unknown key and a missing key. Under a profile that
 has a `BASE_URL`, a tier the profile does not map is refused too: a tier needs its `MODEL_HAIKU`, `MODEL_SONNET` or
-`MODEL_OPUS` key, or `MODEL`. The built-in `anthropic` profile and a profile without a `BASE_URL` map all three tiers.
+`MODEL_OPUS` key, or `MODEL`. The built-in `anthropic` profile and a non-codex profile without a `BASE_URL` map all three
+tiers. A codex profile (the built-in `codex`, or a file with `HARNESS=codex`) maps a tier only by its `MODEL_<TIER>` key
+(`MODEL` and `BASE_URL` play no part). The built-in `codex` with no profile file maps none, so a policy that names a tier
+needs a `codex` profile file with that tier's key.
 
-The loop checks the file at the start of every tick, under the selected profile (`SCHED_PROFILE`, `anthropic` when it is
-unset). While the file is invalid, or cannot be read (a folder, a FIFO, no permission), no new session starts: no node,
-follow-up, triage, update, feedback, adopt, resume or pickup run. Running sessions go on. The status log gets one line that
-names the file and its first problem, said once for each change of that problem. A `model` value that is no tier is quoted
-in that line (as JSON, up to 60 characters), so it can show a raw model id; a version or an effort value is never quoted.
-Once the owner fixes the file, the next tick starts the waiting work. A check that does not finish within 10 seconds holds
-the tick the same way.
+The loop checks the file at the start of every tick, under the selected profile (`SCHED_PROFILE`; `codex` when
+`SCHED_HARNESS=codex` alone selects it; else `anthropic`). While the file is invalid, or cannot be read (a folder, a FIFO,
+no permission), no new session starts: no node, follow-up, triage, update, feedback, adopt, resume or pickup run. Running
+sessions go on. The status log gets one line that names the file and its first problem, said once for each change of that
+problem. A `model` value that is no tier is quoted in that line (as JSON, up to 60 characters), so it can show a raw model
+id; a version or an effort value is never quoted. Once the owner fixes the file, the next tick starts the waiting work. A
+check that does not finish within 10 seconds holds the tick the same way.
 
 Each session start copies the file into the session's state folder (a `models.json` there, checked before the start; the
 pickup run's copy is `pickup/models.json`) and gives the session `NOODLEBOT_MODELS`, the copy's path, and
 `NOODLEBOT_MODEL_ROLE`, its role. The session reads only its copy, so an edit of `~/.config/noodlebot/models.json` after the
-start changes nothing that runs. The backend passes the role's pair as `--model <tier> --effort <effort>` and sets no
-`CLAUDE_CODE_SUBAGENT_MODEL`, so the Agent tool's own model parameter of each dispatch is what runs. The profile's tier
-aliases are set as before.
+start changes nothing that runs. Under `claude-code` the backend passes the role's pair as
+`--model <tier> --effort <effort>` and sets no `CLAUDE_CODE_SUBAGENT_MODEL`, so the Agent tool's own model parameter
+of each dispatch is what runs. The profile's tier aliases are set as before. Under `codex` the backend passes the
+profile's GPT model for the role's tier as `--model` and the effort as `-c model_reasoning_effort=<effort>` (`max` as
+`xhigh`). A tier the profile leaves unmapped, or whose `MODEL_<TIER>` value is a tier alias or a `claude-` id, fails the
+start (exit 2) instead of running another model.
 
 A tier the harness refuses (the CLI reports the model as unavailable) ends that session with the refusal in its record. No
 session starts with another model in its place. That end is a failed start like any other: it uses one of the unit's starts,
@@ -612,7 +653,7 @@ volume filesystem that supports the overlay storage driver (not NFS). The image 
 | `scheduler/report.py`, `nbctl.py`, `api.py` | The daily log, the terminal client, the API. `status.sh` is the older terminal view, replaced by `nbctl.py status`. |
 | `scheduler/unattended*.md`, `pickup.md`, `limit-resume.md` | The prompts the sessions get. |
 | `scheduler/forge.py`, `forges/` | The forge interface and its GitHub backend (the fake forge for tests is in `scheduler/testdata/forge/`) ([`forges/README.md`](scheduler/forges/README.md)). |
-| `scheduler/harness.py`, `harnesses/` | The agent-harness interface and its backends: Claude Code, and Codex (S25: on the ChatGPT login; not yet run for real, and without role-dispatching sessions) ([`harnesses/README.md`](scheduler/harnesses/README.md)). |
+| `scheduler/harness.py`, `harnesses/` | The agent-harness interface and its backends: Claude Code, and Codex (S25: on the ChatGPT login; run for real by S29, without role-dispatching sessions: see Roles and session kinds under Codex in harnesses/README.md) ([`harnesses/README.md`](scheduler/harnesses/README.md)). |
 | `plugin/` | The skills every session loads (`/noodlebot:node <ID>`, `/noodlebot:triage <issue>`, `/noodlebot:adopt`) and their agents. With Claude Code: `claude --plugin-dir ~/gitrepos/noodlebot/plugin`. |
 | `container/` | The image, `compose.yaml`, `k8s/`. |
 | `site/` | The status site's front end. |
