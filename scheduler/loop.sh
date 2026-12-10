@@ -153,7 +153,9 @@
 # so its profile file's mtime is kept and editing that file ends the hold). The unit restarts at its next turn on the next eligible profile. A
 # failure no kind names stays an ordinary failed start. A session or a probe that succeeds on a profile whose balance hold stands ends the hold
 # (capacity.py refresh). A node's FEEDBACK session is a unit like any other: its PR is its node's and always open, so that PR does not make its
-# end a PR's end (infra_why). The liveness pass stops a unit session as infrastructure when it has no start event SCHED_START_TIMEOUT seconds after
+# end a PR's end (infra_why). A node session that ends with its PR and no Fresh review at its head is stranded (stranded_end), and so is one the
+# loop stopped (a start timeout or a hang): its start given back, its profile held, and it restarts on the next eligible profile or its PR waits
+# as one Waiting-on-you item. The liveness pass stops a unit session as infrastructure when it has no start event SCHED_START_TIMEOUT seconds after
 # its launch (default 120), or its raw log has been silent for SCHED_HANG seconds (default 900) with no live child under its agent (run-session.sh's
 # children other than its record stage, and their children) and is not idle by the limit: a start timeout or a hang, with its start given back and
 # its profile held. Its cost per tick is bash only (stuck_check): a session launched less than min(both) seconds ago is not looked at, the hang check
@@ -1141,8 +1143,9 @@ infra_stop() {
 	ended "$d" "$saw"
 }
 # infra_why <dir> <ID>: the infrastructure reason of a unit's end (S19-AC-3, -11, -12) with profiles: the loop's own stop (start or hang, the infra
-# file) or the provider error its last attempt holds ("<kind> <retry or ->"). None (exit 1) for an end with FAILED, a question, a PR (a node's;
-# slice E's end, except a feedback session's: its node's PR is always open, S19 Change 4), a limit end (slice C's), or with no profiles.
+# file) or the provider error its last attempt holds ("<kind> <retry or ->"). None (exit 1) for an end with FAILED, a question, a PR (a node's:
+# stranded_end's, the loop's stop included (slice E, S19 Change 6); a feedback session's PR is its node's and always open, so it is not a PR's end,
+# S19 Change 4), a limit end (slice C's), or with no profiles.
 infra_why() {
 	local d=$1 id=$2 w
 	[ -n "$cap_order" ] || return 1
@@ -1267,21 +1270,27 @@ sys.exit(0 if ok else 1)' "$head"
 	return "$rc"
 }
 
-# stranded_end <dir> <ID> <rc> <saw>: a node session that ended with its open PR on a hard limit or a provider error (S19, Change 6; with profiles,
-# rc not 0) and has no Fresh review at that PR's head is stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not
-# hold for it), its start is given back (a provider error through infra_end, which holds its profile as for any other unit; a limit's profile was held
-# by ended), and the stranded marker (the PR number) keeps it for the restart (stranded_ready). Returns 0 when it is stranded (said here), else 1: the
-# end is a PR's end as before, which the caller says.
+# stranded_end <dir> <ID> <rc> <saw> [<stop>]: a node session that ended with its open PR on a hard limit, a provider error, or a stop of the loop's own
+# (stop: start or hang, the reason ended keeps past its rm; S19, Change 6 and Change 12; with profiles) and has no Fresh review at that PR's head is
+# stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not hold for it), its start is given back (an
+# infrastructure end, a provider error or the loop's stop, through infra_end, which holds its profile as for any other unit; a limit's profile was
+# held by ended), and the stranded marker (the PR number) keeps it for the restart (stranded_ready). Returns 0 when it is stranded (said here), else
+# 1: the end is a PR's end as before, which the caller says.
 stranded_end() {
-	local d=$1 id=$2 rc=$3 saw=$4 pr head why w kind=''
-	[ -n "$cap_order" ] && [ "$rc" != 0 ] && [ "$(basename "$(dirname "$d")")" = node ] || return 1
+	local d=$1 id=$2 rc=$3 saw=$4 stop=${5:-} pr head why w kind=''
+	[ -n "$cap_order" ] && [ "$(basename "$(dirname "$d")")" = node ] || return 1
 	read -r pr head <<<"$(open_pr_of "$d" "$id")" && [ -n "$pr" ] || return 1
-	if limit_exit "$d"; then
+	if [ "$rc" != 0 ] && limit_exit "$d"; then
 		why='usage limit'
-	else
+	elif [ -n "$stop" ]; then   # the loop stopped it (no start event within SCHED_START_TIMEOUT, or a hang): an infrastructure end, whatever its rc
+		w=$stop kind=$stop
+		case $stop in start) why='a start timeout' ;; *) why='a hang' ;; esac
+	elif [ "$rc" != 0 ]; then
 		w=$(hev perr "$d" 2>/dev/null) && [ -n "$w" ] || return 1
 		kind=${w%% *}
 		why="provider error ($kind)"
+	else
+		return 1
 	fi
 	if pr_review_at "$d" "$pr" "$head"; then return 1; fi   # a Fresh review at its head: the end is a PR's end, as before
 	if [ -n "$kind" ]; then
@@ -1356,7 +1365,7 @@ ended() {
 }
 # ended_body <dir> <saw>: the end of ended, see there.
 ended_body() {
-	local d=$1 saw=$2 id rc p oo why hp
+	local d=$1 saw=$2 id rc p oo why hp stop=''
 	id=$(basename "$d")
 	p=$(cat "$d/session.pid"); wait "$p" 2>/dev/null
 	rc=$(cat "$d/session.rc" 2>/dev/null || echo '?')
@@ -1381,7 +1390,9 @@ ended_body() {
 	if [ -n "$cap_order" ] && [ ! -e "$d/force-limit" ] && [ "$rc" != 0 ] && limit_exit "$d"; then limit_hold "$d" "$saw"; fi
 	# S19 (Changes 4 and 12): a provider error, a start timeout or a hang is infrastructure, whatever the kind of unit: no start used, the profile held.
 	# infra_why is asked only when the loop stopped the session (the infra file) or its events hold a provider_error: with neither, it finds no
-	# infrastructure end whatever the exit code.
+	# infrastructure end whatever the exit code. The loop's own stop (start or hang) is kept in stop past the rm below: a node's PR end takes it
+	# as a stranded end (stranded_end), where infra_why says no infrastructure end.
+	stop=$(cat "$d/infra" 2>/dev/null)
 	if [ -e "$d/infra" ] || grep -q provider_error "$d/events.jsonl" 2>/dev/null; then
 		if why=$(infra_why "$d" "$id"); then rm -f "$d/infra"; infra_end "$d" "$saw" "$rc" "$why"; return; fi
 	fi
@@ -1398,7 +1409,7 @@ ended_body() {
 	if [ -e "$d/FAILED" ]; then record_stop "$d" "$rc"; say "$saw; session $id ended (rc $rc)$oo, held by FAILED"
 	elif [ -e "$d/QUESTION.md" ]; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) with QUESTION.md"
 	elif [ -e "$d/WAITING-PR" ]; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) waiting for spec PR #$(cat "$d/WAITING-PR")"
-	elif has_pr "$d" "$id"; then rm -f "$d/stopped" "$d/stranded" "$d/pr-review"; stranded_end "$d" "$id" "$rc" "$saw" || say "$saw; session $id ended (rc $rc) with a PR"
+	elif has_pr "$d" "$id"; then rm -f "$d/stopped" "$d/stranded" "$d/pr-review"; stranded_end "$d" "$id" "$rc" "$saw" "$stop" || say "$saw; session $id ended (rc $rc) with a PR"
 	elif bg_cut_off "$d"; then
 		record_stop "$d" "$rc"
 		not_counted "$d"
@@ -2378,9 +2389,13 @@ cleanup_merged() {
 # from it (report.py). Returns 3 when it wrote an ANSWER.md, so the loop ticks again at once. Its
 # failures go to report.log only: the scheduler never depends on it.
 report() {
+	local p
 	[ "${SCHED_REPORT:-1}" = 1 ] || return 0
 	[ -n "$tick_forge" ] || return 0   # the tick had no token or did not reach GitHub
 	site_links
+	# S19-AC-6: report.py's start clause reads the auth holds as their records stand (<root>/state/auth-hold/), so a hold whose credential file has
+	# changed ends first (auth_held: its record goes, and the change is said once); a profile still held stands, and no path is printed.
+	for p in ${cap_order//,/ }; do auth_held "$p"; done
 	timeout 120 python3 -I "$here/report.py" --repo "$repo" --state "$state" --owner "$owner" --worktrees "$wtroot" \
 		--version "$version" --signature "$signature" ${site_addr:+--site "$site_addr"} $([ "$pickup_on" = 1 ] && echo --pickup) \
 		2>&1 | sed "s/^/$(date -u +%FT%TZ) /" >>"$state/report.log"

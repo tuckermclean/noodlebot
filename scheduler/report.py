@@ -448,11 +448,19 @@ def scope_held(a, task):
     return issues is not None and not in_scope(a, task, issues)
 
 
+def auth_hold(state, n):
+    """Whether the loop holds profile n for an auth error (S19-AC-14, Change 4): its record <root>/state/auth-hold/<n> stands. The loop
+    writes the record with the credential file's mtime and ends it once that changes (auth_held, which report() runs for each profile of
+    the order before report.py reads the holds). So the record's existence is the hold; the credential path is neither read nor printed."""
+    return re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*$", n) is not None and os.path.exists(os.path.join(os.path.dirname(state), "auth-hold", n))
+
+
 def no_profile(state):
-    """The refusal reasons of the profiles the loop selects from, as "a: balance hold; b: ...", when every one of them refuses a
-    start now (S19-AC-6); else None. Those profiles are the loop's order, state/profile-order (one line, the comma list, written by
-    the loop at its start and removed with no order): no file, or no profile in it, is None, and so is a listed profile that the
-    record does not refuse or does not list. The reasons are the record's (profile_list), never a reading by capacity.py."""
+    """The refusal reasons of the profiles the loop selects from, as "a: auth hold; b: balance hold; ...", when every one of them refuses
+    a start now (S19-AC-6); else None. Those profiles are the loop's order, state/profile-order (one line, the comma list, written by
+    the loop at its start and removed with no order): no file, or no profile in it, is None, and so is a listed profile that neither the
+    record refuses nor an auth hold holds. The reasons are the record's (profile_list), never a reading by capacity.py; an auth hold
+    (auth_hold) is one more reason."""
     try:
         with open(os.path.join(state, "profile-order"), errors="replace") as f:
             order = [n for n in f.readline().strip().split(",") if n]
@@ -462,9 +470,10 @@ def no_profile(state):
         print("report.py: cannot read the profile order, no inference profile clause: %s" % e, file=sys.stderr)
         return None
     reasons = {n: why for n, _, why in profile_list(state, now().timestamp())}
-    if not order or any(not reasons.get(n) for n in order):
+    refused = {n: list(reasons.get(n) or []) + (["auth hold"] if auth_hold(state, n) else []) for n in order}
+    if not order or any(not refused[n] for n in order):
         return None
-    return "; ".join("%s: %s" % (n, "; ".join(reasons[n])) for n in order)
+    return "; ".join("%s: %s" % (n, "; ".join(refused[n])) for n in order)
 
 
 def start_clause(a, key, node=None, queued=False, answered=False):
