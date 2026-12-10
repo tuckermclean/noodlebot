@@ -1778,7 +1778,8 @@ resume_idle() {
 # It is resumed as resume_idle resumes a session: run-session.sh in resume mode in the same worktree and state folder, claude -p with
 # pause-resume.md (and the unit and the time) and --resume <session id from its log> under its own profile and role, the output appended to the
 # same session.jsonl, the new pid in session.pid. No start is counted, no leftover step runs and the paused record goes. A resumed process that
-# writes no start is S06's failed resume (ended, as resume_idle's). Its capacity claim (T06) is left as resume_idle leaves it.
+# writes no start is S06's failed resume (ended, as resume_idle's). Its capacity claim (T06) is left as resume_idle leaves it, and a resume
+# that turn.py took refuses leaves it too: the claim was held across the pause and cap_sel_in re-makes it under the same key (a refusal keeps it).
 declare -A rsaid=()   # the paused sessions whose resume waits: one status line per streak (unset when resumed)
 # resume_wait <saw> <dir> <name> <unit> <text>: the resume of a paused session waits (one status line per streak)
 resume_wait() { [ -n "${rsaid[$2]:-}" ] || { rsaid[$2]=1; say "$1; session $3 paused for $4 waits to resume: $5"; }; }
@@ -1821,7 +1822,7 @@ resume_paused() {
 		if [ "$ramp" = 1 ]; then
 			nt_took "$k" 0; trc=$?
 			if [ "$trc" != 0 ]; then
-				[ -z "$cap_order" ] || cap_release "$d" "$sp"
+				# T09: a refused resume keeps the claim the pause left (cap_sel_in re-made it under this key): no cap_release on this path
 				if [ "$trc" = 3 ]; then resume_wait "$saw" "$d" "$name" "$unit" "$(printf '%s' "$ntout" | tr '\n' ' ' | sed 's/ *$//') (machine budget)"
 				else note "$saw; session $name paused for $unit: turn.py took failed ($(printf '%s' "$ntout" | tr '\n' ' '))"; fi
 				return 0
