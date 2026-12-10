@@ -283,6 +283,65 @@ fi
 rm -rf "$s5"
 s5=
 
+echo "--- S29-AC-3: the real output of the rerun translates"
+# the types, from the raw logs by `harness.py events`: each collab_tool_call item is `other`.
+rnodetypes='start other text tool tool_result tool tool tool_result tool_result tool tool_result tool tool_result other other other other tool tool_result text other other other other tool tool_result tool tool_result other other tool tool_result tool tool_result text tool tool_result other other tool tool_result text result'
+rtritypes='start other text tool tool_result tool tool tool tool_result tool_result tool_result tool tool_result tool tool_result text tool tool_result tool tool_result tool tool_result tool tool_result tool tool_result text result'
+for c in node-x01-rerun triage-1-rerun; do
+	f=$real/$c.jsonl
+	ck "S29-AC-3: $c: the real raw log is not empty and holds a thread.started and a turn.completed line" \
+		sh -c 'f=$1; [ -s "$f" ] && grep -q "\"type\": *\"thread.started\"" "$f" && grep -q "\"type\": *\"turn.completed\"" "$f"' sh "$f"
+	d=$(newdir "s3-$c")
+	hcodex record "$d" fresh <"$f" >"$d/session.jsonl" 2>"$d/err"
+	ck "S29-AC-3: $c: the live events.jsonl has no garbled event" sh -c '! grep -q "\"garbled\"" "$1"' sh "$d/events.jsonl"
+	ck "S29-AC-3: $c: every event type is one S25's fixtures give" typesok "$d/events.jsonl"
+	case $c in node-x01-rerun) want=$rnodetypes ;; *) want=$rtritypes ;; esac
+	types "$d/events.jsonl" >"$d/types" 2>&1
+	echo "$want" >"$d/want"
+	ck "S29-AC-3: $c: the event types in order are the recorded ones, result last" cmp "$d/types" "$d/want"
+	ck "S29-AC-3: $c: the recorder passes the raw stream through" rawsame "$d/session.jsonl" "$f"
+	ck "S29-AC-3: $c: the rebuilt events.jsonl equals the live one" rebuilt "$d"
+done
+ck "S29-AC-3: the real/ README names node-x01-rerun.jsonl and triage-1-rerun.jsonl" \
+	sh -c 'grep -q "node-x01-rerun.jsonl" "$1" && grep -q "triage-1-rerun.jsonl" "$1"' sh "$real/README.md"
+
+echo "--- S29-AC-6: the section 'Roles and session kinds under Codex' states the rerun"
+# secgrep <README> <regex> [<name>]: exit 0 iff the section body (as secline finds it) matches the regex, case-insensitively;
+# with a name, only the lines that start with "- <name>:" are searched.
+secgrep() { python3 -I -c '
+import re, sys
+path, rx = sys.argv[1:3]
+name = sys.argv[3] if len(sys.argv) > 3 else None
+lines = open(path, encoding="utf-8").read().split("\n")
+start = level = None
+for i, l in enumerate(lines):
+    m = re.match(r"^(#+)\s+roles and session kinds under codex\s*$", l.lower())
+    if m:
+        start, level = i, len(m.group(1))
+        break
+if start is None:
+    sys.exit("no heading Roles and session kinds under Codex in " + path)
+body = []
+for l in lines[start + 1:]:
+    m = re.match(r"^(#+)\s", l)
+    if m and len(m.group(1)) <= level:
+        break
+    body.append(l)
+if name:
+    body = [l for l in body if l.lower().startswith("- " + name.lower() + ":")]
+sys.exit(0 if re.search(rx, "\n".join(body), re.I) else "the section%s has no match for %s" % (" line " + name if name else "", rx))' "$@"; }
+secnot() { ! secgrep "$@"; }
+for n in tester implementer reviewer; do
+	ck "S29-AC-6: the section's line for $n says forked" secgrep "$hr" 'forked' "$n"
+done
+ck "S29-AC-6: the section names spawn_agent" secgrep "$hr" 'spawn_agent'
+ck "S29-AC-6: the section names the model gpt-6.2-sol" secgrep "$hr" 'gpt-6\.2-sol'
+ck "S29-AC-6: the section says the node build got past its first .git merge." secgrep "$hr" 'got past its first .git merge.'
+ck "S29-AC-6: the section names the fix: the worktree's own git dir" secgrep "$hr" 'own git dir'
+ck "S29-AC-6: the section no longer says A later issue changes the sandbox" secnot "$hr" 'A later issue changes the sandbox'
+ck "S29-AC-6: the section no longer says the node build stopped at its first .git merge. (see the sandbox finding" \
+	secnot "$hr" 'stopped at its first .git merge. \(see the sandbox finding'
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
