@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"sess-perr-timeout","timestamp":"2026-12-09T10:00:00Z"}
+{"type":"assistant","timestamp":"2026-12-09T10:00:01Z","error":"unknown","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: Request timed out."}]}}
+{"type":"result","subtype":"success","timestamp":"2026-12-09T10:00:02Z","is_error":true,"result":"API Error: Request timed out.","total_cost_usd":0,"num_turns":1}
