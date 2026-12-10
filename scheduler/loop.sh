@@ -1600,7 +1600,8 @@ stop_idle() {
 # untouched; resume_idle <saw> <dir> then does it, when turn.py grants the turn (returns 1 if it failed).
 # With profiles of more than one (S19-AC-2, slice H) a session whose reset is still ahead is not left until the reset when its own
 # profile is held and another profile of the order is eligible: it is stopped and restarts fresh there at once, by the same code as
-# below. Its own profile is asked alone first (cap_sel_in): a free one leaves the session as it is, one held asks cap_sel for another.
+# below. Its own profile is asked alone first (cap_sel_in, a priority selection: only a hard hold counts): a free one leaves the session
+# as it is, one held asks cap_sel for another.
 # No other eligible profile: the session stays as it is, one status line per streak. A reset ahead is never a waiting unit (the stop
 # needs no turn; the restart does). One profile in the order: nothing before the reset, as before.
 resume_idle() {
@@ -1655,11 +1656,12 @@ resume_idle() {
 			[ -n "$only" ] && return 1
 			continue
 		fi
-		# S19-AC-2 (slice H): a reset still ahead. The session's own profile is asked alone (cap_sel_in, one call a tick): free, the session is left
-		# as it is; held, cap_sel gives another eligible profile of the order and the session moves below, after the policy check; none, one status
-		# line per streak says why. The stop needs no turn: the restart it leads to is an ordinary start.
+		# S19-AC-2 (slice H): a reset still ahead. The session's own profile is asked alone (cap_sel_in, one call a tick, as a priority selection:
+		# only a hard hold counts, S19-AC-2's "hard-held"): free, the session is left as it is; held, cap_sel gives another eligible profile of
+		# the order and the session moves below, after the policy check; none, one status line per streak says why. The stop needs no turn:
+		# the restart it leads to is an ordinary start.
 		if [ "$pre" = 1 ]; then
-			if cap_sel_in "$sp" "$d"; then unset "cap_said[resume|$d]"; continue; fi
+			if cap_sel_in "$sp" "$d" priority; then unset "cap_said[resume|$d]"; continue; fi
 			if ! cap_sel "$d"; then
 				[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
 				[ -n "$only" ] && return 1
