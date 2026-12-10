@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S31, S19 | S33 | M |
+| now | S31, S19 | S33, W10 | M |
 
 **Owns:** in `scheduler/router.py`, the `start` command (a session start's rung from the unit's starts, its exclusions
 from the unit's refusals) and the model hold (`state/model-holds.json`); in `scheduler/loop.sh`, the policy check with
