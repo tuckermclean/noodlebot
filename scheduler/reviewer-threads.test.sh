@@ -364,5 +364,48 @@ eq "S16-AC-5: an addressed thread missing from the live list: no reply and no re
 eq "S16-AC-5: an addressed thread missing from the live list: not in addressed, the review stays posted and recorded" \
 	"$(v addressed)/$(v n50)/$(v rec_outcome)" "<none>/1/posted"
 
+# --- S16-AC-5: the review is posted but reading it back fails: the addressed threads are still answered ---------------------------------
+# (rb.py runs reviewer.py's main with the fake backend's `pr reviews` failing once the review is posted)
+cat >"$G/rb.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import forge, reviewer
+_open = forge.open
+
+
+def _open_rb(spec=None):
+    f = _open(spec)
+    b = f._backend
+    posted, pr_review, pr_reviews = [], b.pr_review, b.pr_reviews
+
+    def post_review(*a, **k):
+        r = pr_review(*a, **k)
+        posted.append(1)
+        return r
+
+    def read_back(*a, **k):
+        if posted:
+            raise forge.ForgeError("fake forge: pr reviews is unavailable")
+        return pr_reviews(*a, **k)
+    b.pr_review, b.pr_reviews = post_review, read_back
+    return f
+
+
+forge.open = _open_rb
+sys.exit(reviewer.main(sys.argv[2:]))
+PY
+thcase readback 50 "$ADDR1" T1:401:0:-
+: >"$d/calls"
+FAKE_FORGE_CALLS=$d/calls "$real_py" -I "$G/rb.py" "$src" post 50 "$SHA" --repo "fake:$d/world" --state "$d/state" >"$d/out" 2>"$d/err"
+rc=$?
+q snap "$d" "$jobdir"
+eq "S16-AC-5: the read-back fails: exit 1, one stderr line naming the read-back failure" \
+	"$rc/$(wc -l <"$d/err" | tr -d ' ')/$(grep -c 'reading it back failed' "$d/err")" "1/1/1"
+eq "S16-AC-5: the read-back fails: the review is posted, record.json is posted with review null" "$(v n50)/$(v rec_outcome)/$(
+	"$real_py" -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["review"]))' "$jobdir/record.json")" "1/posted/null"
+eq "S16-AC-5: the read-back fails: the addressed thread is replied to once and resolved" "$(v nreply)/$(v replies)/$(v resolves)/$(v world)" "1/$REPLY1/T1/T1=1"
+eq "S16-AC-5: the read-back fails: its id is in addressed" "$(v addressed)" "T1"
+eq "S16-AC-5: the read-back fails: record.json holds threads replied and resolved" "$(v rec_threads)" '{"replied": ["T1"], "resolved": ["T1"]}'
+
 [ "$fails" -eq 0 ] || { echo "reviewer-threads: $fails check(s) failed"; exit 1; }
 echo "reviewer-threads: all checks passed"
