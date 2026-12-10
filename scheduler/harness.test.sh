@@ -404,6 +404,31 @@ ck "S10-AC-1: a node session's resume still passes --resume <id> and the resume 
 	grep -qx -- '--resume' '$s10/resume.argv' && grep -qx -- 'sess-s10-1' '$s10/resume.argv' && grep -qx -- 'the resume prompt' '$s10/resume.argv' &&
 	! grep -qx -- '--no-session-persistence' '$s10/resume.argv'"
 
+echo "== S19-AC-3: conformance: the provider_error event through Claude Code and the fake harness"
+# The same story (a 500, then a resumed start that works) as a raw Claude Code stream and as the fake harness's script
+# (testdata/harness/perr-fake.events): both give a provider_error event, in the same order among the start events.
+s19=$tmp/S19; mkdir -p "$s19"
+s19types() { python3 -I -c '
+import json, sys
+try:
+    ev = [json.loads(l)["type"] for l in open(sys.argv[1]) if l.strip()]
+except (OSError, ValueError):
+    ev = []
+print(" ".join(t for t in ev if t in ("start", "provider_error")))' "$1"; }
+rec=$s19/rec-cc errf=; s19cc=$s19/cc
+sess "" "$s19cc" "$fx/perr-recovered.jsonl" 0
+export FAKE_HARNESS_LOG=$s19/fake.log
+FAKE_HARNESS_SCRIPT=$fx/perr-fake.events sess fake "$s19/fk" /dev/null 0
+unset FAKE_HARNESS_LOG
+s19same() { [ "$(s19types "$1")" = "start provider_error start" ] && [ "$(s19types "$1")" = "$(s19types "$2")" ]; }
+s19rb() { rm -f "$s19cc/events.jsonl"; hcli events "$s19cc" >"$s19/cc.rebuilt" 2>&1; [ "$(s19types "$s19/cc.rebuilt")" = "start provider_error start" ]; }
+ck "S19-AC-3: Claude Code gives a provider_error event between the two starts of the recovered stream" \
+	sh -c "[ \"\$(sed -n 's/.*\"type\": *\"\(provider_error\)\".*/\1/p' '$s19cc/events.jsonl' | wc -l)\" = 1 ]"
+ck "S19-AC-3: the fake harness's script event is in its events.jsonl" sh -c "grep -q '\"type\": *\"provider_error\"' '$s19/fk/events.jsonl'"
+ck "S19-AC-3: Claude Code and the fake harness give the same provider_error and start events in the same order (start provider_error start)" \
+	s19same "$s19cc/events.jsonl" "$s19/fk/events.jsonl"
+ck "S19-AC-3: a rebuild from Claude Code's raw log (harness.py events) gives the same order again" s19rb
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1

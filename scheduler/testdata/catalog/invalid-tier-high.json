@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "token_mix": {
+    "input": 3,
+    "output": 1
+  },
+  "models": [
+    {
+      "name": "opus-sub",
+      "pool": "anthropic",
+      "model": "claude-opus-4-7",
+      "efforts": [
+        "low",
+        "high"
+      ],
+      "tier": 7,
+      "cost": "subscription"
+    },
+    {
+      "name": "flash-paid",
+      "pool": "meter",
+      "model": "deepseek-flash",
+      "efforts": [
+        "medium"
+      ],
+      "tier": 2,
+      "cost": {
+        "input_usd_per_mtok": 0.27,
+        "output_usd_per_mtok": 1.1
+      }
+    },
+    {
+      "name": "gpt-sub",
+      "pool": "cxfile",
+      "model": "gpt-5-fast",
+      "efforts": [
+        "medium",
+        "high"
+      ],
+      "tier": 4,
+      "cost": "subscription"
+    }
+  ]
+}

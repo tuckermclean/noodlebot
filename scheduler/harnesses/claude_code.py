@@ -6,6 +6,7 @@ normalised event log events.jsonl. The contract of a backend is in scheduler/tes
 the operations and events are documented in scheduler/harnesses/README.md.
 """
 import _thread
+import datetime
 import fcntl
 import importlib.util
 import json
@@ -21,6 +22,21 @@ CAPS = ["usage", "resume", "bg-wait"]
 SMALL_MODEL = "haiku"
 LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit", re.I)
 CUTOFF_RE = re.compile(r"background tasks? still running.*after the last turn.*stopping them", re.I)
+# S19: the provider failure of a failed call or connection (the provider_error event). The CLI's API error text names the HTTP
+# status ("API Error: 401 ..."), or words for a kind no status names (a balance, a connection, a timeout). The exit code alone names
+# a kind only for 124 (RC_TIMEOUT, a timeout event: _rc_event); session.stderr and the exit code are read per attempt (_AttemptStderr).
+PERR_STATUS_RE = re.compile(r"API Error:\s*(\d{3})\b")
+PERR_BALANCE_RE = re.compile(r"credit balance is too low", re.I)
+PERR_AUTH_RE = re.compile(r"authentication_error|invalid x-api-key|invalid api key|not logged in", re.I)
+PERR_NET_RE = re.compile(r"ECONNRESET|ECONNREFUSED|Unable to connect|socket hang up", re.I)
+PERR_TIMEOUT_RE = re.compile(r"timed out", re.I)
+PERR_RETRY_RE = re.compile(r"retry-after[\"']?\s*[:=]\s*[\"']?(\d+(?:\.\d+)?)", re.I)
+# session.stderr is the session's own text, not the stream: only a line that names one of these counts there
+PERR_STDERR_RE = re.compile(r"API Error|ECONNRESET|ECONNREFUSED|Unable to connect|socket hang up|credit balance|"
+                            r"not logged in|invalid api key", re.I)
+# S19-AC-11: timeout(1) exits 124 when its command timed out. No other exit code carries a provider status, so 124 alone (with
+# nothing else in the attempt that names one) is a request timeout: the session.rc value is read by _rc_event.
+RC_TIMEOUT = 124
 # S18: every provider variable is removed from the child's environment before the selected profile's are set.
 PROVIDER_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                  "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -149,6 +165,13 @@ def profile():
         sys.stderr.flush()
         return None
     return name
+
+
+def credential_path(name):
+    """The credential file of profile <name>, through the reader the session uses (S19: the loop holds a profile whose
+    credential was refused until this file changes). The path only: the file is not read here. None for AUTH=none."""
+    prof = _settings(name)
+    return _credential_path(name, prof, _auth(name, prof))
 
 
 def preflight():
@@ -391,19 +414,73 @@ def _num(v):
         return False
 
 
-def translate(line, profile=None, offset=None):
+def _provider_failure(text):
+    """(kind, retry) of a failure's text, or None when no provider kind matches it (an unrecognized failure is an ordinary
+    failed start, S19-AC-12). retry: the seconds of a retry-after in the text (a number), else None."""
+    m = PERR_STATUS_RE.search(text)
+    status = int(m.group(1)) if m else 0
+    if status == 402 or PERR_BALANCE_RE.search(text):
+        kind = "balance"
+    elif status in (401, 403) or PERR_AUTH_RE.search(text):
+        kind = "auth"
+    elif status == 429:
+        kind = "rate"
+    elif 500 <= status <= 599:
+        kind = "server"
+    elif PERR_NET_RE.search(text):
+        kind = "network"
+    elif PERR_TIMEOUT_RE.search(text):
+        kind = "timeout"
+    else:
+        return None
+    m = PERR_RETRY_RE.search(text)
+    retry = None
+    if m and len(m.group(1)) <= 15:   # at most 15 digits: an int or a float that reads back as written
+        retry = float(m.group(1)) if "." in m.group(1) else int(m.group(1))
+    return kind, retry
+
+
+def _perr(t, f):
+    """The provider_error event of a failure f = (kind, retry) at the raw line's time t (None when it has none)."""
+    return {"t": t, "type": "provider_error", "kind": f[0], "retry": f[1]}
+
+
+def _api_failure(d):
+    """The failure an assistant line (d: its parsed object) records, as _provider_failure gives it: the line is the CLI's
+    API error (isApiErrorMessage, or an error field) and its text names a kind. None for any other line."""
+    if d.get("type") != "assistant" or not (d.get("isApiErrorMessage") is True or isinstance(d.get("error"), str)):
+        return None
+    msg = d.get("message")
+    blocks = msg.get("content") if isinstance(msg, dict) else None
+    texts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"] \
+        if isinstance(blocks, list) else []
+    return _provider_failure(" ".join(texts))
+
+
+def _after_failure(prev):
+    """True when the raw line before a result (bytes or str, or None) is an assistant line that records a failure with a
+    kind: that line gives the failure's event, so the is_error result after it gives none (S19-AC-3: one event each)."""
+    try:
+        d = json.loads(prev) if prev else None
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(d, dict) and _api_failure(d) is not None
+
+
+def translate(line, profile=None, offset=None, prev=None):
     """The events of one raw line (str), as dicts. Pure: the same line gives the same events live and rebuilt. profile
     (S18): the profile a start event carries, or a callable giving the next start event's (the read paths pass the raw
     line's byte offset, so that a start is paired with the attempt that wrote it, not by record order); None leaves it
-    out (the callers that have none, as before). A line that cannot be decoded or translated for any reason (nested too
-    deeply to parse, say) is a "garbled" event."""
+    out (the callers that have none, as before). prev (S19): the raw line before this one (bytes or str, None for the
+    first): an is_error result after a line that gives a provider failure gives no provider_error event of its own. A line
+    that cannot be decoded or translated for any reason (nested too deeply to parse, say) is a "garbled" event."""
     try:
-        return _translate(line, profile, offset)
+        return _translate(line, profile, offset, prev)
     except Exception:   # RecursionError, OverflowError, MemoryError ...: never lose the lines after this one
         return [{"t": None, "type": "garbled"}] if line.strip() else []
 
 
-def _translate(line, profile=None, offset=None):
+def _translate(line, profile=None, offset=None, prev=None):
     if not line.strip():
         return []
     try:
@@ -464,6 +541,9 @@ def _translate(line, profile=None, offset=None):
             elif bt == "tool_result" and kind == "user":
                 out.append({"t": t, "type": "tool_result", "id": b.get("tool_use_id"), "subagent": sub,
                             "bg_id": _bg_id(b.get("content"))})
+        f = _api_failure(d)   # S19: the failed call's own line gives its event (the is_error result after it gives none)
+        if f is not None:
+            out.append(_perr(t, f))
     elif kind == "result":
         r, st = d.get("result"), d.get("subtype")
         cost, turns = d.get("total_cost_usd"), d.get("num_turns")
@@ -475,6 +555,14 @@ def _translate(line, profile=None, offset=None):
         out.append({"t": t, "type": "result", "subtype": st, "text": text, "cost": cost if cost_ok else None,
                     "cost_basis": "reported" if cost_ok else "unknown", "turns": turns if turns_ok else None,
                     "limit": LIMIT_RE.search(str(r or "") + " " + str(st or "")) is not None})
+        # S19: a failed call's closing result names its failure in the CLI's own words, which start with "API Error: ..." (a
+        # result that mentions one mid-sentence is not a failure), unless the line before it is the failed call's line, which
+        # has given the event already
+        if d.get("is_error") is True and isinstance(r, str) and r.lstrip().startswith("API Error") \
+                and not _after_failure(prev):
+            f = _provider_failure(r)
+            if f is not None:
+                out.append(_perr(t, f))
     return out or [{"t": t, "type": "other"}]
 
 
@@ -485,12 +573,17 @@ def _dump(e):
     return json.dumps(e) + "\n"
 
 
-def _line_text(line, profile=None, offset=None):
+def _line_events(line, profile=None, offset=None, prev=None):
+    """The events of one raw line (bytes), as translate() gives them for the decoded line. prev: the raw line before it."""
+    return translate(line.decode("utf-8", "replace"), profile, offset, prev)
+
+
+def _line_text(line, profile=None, offset=None, prev=None):
     """The events.jsonl text of one raw line (bytes): the same live and rebuilt; a line whose events cannot be made for
     any reason is one "garbled" event, and the lines after it carry on. offset: the line's byte offset in the raw log
     (a start event's attempt is the latest recorded attempt at or before it)."""
     try:
-        return "".join(_dump(e) for e in translate(line.decode("utf-8", "replace"), profile, offset))
+        return "".join(_dump(e) for e in _line_events(line, profile, offset, prev))
     except Exception:
         return _dump({"t": None, "type": "garbled"}) if line.strip() else ""
 
@@ -509,15 +602,137 @@ def _paths(state_dir):
             os.path.join(state_dir, "events.pos"), os.path.join(state_dir, "session.stderr"))
 
 
-def _cut_off(stderr_path):
+def _offsets(path):
+    """The offsets a companion record holds (one number a line), or None when it is missing or a line is not a number."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            out = []
+            for line in f:
+                fields = line.split()
+                if len(fields) != 1 or not re.fullmatch(r"[0-9]+", fields[0]):
+                    return None
+                out.append(int(fields[0]))
+            return out
+    except OSError:
+        return None
+
+
+def _owned(starts):
+    """The bytes each attempt owns in a file, as (lo, hi): lo its start (the first attempt's from 0), hi the smallest later
+    start (None: the end of the file). A fresh start truncates the files back to an earlier size, so an earlier start can lie
+    beyond a later one, and then the earlier attempt owns nothing: its bytes are gone."""
+    return [(0 if k == 0 else s, min(starts[k + 1:], default=None)) for k, s in enumerate(starts)]
+
+
+def _attempt_spans(state_dir):
+    """The attempts of the unit in order, as (raw-log lo, raw-log hi, session.stderr lo, session.stderr hi): the bytes each
+    attempt owns (see _owned). The starts are profiles.pos and stderr.pos, one line per attempt each, that run-session.sh
+    writes before each harness start. Missing, unreadable or misaligned records make the log one attempt owning both files,
+    as before the reading was per attempt."""
+    raw = _offsets(os.path.join(state_dir, "profiles.pos")) or []
+    err = _offsets(os.path.join(state_dir, "stderr.pos"))
+    if not raw or err is None or len(err) != len(raw):
+        raw, err = [0], [0]
+    return [r + e for r, e in zip(_owned(raw), _owned(err))]
+
+
+def _stderr_tail(stderr_path, lo=0, hi=None):
+    """The last 100 KB of session.stderr's bytes from lo up to hi (the end of the file when None), as text ('' when it cannot
+    be read): the whole file's tail for the cutoff, one attempt's for its failure (S19)."""
     try:
         with open(stderr_path, "rb") as f:
             f.seek(0, 2)
-            f.seek(max(0, f.tell() - 100000))
-            tail = f.read().decode("utf-8", "replace")
+            end = f.tell() if hi is None else min(hi, f.tell())
+            start = max(lo, end - 100000)
+            f.seek(start)
+            return f.read(max(0, end - start)).decode("utf-8", "replace")
     except OSError:
-        return False
-    return CUTOFF_RE.search(tail.replace("\n", " ")) is not None
+        return ""
+
+
+def _cut_off(stderr_path):
+    return CUTOFF_RE.search(_stderr_tail(stderr_path).replace("\n", " ")) is not None
+
+
+def _stderr_failure(text):
+    """(kind, retry) of the last provider failure that a text of session.stderr names, or None (S19-AC-11). Only a line that
+    names an API error, a connection error, a credit or a credential message counts: the file holds the session's own text."""
+    found = None
+    for line in text.splitlines():
+        if PERR_STDERR_RE.search(line):
+            found = _provider_failure(line) or found
+    return found
+
+
+def _stderr_event(types, err, lo=0, hi=None):
+    """The provider_error event that an attempt's part of session.stderr (its bytes lo to hi) gives, or None. It is given when
+    the attempt's stream gave neither a provider_error nor a result (types: the event types it gave) and its stderr names a
+    failure."""
+    if "provider_error" in types or "result" in types:
+        return None
+    f = _stderr_failure(_stderr_tail(err, lo, hi))
+    return None if f is None else _perr(None, f)
+
+
+def _rc_of(state_dir):
+    """The exit code run-session.sh wrote to session.rc when the session ended (S19-AC-11), or None when there is none or it
+    is no number. The live recorder finishes before that file is written, so the readers and the rebuild read it."""
+    try:
+        with open(os.path.join(state_dir, "session.rc"), encoding="utf-8", errors="replace") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _rc_event(types, rc, err, lo=0, hi=None):
+    """The provider_error event that the exit code of the session's last run gives (S19-AC-11), or None. Only 124 gives one,
+    and only when the attempt's stream gave neither a provider_error nor a result and its stderr names no failure: the request
+    timed out, so the event is of kind timeout with no retry hint. Any other code names no kind, so it gives none."""
+    if rc != RC_TIMEOUT or "provider_error" in types or "result" in types:
+        return None
+    if _stderr_failure(_stderr_tail(err, lo, hi)) is not None:
+        return None
+    return _perr(None, ("timeout", None))
+
+
+class _AttemptStderr:
+    """The provider_error events that session.stderr and the exit code give, one per attempt (S19-AC-11), each at the end of
+    its attempt's lines: before the first line of the next attempt, or at the end of the log. The exit code (session.rc) is the
+    last run's, so it belongs to the last attempt only. Feed it the raw lines in order: at(start) gives the events due before
+    the line at that byte offset, note(events) records the line's own events, end() the rest. The live recorder does not use
+    it: its finish rebuilds the log when an attempt's stderr names a failure, and the readers rebuild a 124 (events)."""
+
+    def __init__(self, state_dir):
+        self.err = _paths(state_dir)[3]
+        self.spans = _attempt_spans(state_dir)
+        self.rc = _rc_of(state_dir)
+        self.k = 0
+        self.types = set()
+
+    def _close(self):
+        _, _, lo, hi = self.spans[self.k]
+        types, self.types = self.types, set()
+        last = self.k == len(self.spans) - 1
+        self.k += 1
+        se = _stderr_event(types, self.err, lo, hi)
+        if se is None and last:
+            se = _rc_event(types, self.rc, self.err, lo, hi)
+        return [] if se is None else [se]
+
+    def at(self, start):
+        out = []
+        while self.k < len(self.spans) - 1 and start >= self.spans[self.k][1]:
+            out += self._close()
+        return out
+
+    def note(self, events):
+        self.types.update(e.get("type") for e in events)
+
+    def end(self):
+        out = []
+        while self.k < len(self.spans):
+            out += self._close()
+        return out
 
 
 def _tmp(path):
@@ -556,14 +771,23 @@ def _lock(state_dir, block):
 def _build(state_dir, limit=None):
     raw, ev, pos, err = _paths(state_dir)
     profile = _start_profile_source(state_dir)
-    parts, size = [], 0
+    part = None if limit is not None else _AttemptStderr(state_dir)   # a partial rebuild is the log's prefix only
+    parts, size, prev = [], 0, None
     with open(raw, "rb") as f:
         for line in f:
             if limit is not None and size >= limit:
                 break
             start = size
             size += len(line)
-            parts.append(_line_text(line, profile, start))
+            if part is not None:
+                parts.extend(_dump(e) for e in part.at(start))
+            evs = _line_events(line, profile, start, prev)
+            if part is not None:
+                part.note(evs)
+            parts.extend(_dump(e) for e in evs)
+            prev = line
+    if part is not None:
+        parts.extend(_dump(e) for e in part.end())
     if _cut_off(err):
         parts.append(_dump({"t": None, "type": "cutoff"}))
     _replace(ev, "".join(parts))
@@ -608,18 +832,28 @@ def _translate_file(state_dir, types=None):
     raw, _, _, err = _paths(state_dir)
     marks = [_MARKERS[t] for t in types] if types and all(t in _MARKERS for t in types) else None
     profile = _start_profile_source(state_dir)
+    # then every line is read (marks is None), and the stream's events are all of them
+    part = _AttemptStderr(state_dir) if types is None or "provider_error" in types else None
     out = []
     size = 0
+    prev = None
     try:
         with open(raw, "rb") as f:
             for line in f:
                 start = size
                 size += len(line)
-                if marks is not None and not any(m.search(line) for m in marks):
-                    continue
-                out.extend(translate(line.decode("utf-8", "replace"), profile, start))
+                if part is not None:
+                    out.extend(part.at(start))
+                if marks is None or any(m.search(line) for m in marks):
+                    evs = _line_events(line, profile, start, prev)
+                    if part is not None:
+                        part.note(evs)
+                    out.extend(evs)
+                prev = line
     except OSError:
         return None
+    if part is not None:
+        out.extend(part.end())
     if (types is None or "cutoff" in types) and _cut_off(err):
         out.append({"t": None, "type": "cutoff"})
     return out
@@ -644,8 +878,9 @@ def events(state_dir, write=True, types=None):
     except (OSError, ValueError):
         covered = -1
     # behind the raw log, or a raw log that a new start truncated (covered > size): rebuild, unless a recorder is
-    # writing the file (then it is being kept up to date, and the lines read so far are the truth)
-    if not os.path.exists(ev) or covered != rsize:
+    # writing the file (then it is being kept up to date, and the lines read so far are the truth). A session that ended
+    # with exit code 124 is rebuilt too: its timeout event comes from session.rc, which the live recorder never sees (S19-AC-11).
+    if not os.path.exists(ev) or covered != rsize or _rc_of(state_dir) == RC_TIMEOUT:
         try:
             rebuild(state_dir)
         except Exception as e:   # never a traceback for the readers: they get the events file as it is
@@ -655,8 +890,16 @@ def events(state_dir, write=True, types=None):
 
 
 def _finish(state_dir):
-    """After the session: the cutoff is the last event, once."""
+    """After the session: the cutoff is the last event, once. When an attempt's part of session.stderr names a provider failure,
+    the whole log is rebuilt: the live recorder writes no stderr event, and the rebuild (what a reader gets) places each
+    attempt's at the end of its own lines, so the live file is that too."""
     _, ev, _, err = _paths(state_dir)
+    if any(_stderr_failure(_stderr_tail(err, lo, hi)) is not None for _, _, lo, hi in _attempt_spans(state_dir)):
+        try:
+            _build(state_dir)
+        except Exception as e:   # never a traceback out of the recorder's end (the readers' rule)
+            _say("events.jsonl not rebuilt", e)
+        return
     if not _cut_off(err):
         return
     try:
@@ -729,7 +972,9 @@ def _record_stream(src, evf, pos, base, out, profile=None):
     truth), then its events, then the position of the raw log that events.jsonl covers. A failure in the events leaves
     the position behind, so that a rebuild makes them whole, and does not stop the stream."""
     done, ok, raw_ok = base, True, True
+    prev = None   # the raw line before this one (S19: see translate's prev)
     for line in src:
+        before, prev = prev, line
         if raw_ok:
             try:
                 out.write(line)
@@ -741,7 +986,7 @@ def _record_stream(src, evf, pos, base, out, profile=None):
         if not (ok and raw_ok):
             continue
         try:
-            evf.write(_line_text(line, profile))
+            evf.write(_line_text(line, profile, None, before))
             evf.flush()
             if done is not None:
                 _write_pos(pos, done)
@@ -944,3 +1189,255 @@ def small_start(state_dir, prompt):
     argv = ["claude", "-p", prompt] + model + ["--tools", "", "--max-turns", "1", "--strict-mcp-config",
             "--disable-slash-commands", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
     return _run(state_dir, state_dir, argv, True, unset=("ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "NOODLEBOT_FORGE_TOKEN_SCRIPT"))
+
+
+# --- the subagent dispatches of a session (C02) -------------------------------------------------------------------------
+
+DISPATCH_KEYS = ("id", "label", "agent", "model_asked", "effort_asked", "model", "models", "input_tokens", "output_tokens",
+                 "cache_read_tokens", "cache_write_tokens", "cost_usd", "started", "ended", "wall_s")
+DISPATCH_TOOLS = ("Agent", "Task")   # the tool uses that dispatch a subagent (Task: the older name of Agent)
+# The list prices, in $ per million tokens, of the models named here, taken on PRICES_DATE. A cache write is priced by its
+# lifetime (5 minutes or 1 hour). A model not here (Haiku) has no cost: its cost is unknown, not wrong.
+PRICES_DATE = "2026-12-08"
+PRICES = {
+    "claude-opus-5-5": {"input": 4, "output": 20, "cache_read": 0.20, "cache_write_5m": 5, "cache_write_1h": 8},
+    "claude-sonnet-5-5": {"input": 2, "output": 10, "cache_read": 0.10, "cache_write_5m": 2.5, "cache_write_1h": 4},
+}
+
+
+def _str(v):
+    return v if isinstance(v, str) else None
+
+
+def _ident(v):
+    """v when it can be a part of a file name (letters, digits, _ and -), else None: a session or agent id names a file."""
+    return v if isinstance(v, str) and re.fullmatch(r"[\w-]+", v) else None
+
+
+def _count(v):
+    """v when it is a token count (an int, not a bool, not negative), else None: the count is unknown."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _sum(vals):
+    """The sum of counts, None when one of them is unknown: an unknown count never sums to 0."""
+    return None if any(v is None for v in vals) else sum(vals)
+
+
+def _when(s):
+    """The UTC datetime of an ISO 8601 string (a Z suffix allowed), None when it is not one."""
+    if not isinstance(s, str):
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        return None
+    return t if t.tzinfo is not None else t.replace(tzinfo=datetime.timezone.utc)
+
+
+def _stamp(d):
+    """(datetime, text) of a raw line: its timestamp, else its written_at (a task notification has only that); (None, None)
+    when neither is a time."""
+    for k in ("timestamp", "written_at"):
+        t = _when(d.get(k))
+        if t is not None:
+            return t, d[k]
+    return None, None
+
+
+def _later(*pairs):
+    """The (datetime, text) pair with the latest datetime of those given; (None, None) when none has one."""
+    best = (None, None)
+    for p in pairs:
+        if p[0] is not None and (best[0] is None or p[0] > best[0]):
+            best = p
+    return best
+
+
+def _blocks(d):
+    """The content blocks (dicts) of a raw line's message, in order."""
+    msg = d.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _objects(path):
+    """The JSON objects of a file's lines, in order, one line at a time; a line that is no object (garbled, or cut short)
+    is skipped. OSError when the file cannot be read."""
+    with open(path, "rb") as f:
+        for line in f:
+            try:
+                d = json.loads(line.decode("utf-8", "replace"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(d, dict):
+                yield d
+
+
+def price_cost(model, input, output, cache_read, write_5m, write_1h):
+    """The list-price cost in dollars of one message's counts on model (PRICES, taken on PRICES_DATE); None when the table
+    has no such model or one of the counts is unknown."""
+    price = PRICES.get(model) if isinstance(model, str) else None
+    counts = (input, output, cache_read, write_5m, write_1h)
+    if price is None or any(_count(c) is None for c in counts):
+        return None
+    return (input * price["input"] + output * price["output"] + cache_read * price["cache_read"]
+            + write_5m * price["cache_write_5m"] + write_1h * price["cache_write_1h"]) / 1e6
+
+
+def _writes(usage, cc):
+    """(5-minute, 1-hour) cache writes of a message whose cache_creation_input_tokens is cc: the split its usage gives when
+    the split adds up to cc, (0, 0) when cc is 0 and there is no split, else (None, None)."""
+    split = usage.get("cache_creation")
+    split = split if isinstance(split, dict) else {}
+    w5, w1 = _count(split.get("ephemeral_5m_input_tokens")), _count(split.get("ephemeral_1h_input_tokens"))
+    if cc == 0 and not split:
+        return 0, 0
+    if cc is not None and w5 is not None and w1 is not None and w5 + w1 == cc:
+        return w5, w1
+    return None, None
+
+
+def _message_counts(model, usage, exact):
+    """One message's counts. The output count is kept only when the usage is the transcript's final one (exact): the raw
+    log's usage is the one written when the message's first block was sent, so its output count is too low. rank is the
+    output count a dispatch's model is chosen by (the raw log's, when that is all there is)."""
+    u = usage if isinstance(usage, dict) else {}
+    out, cc = _count(u.get("output_tokens")), _count(u.get("cache_creation_input_tokens"))
+    w5, w1 = _writes(u, cc)
+    return {"model": model if isinstance(model, str) else None, "input": _count(u.get("input_tokens")),
+            "output": out if exact else None, "rank": out or 0, "cache_read": _count(u.get("cache_read_input_tokens")),
+            "cache_write": cc, "w5": w5, "w1": w1}
+
+
+def _totals(msgs):
+    """The counts, cost, models and model of a dispatch from its distinct messages. A count or the cost is None when one
+    message's is unknown. models: in order of first use. model: the one with the most output tokens (the first of equals),
+    None when no message names one."""
+    def total(key):
+        return _sum([m[key] for m in msgs]) if msgs else None
+    models = []
+    for m in msgs:
+        if m["model"] and m["model"] not in models:
+            models.append(m["model"])
+    model, best = None, None
+    for name in models:
+        rank = sum(m["rank"] for m in msgs if m["model"] == name)
+        if best is None or rank > best:
+            model, best = name, rank
+    costs = [price_cost(m["model"], m["input"], m["output"], m["cache_read"], m["w5"], m["w1"]) for m in msgs]
+    return {"input_tokens": total("input"), "output_tokens": total("output"), "cache_read_tokens": total("cache_read"),
+            "cache_write_tokens": total("cache_write"), "cost_usd": None if not msgs or None in costs else sum(costs),
+            "models": models, "model": model}
+
+
+def _transcript(rec):
+    """(messages, last time) of a dispatch's transcript: Claude Code's subagents folder under $CLAUDE_CONFIG_DIR (else
+    ~/.claude), projects/<cwd with / and . written as ->/<session id>/subagents/agent-<agent id>.jsonl. messages maps each
+    message id to the (model, usage) of the last entry that has it; last time is the latest entry's. None when the
+    transcript is not there or cannot be read."""
+    sess, agent = _ident(rec["session"]), _ident(rec["agent_id"])
+    if not (sess and agent and isinstance(rec["cwd"], str)):
+        return None
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    path = os.path.join(base, "projects", re.sub(r"[/.]", "-", rec["cwd"]), sess, "subagents", "agent-%s.jsonl" % agent)
+    msgs, last = {}, (None, None)
+    try:
+        for d in _objects(path):
+            last = _later(last, _stamp(d))
+            msg = d.get("message")
+            if d.get("type") == "assistant" and isinstance(msg, dict) and _str(msg.get("id")):
+                msgs[msg["id"]] = (msg.get("model"), msg.get("usage"))
+    except (OSError, ValueError):
+        return None
+    return msgs, last
+
+
+def _new_dispatch(tid, block, sess, cwd, start):
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    return {"id": tid, "session": sess, "cwd": cwd, "label": _str(inp.get("description")),
+            "agent": _str(inp.get("subagent_type")), "model_asked": _str(inp.get("model")),
+            "effort_asked": _str(inp.get("effort")), "start": start, "agent_id": None, "notified": (None, None),
+            "returned": (None, None), "last": (None, None), "raw": {}}
+
+
+def _subagent_line(rec, d):
+    """A line of a dispatch's subagent: its time may be the dispatch's last, and an assistant message keeps the (model,
+    usage) of the last line that gives its id (the raw log repeats a message once per content block)."""
+    rec["last"] = _later(rec["last"], _stamp(d))
+    msg = d.get("message")
+    if d.get("type") == "assistant" and isinstance(msg, dict) and _str(msg.get("id")):
+        rec["raw"][msg["id"]] = (msg.get("model"), msg.get("usage"))
+
+
+def _scan(path):
+    """The dispatch records of a raw log, in order. A dispatch is an Agent or Task tool use of the main thread (no
+    parent_tool_use_id) with its session id and cwd (the last init line before it). Its agent id is its task_started's
+    task_id, else its tool_result's agentId. Its result is its task_notification, else its main-thread tool_result that is
+    not async_launched. The lines whose parent is its id are its subagent's."""
+    recs, by_id = [], {}
+    sess = cwd = None
+    for d in _objects(path):
+        kind, parent = d.get("type"), d.get("parent_tool_use_id")
+        if kind == "system" and d.get("subtype") == "init" and _str(d.get("session_id")):
+            sess, cwd = d["session_id"], _str(d.get("cwd"))
+        elif parent:
+            rec = by_id.get(_str(parent))
+            if rec is not None:
+                _subagent_line(rec, d)
+        elif kind == "assistant":
+            for b in _blocks(d):
+                tid = _str(b.get("id"))
+                if b.get("type") == "tool_use" and b.get("name") in DISPATCH_TOOLS and tid and tid not in by_id:
+                    by_id[tid] = _new_dispatch(tid, b, sess, cwd, _stamp(d))
+                    recs.append(by_id[tid])
+        elif kind == "system" and d.get("subtype") == "task_started":
+            rec = by_id.get(_str(d.get("tool_use_id")))
+            if rec is not None and rec["agent_id"] is None:
+                rec["agent_id"] = _str(d.get("task_id"))
+        elif kind == "system" and d.get("subtype") == "task_notification":
+            rec = by_id.get(_str(d.get("tool_use_id")))
+            if rec is not None:
+                rec["notified"] = _stamp(d)
+        elif kind == "user":
+            tur = d.get("tool_use_result") if isinstance(d.get("tool_use_result"), dict) else {}
+            for b in _blocks(d):
+                rec = by_id.get(_str(b.get("tool_use_id"))) if b.get("type") == "tool_result" else None
+                if rec is None:
+                    continue
+                if rec["agent_id"] is None:
+                    rec["agent_id"] = _str(tur.get("agentId"))
+                if tur.get("status") != "async_launched":
+                    rec["returned"] = _stamp(d)
+    return recs
+
+
+def _dispatch_object(rec):
+    """The dispatch's object (DISPATCH_KEYS). Its messages are its transcript's when the transcript has any (the final usage,
+    so its output count is known), else the raw log's (its input and cache counts only). ended is the latest of its result,
+    its last message's (the transcript's and the raw log's) and nothing when there is neither."""
+    tr = _transcript(rec)
+    if tr is not None and tr[0]:
+        msgs = [_message_counts(m, u, True) for m, u in tr[0].values()]
+    else:
+        msgs = [_message_counts(m, u, False) for m, u in rec["raw"].values()]
+    tot = _totals(msgs)
+    result = rec["notified"] if rec["notified"][0] is not None else rec["returned"]
+    end = _later(result, rec["last"], tr[1] if tr is not None else (None, None))
+    start = rec["start"]
+    wall = (end[0] - start[0]).total_seconds() if start[0] is not None and end[0] is not None else None
+    return {"id": rec["id"], "label": rec["label"], "agent": rec["agent"], "model_asked": rec["model_asked"],
+            "effort_asked": rec["effort_asked"], "model": tot["model"], "models": tot["models"],
+            "input_tokens": tot["input_tokens"], "output_tokens": tot["output_tokens"],
+            "cache_read_tokens": tot["cache_read_tokens"], "cache_write_tokens": tot["cache_write_tokens"],
+            "cost_usd": tot["cost_usd"], "started": start[1], "ended": end[1], "wall_s": wall}
+
+
+def dispatches(state_dir):
+    """The subagent dispatches of the session whose raw log is in state_dir, in dispatch order: one object per dispatch with
+    the keys DISPATCH_KEYS. [] when there is no raw log or it cannot be read."""
+    try:
+        recs = _scan(_paths(state_dir)[0])
+    except OSError:
+        return []
+    return [_dispatch_object(rec) for rec in recs]

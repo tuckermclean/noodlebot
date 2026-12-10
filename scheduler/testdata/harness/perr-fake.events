@@ -1,0 +1,5 @@
+{"t":"2026-12-09T10:00:00Z","type":"start","session":"sess-perr-rec"}
+{"t":"2026-12-09T10:00:01Z","type":"provider_error","kind":"server","retry":null}
+{"t":"2026-12-09T10:05:00Z","type":"start","session":"sess-perr-rec"}
+{"t":"2026-12-09T10:05:01Z","type":"text","text":"Back at work."}
+{"t":"2026-12-09T10:05:04Z","type":"result","subtype":"success","text":"Done.","cost":0.4,"turns":4,"limit":false}

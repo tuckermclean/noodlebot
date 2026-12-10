@@ -39,6 +39,9 @@ back for changing files outside the spec files (see RESUMING below). Nobody can 
 @REASON-BEGIN@
   The last session ended: @REASON@.
 @REASON-END@
+@PROFILE-BEGIN@
+  - Profile switch: this session continues on @NEWPROFILE@; the conversation of the earlier session on @OLDPROFILE@ is not available on this provider; carry on from the brief, the logs, the commits and the CI runs. The PR body's criterion -> evidence table keeps the rows of both attempts.
+@PROFILE-END@
   - Read out/node/@ID@/ (brief, logs) and git log origin/main..HEAD first. Keep the existing brief and
     add to it rather than rewrite it. Carry on from the last reviewed slice; do not redo a slice that
     is already committed and reviewed.

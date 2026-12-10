@@ -28,8 +28,10 @@ TESTS = \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
 	scheduler/models.test.sh \
+	scheduler/catalog.test.sh \
 	scheduler/loop-s23-none.test.sh \
 	scheduler/loop-s23-hold.test.sh \
+	scheduler/loop-s30.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
@@ -45,6 +47,7 @@ TESTS = \
 	scheduler/loop-s23-pickrole.test.sh \
 	scheduler/models-s23-secret.test.sh \
 	scheduler/models-s23-echo.test.sh \
+	scheduler/models-s26.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
@@ -52,6 +55,7 @@ TESTS = \
 	scheduler/loop-s20-pickup.test.sh \
 	scheduler/loop-s20-bootstrap.test.sh \
 	scheduler/report-s20.test.sh \
+	scheduler/report-m06.test.sh \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
 	scheduler/report-t06.test.sh \
@@ -262,11 +266,26 @@ TESTS = \
 	scheduler/api-p03.test.sh \
 	scheduler/harness.test.sh \
 	scheduler/harness-s18.test.sh \
+	scheduler/harness-s19.test.sh \
+	scheduler/readme-s19.test.sh \
+	scheduler/capacity-s19.test.sh \
+	scheduler/loop-s19-failover.test.sh \
+	scheduler/loop-s19-restart.test.sh \
+	scheduler/loop-s19-error.test.sh \
+	scheduler/loop-s19-error2.test.sh \
+	scheduler/loop-s19-wait.test.sh \
+	scheduler/loop-s19-stranded.test.sh \
 	scheduler/harness-s25.test.sh \
+	scheduler/harness-c02.test.sh \
+	scheduler/harness-s26.test.sh \
+	scheduler/harness-s29.test.sh \
 	scheduler/loop-s25.test.sh \
+	scheduler/loop-s26.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
+	scheduler/readme-s26.test.sh \
+	scheduler/readme-s30.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
@@ -312,6 +331,11 @@ TESTS = \
 	scheduler/kill-own.test.sh \
 	scheduler/run-session-s12.test.sh \
 	scheduler/loop-s12.test.sh \
+	scheduler/disk.test.sh \
+	scheduler/loop-m06-hold.test.sh \
+	scheduler/loop-m06-resume.test.sh \
+	scheduler/loop-m06-prio.test.sh \
+	scheduler/loop-m06-housekeep.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 
