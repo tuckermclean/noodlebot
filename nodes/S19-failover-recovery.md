@@ -17,6 +17,7 @@ event and its kinds, the stderr and exit-code error translation, and their rows 
 `scheduler/unattended-followup.md`, the profile-switch lines of the resume section; in `scheduler/report.py`, the
 Waiting-on-you item of a PR whose session stopped before its final review and the no-eligible-profile start clause;
 in `scheduler/capacity.py`, the count of running sessions under a claim key (a resume's own live session does not count against its profile's `MAX_SESSIONS`) and a cooldown hold that never shortens an existing one, with `scheduler/capacity-s19.test.sh` (new);
+in `scheduler/harness.py`, the `credential-path` operation (prints a profile's credential file path only; the auth hold's mtime key);
 the new tests `scheduler/harness-s19.test.sh`, `scheduler/loop-s19-failover.test.sh`,
 `scheduler/loop-s19-stranded.test.sh`, `scheduler/loop-s19-wait.test.sh`, `scheduler/loop-s19-restart.test.sh` and
 `scheduler/loop-s19-error.test.sh`, `scheduler/loop-s19-error2.test.sh`, their fixtures `scheduler/testdata/lib/loop-s19.sh`,
@@ -98,7 +99,7 @@ shown Waiting. The recovery keeps S04's resume contract and the node skill's TDD
 3. **A hard limit moves the work at once.** When a session ends on the plan's usage limit (T01's `limit_exit`), its
    profile is marked ineligible until the last rejected reading's reset (or `COOLDOWN` when none is known), and the
    same tick's later starts take the next eligible profile. A running session of that profile is not stopped; an
-   idle-by-limit session (S06) on a profile held past its reset with another profile eligible is stopped and restarted
+   idle-by-limit session (S06) on a profile that is held (before or after its reset) with another profile eligible is stopped and restarted
    fresh on the next eligible profile, in the same worktree and branch, with S04's leftover step, so its commits, brief,
    frozen tests and evidence survive. With no other eligible profile it waits for the reset as S06 does. *S19-AC-2.*
 4. **A recognized provider failure is infrastructure, not a failed try.** The Claude Code backend translates a failed
