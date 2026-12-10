@@ -261,11 +261,12 @@ The tested DeepSeek Flash configuration, with the DeepSeek key in `~/.config/noo
 
 Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh start`.
 
-**Codex profile.** `SCHED_PROFILE=codex` runs the sessions under Codex on the owner's ChatGPT login; the built-in `codex`
-profile needs no file, and its harness is `codex`. The login is made with `codex login` on the ChatGPT account, and
+**Codex profile.** `SCHED_PROFILE=codex` names the built-in `codex` profile, which needs no file and whose harness is `codex`: its
+sessions run under Codex on the owner's ChatGPT login, but a loop pinned to it starts nothing until S27 (see below).
+The login is made with `codex login` on the ChatGPT account, and
 `codex login status` checks it: an API key is never used. Codex reads the login from its own login folder (`$CODEX_HOME`,
 default `~/.codex`), and it is never copied into a repository, a state folder, a log or a prompt, never printed and never
-sent to another provider. A profile file with `HARNESS=codex` (under any name) does the same. The credentials stay apart:
+sent to another provider. A profile file with `HARNESS=codex` (under any name) is a Codex profile too. The credentials stay apart:
 a Codex session never sees the Claude token, a provider's token or a forge credential, and a Claude session never sees
 Codex's login.
 
@@ -283,7 +284,14 @@ names for the owner's GPT models:
     MODEL_OPUS=gpt-example-large
 
 Role-dispatching sessions (node builds, updates and feedback) do not run on Codex yet: the loop starts none of them until
-S29's recorded run shows they can. Triage and adoption sessions run under Codex.
+S29's recorded run shows they can. Triage and adoption sessions run under Codex in a loop started with
+`SCHED_HARNESS=codex`.
+
+Until the codex profile has its own capacity record (S27), start a loop on Codex with
+`SCHED_HARNESS=codex scheduler/loops.sh start`. With no `SCHED_PROFILE` there is no capacity step, and the model policy
+and each session use the built-in `codex` profile: its login, and its tier keys from a file named `codex`. A loop pinned
+with `SCHED_PROFILE=codex`, or with a profile file that has `HARNESS=codex` (under any name), starts nothing at the
+capacity step, because `capacity.py select` refuses a Codex profile until then.
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
