@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"sess-mid","timestamp":"2026-12-09T10:00:00Z"}
+{"type":"result","subtype":"success","timestamp":"2026-12-09T10:00:02Z","is_error":true,"result":"I could not fix the API Error: 500 in tests","total_cost_usd":0.1,"num_turns":2}

@@ -264,6 +264,15 @@ TESTS = \
 	scheduler/api-p03.test.sh \
 	scheduler/harness.test.sh \
 	scheduler/harness-s18.test.sh \
+	scheduler/harness-s19.test.sh \
+	scheduler/readme-s19.test.sh \
+	scheduler/capacity-s19.test.sh \
+	scheduler/loop-s19-failover.test.sh \
+	scheduler/loop-s19-restart.test.sh \
+	scheduler/loop-s19-error.test.sh \
+	scheduler/loop-s19-error2.test.sh \
+	scheduler/loop-s19-wait.test.sh \
+	scheduler/loop-s19-stranded.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/harness-s26.test.sh \
