@@ -17,6 +17,7 @@ loop's end-to-end case) may edit these files directly between calls, for example
   line_comments.json {"<pr number>": [line comment]}: id, body, author, path, line, in_reply_to, created_at, and
                      "outdated" (true: GitHub gives no `line` for it, only `original_line`; `line` here is that one).
   threads.json       {"<pr number>": [{"id": str, "resolved": bool, "comments": [line comment id]}]}
+                     "resolved_by" (optional, S16): the login that resolved the thread, a bot's with its [bot] suffix; absent = null.
   events.json        {"<number>": [{"event", "label": name|None, "actor": login|None, "created_at"}]}
   labels.json        [{"name", "color", "description"}]
   checks.json        {"<commit sha>": [{"name", "status", "conclusion"}]}

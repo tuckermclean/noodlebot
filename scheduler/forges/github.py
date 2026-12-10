@@ -154,12 +154,12 @@ _PARTS = {
     "pr": ("pr_list", "pr_view", "pr_create", "pr_edit", "pr_close", "pr_comment", "_pr_rest", "_json", "_pr_row"),
     "prlines": (),
     "review": ("pr_comments", "pr_reviews", "pr_line_comments", "pr_reply", "pr_resolve_thread", "pr_review", "pr_dismiss_review", "pr_head_ref",
-               "_paginate", "_thread_author"),
+               "pr_threads", "_paginate", "_thread_author"),
     "issue": ("issue_list", "issue_view", "issue_comments", "issue_create", "issue_edit", "issue_comment", "issue_close",
               "issue_reopen", "issue_pin", "issue_unpin", "issue_events", "issue_react", "_pin", "_seen", "label_list",
               "label_ensure", "label_add", "label_remove", "_labels", "commit_checks"),
     "artifact": ("ci_artifact",),
-    "misc": ("ci_runs", "ci_rerun", "ci_dispatch", "ci_logs", "site_publish", "branch_push", "branch_delete"),
+    "misc": ("ci_runs", "ci_rerun", "ci_dispatch", "ci_logs", "ci_jobs", "site_publish", "branch_push", "branch_delete"),
 }
 _PART_OF = {m: p for p, ms in _PARTS.items() for m in ms}
 _LOADED = set()

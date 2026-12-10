@@ -541,3 +541,34 @@ def _g12_thread_author(self, thread):
 
 
 Backend._thread_author = _g12_thread_author
+
+
+# --- S16 (slice G): pr threads and ci jobs (added) ---
+# pr_threads(number): the threads of threads.json for that PR, in the file's order, each {"id", "resolved", "resolved_by" (the login
+# given there, absent = null), "comments"}; a number with no entry has none (the fake forge makes no PR check). ci_jobs(run,
+# attempt=None): the jobs ci_logs gives, with id, name, conclusion and html_url, and no log: no request for one, no capability
+# check, and the failures of ci_logs' listing (an unknown run, an attempt the run has not, forge.json "refuse_attempts").
+def _s16_pr_threads(self, number):
+    w = self._w()
+    return [{"id": t["id"], "resolved": bool(t["resolved"]), "resolved_by": t.get("resolved_by"), "comments": list(t["comments"])}
+            for t in w.threads.get(str(int(number)), [])]
+
+
+def _s16_ci_jobs(self, run, attempt=None):
+    w = self._w()
+    if attempt is None:
+        jobs = _world.ci_jobs(w, run)
+        if jobs is None:
+            raise forge.ForgeError("fake forge: run %s not found" % run)
+    else:
+        if w.forge.get("refuse_attempts"):
+            raise forge.ForgeError("fake forge: the attempts of run %s are refused" % run)
+        jobs = _world.ci_attempt_jobs(w, run, attempt)
+        if jobs is None:
+            raise forge.ForgeError("fake forge: run %s has no attempt %s" % (run, attempt))
+    base = "fake://%s/%s/" % (w.forge["owner"], w.forge["name"])
+    return [{"id": j["id"], "name": j["name"], "conclusion": j["conclusion"], "html_url": base + _world.job_path(w, run, j["id"])}
+            for j in jobs]
+
+
+Backend.pr_threads, Backend.ci_jobs = _s16_pr_threads, _s16_ci_jobs
