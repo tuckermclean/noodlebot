@@ -1598,8 +1598,13 @@ stop_idle() {
 # (S18-AC-11). With profiles (T06) the loop's profiles are the order, and a session of one of them resumes under its own.
 # With the start queue (SCHED_RAMP=1) such a session is a waiting unit (want, kind resumed) and is left
 # untouched; resume_idle <saw> <dir> then does it, when turn.py grants the turn (returns 1 if it failed).
+# With profiles of more than one (S19-AC-2, slice H) a session whose reset is still ahead is not left until the reset when its own
+# profile is held and another profile of the order is eligible: it is stopped and restarts fresh there at once, by the same code as
+# below. Its own profile is asked alone first (cap_sel_in): a free one leaves the session as it is, one held asks cap_sel for another.
+# No other eligible profile: the session stays as it is, one status line per streak. A reset ahead is never a waiting unit (the stop
+# needs no turn; the restart does). One profile in the order: nothing before the reset, as before.
 resume_idle() {
-	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new
+	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre
 	[ "$throttled" = 1 ] && [ "$ramp" != 1 ] && return
 	# S23: under a policy hold no limit-idle session is stopped, resumed or handed to the queue (running ones go on)
 	if [ "$pol_hold" = 1 ]; then [ -n "$only" ] && return 1; return 0; fi
@@ -1610,7 +1615,15 @@ resume_idle() {
 		alive "$p" "$id" || continue
 		rs=$(idle_by_limit "$d") || continue
 		read -r reset sid <<<"$rs"
-		[ $(($(date +%s) - reset)) -gt 120 ] || continue
+		# S19-AC-2 (slice H): a reset still ahead is a move candidate only when the order has two or more profiles; the reset gate
+		# (over 2 minutes past the reset) is S06's and applies to every other session
+		pre=0 new=''
+		if [ "$reset" -gt "$(date +%s)" ]; then
+			[[ $cap_order == *,* ]] || continue
+			pre=1
+		else
+			[ $(($(date +%s) - reset)) -gt 120 ] || continue
+		fi
 		[ "$(cat "$d/resumed" 2>/dev/null)" = "$reset" ] && continue
 		# without resume the session is not a waiting unit: it is ended below as a limit exit, restarting as a new start.
 		# The scope holds it before it is handed to the start queue or resumed directly (S20-AC-11): left exactly as it
@@ -1619,7 +1632,7 @@ resume_idle() {
 		name=$(task_name "$d")
 		scope_check "$k" "$name" "resume|$d" || continue
 		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles
-		if [ "$ramp" = 1 ] && [ -z "$only" ] && has_cap resume; then
+		if [ "$ramp" = 1 ] && [ -z "$only" ] && [ "$pre" = 0 ] && has_cap resume; then
 			want "$k" resumed - "$d" "resume|$d"
 			continue
 		fi
@@ -1629,6 +1642,7 @@ resume_idle() {
 		# profile with the usage-limit resume prompt; one status line names it and both profiles.
 		sp=$(hev profile "$d" 2>/dev/null) || sp=anthropic
 		if ! on_profile "$sp"; then
+			[ "$pre" = 1 ] && continue   # S19-AC-2 (slice H): recorded on another profile, a session whose reset is ahead waits for it, as before
 			stop_idle "$d" "$p" || { note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue; }
 			wait "$p" 2>/dev/null
 			nl=()
@@ -1640,6 +1654,20 @@ resume_idle() {
 			{ [ "$triaging" = "$id" ] || [ "$triaging" = "adopt-$(basename "$d")" ]; } && triaging=''
 			[ -n "$only" ] && return 1
 			continue
+		fi
+		# S19-AC-2 (slice H): a reset still ahead. The session's own profile is asked alone (cap_sel_in, one call a tick): free, the session is left
+		# as it is; held, cap_sel gives another eligible profile of the order and the session moves below, after the policy check; none, one status
+		# line per streak says why. The stop needs no turn: the restart it leads to is an ordinary start.
+		if [ "$pre" = 1 ]; then
+			if cap_sel_in "$sp" "$d"; then unset "cap_said[resume|$d]"; continue; fi
+			if ! cap_sel "$d"; then
+				[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
+				[ -n "$only" ] && return 1
+				continue
+			fi
+			if [ "$cap_prof" = "$sp" ]; then unset "cap_said[resume|$d]"; continue; fi
+			new=$cap_prof
+			cap_release "$d" "$new"
 		fi
 		# S7 (S23-AC-7, T06-AC-14): with profiles the owner's policy file is checked under the session's own profile before the session is stopped or
 		# resumed. A file not valid under it leaves the session as it is (still idle, not stopped, not resumed, no start used) and one line says so
@@ -1654,17 +1682,18 @@ resume_idle() {
 		# start given back, its conversation not resumed) and the fresh start takes that profile (launch). No eligible profile: the session stays
 		# as it is (not stopped, not resumed, no start used), one line per streak says why, and the next tick asks again.
 		if [ -n "$cap_order" ]; then
-			if ! cap_sel "$d"; then
-				[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
-				[ -n "$only" ] && return 1
-				continue
-			fi
-			unset "cap_said[resume|$d]"
-			new=''
-			if [ "$cap_prof" != "$sp" ]; then
-				new=$cap_prof
-				cap_release "$d" "$new"
-				cap_sel_in "$sp" "$d" && [ "$cap_prof" = "$sp" ] && new=''
+			if [ "$pre" = 0 ]; then
+				if ! cap_sel "$d"; then
+					[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
+					[ -n "$only" ] && return 1
+					continue
+				fi
+				unset "cap_said[resume|$d]"
+				if [ "$cap_prof" != "$sp" ]; then
+					new=$cap_prof
+					cap_release "$d" "$new"
+					cap_sel_in "$sp" "$d" && [ "$cap_prof" = "$sp" ] && new=''
+				fi
 			fi
 			if [ -n "$new" ]; then
 				stop_idle "$d" "$p" || { note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue; }

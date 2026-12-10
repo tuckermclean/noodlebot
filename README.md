@@ -291,9 +291,9 @@ it holds its work and says why.
 
 **The hard limit.** A session that ends on its plan's usage limit makes its profile ineligible until the reset the limit
 names, or for `COOLDOWN` when no reset is known. The same tick's next start takes the next eligible profile. Sessions
-already running on that profile are not stopped. An idle session waiting on the limit is stopped once another profile of
-the order is eligible, and it restarts there in the same worktree and branch. With no other eligible profile it waits for
-the reset, as before.
+already running on that profile are not stopped. An idle session waiting on the limit is stopped as soon as its own profile
+is held and another profile of the order is eligible, before its reset, and it restarts there in the same worktree and
+branch. With no other eligible profile it waits for the reset, as before.
 
 **The fresh restart.** A restart on a different profile is a new conversation, never a `--resume` of the old session. The
 worktree, its commits, brief, frozen tests and evidence stay as they are, and the uncommitted changes are saved in the
