@@ -276,6 +276,7 @@ TESTS = \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
 	scheduler/readme-s26.test.sh \
+	scheduler/readme-s30.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
