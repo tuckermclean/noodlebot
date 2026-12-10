@@ -53,8 +53,9 @@ def short(v):
 
 
 def word(v):
-    """True for a string of one or more characters with no whitespace."""
-    return isinstance(v, str) and ONE_WORD.fullmatch(v) is not None
+    """True for a string of one or more printable characters with no whitespace. A lone surrogate (no UTF-8 form) and a
+    control character are not printable, so a name, pool or model id that passes is printed whole by any line."""
+    return isinstance(v, str) and ONE_WORD.fullmatch(v) is not None and v.isprintable()
 
 
 def price(v):
@@ -177,7 +178,7 @@ def model_problems(i, m, names, pools):
     label = short(m["name"]) if word(m.get("name")) else p
     if "name" in m:
         if not word(m["name"]):
-            problems.append("%s.name: must be a short label with no spaces" % p)
+            problems.append("%s.name: must be a short label: one printable word with no spaces" % p)
         elif m["name"] in names:
             problems.append("%s.name: duplicate of models[%d].name" % (p, names[m["name"]]))
         else:
@@ -192,7 +193,7 @@ def model_problems(i, m, names, pools):
         else:
             known = (short(pool), pools[pool])
     if "model" in m and not word(m["model"]):
-        problems.append("%s.model: must be a model id, one word with no spaces" % p)
+        problems.append("%s.model: must be a model id: one printable word with no spaces" % p)
     if "efforts" in m:
         problems += efforts_problems(p, m["efforts"])
     if "tier" in m and (type(m["tier"]) is not int or not 0 <= m["tier"] <= TIER_MAX):
@@ -305,6 +306,8 @@ def listing(path, as_json):
 
 
 def main(argv):
+    # a line of output cannot fail to encode: a character the locale's encoding lacks is written as an escape
+    sys.stdout.reconfigure(errors="backslashreplace")
     op, a = (argv[0], argv[1:]) if argv else ("", [])
     try:
         if op == "check" and len(a) == 1:
