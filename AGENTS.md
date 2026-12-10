@@ -59,8 +59,8 @@ Build a node with `/noodlebot:node <ID>`. This section is this repository's part
 - Never edit a script in place that a running loop or session may be executing (`scheduler/*.sh`,
   `~/.config/noodlebot/token`): write a new file and rename it over the old one.
 - Sessions work only in their worktree. They never change the live checkout `~/gitrepos/noodlebot`,
-  never start, stop or restart a loop, and never read `~/.config/noodlebot/` except by running the
-  token script.
+  never start, stop or restart a loop, never read `~/.config/noodlebot/` except by running the
+  token script, and never read Codex's login folder (`$CODEX_HOME`, default `~/.codex`).
 - Nothing names one repository: take it from the loop's `owner/name` argument.
 - The scheduler never depends on the status issue: `report.py`'s failures are logged and ignored.
 

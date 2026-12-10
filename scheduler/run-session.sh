@@ -19,6 +19,7 @@
 # (NOODLEBOT_FORGE_REPO) appended, under `timeout -k 1` for SCHED_FILL_TIMEOUT whole seconds (default 60; empty, non-numeric or
 # zero: the default). Its output is discarded; a failure or a timeout is one stderr line, and the exit code and session.rc stay
 # the session's.
+# S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
 here=$(cd "$(dirname "$0")" && pwd -P)   # before the cd: $0 may be relative
@@ -70,6 +71,11 @@ fi
 printf '%s %s\n' "$(date +%s)" "$prof" >>"$dir/profiles"
 rawsize=$(wc -c 2>/dev/null <"$dir/session.jsonl" | tr -dc '0-9')
 printf '%s\n' "${rawsize:-0}" >>"$dir/profiles.pos"
+# S19: stderr.pos holds session.stderr's size at each attempt's start, one line per attempt, parallel to profiles.pos: a resumed
+# attempt appends to session.stderr too, so its own stderr is the bytes from its line to the next attempt's (the provider_error
+# fallback reads an attempt's failure only). A missing or misaligned record makes the read take the log as one attempt.
+errsize=$(wc -c 2>/dev/null <"$dir/session.stderr" | tr -dc '0-9')
+printf '%s\n' "${errsize:-0}" >>"$dir/stderr.pos"
 cd "$wt" || { echo 2 >"$dir/session.rc"; exit 2; }
 unset ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN
 # the forge the session reaches (G04): the repository and the forge CLI wrapper, which alone sets the token script for its own
