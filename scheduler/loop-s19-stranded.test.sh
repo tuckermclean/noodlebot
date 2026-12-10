@@ -18,6 +18,14 @@
 #   The comment reads (`issue_comments` calls in the fake forge's call log, the report step being off; the feedback step reads pr_comments) are the stranded
 #   check's: none for nm and qs, a few (not one a tick) for fr.
 #   sh scheduler/loop-s19-stranded.test.sh
+# Slice G (a rework of slice E, S19-AC-5, S19-AC-6, S19-AC-11): a session the LOOP stopped (a start timeout, a hang) while its node has an open PR
+# with no Fresh review at its head is a stranded end caused by infrastructure. The unit is a restarted loop's: a live stand-in session of the real
+# command line on profile a, launched and silent for 300 s (SCHED_HANG / SCHED_START_TIMEOUT 60 s: the loop stops it at its first check).
+#   hg  a start event, a silent log, no live child: stopped as a hang; a in a cooldown, the start given back, the node restarts on b (no FAILED)
+#   st  no start event: stopped as a start timeout; the same effects
+#   hw  the hang with a and b both under a balance hold: no start, no FAILED, one Waiting-on-you item naming PR #30 and the inference profile
+#   ah  S19-AC-6: both profiles auth-held (an auth provider_error on each, the loop's auth-hold records): report.py's start clause for the
+#       waiting unit says it waits for an inference profile, and names the auth hold
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # the runner runs *.test.sh with sh
 for v in $(env | cut -d= -f1 | grep -E '^(SCHED_|FAKE_|PICKUP|NOODLEBOT_|USAGE_|S09_|S08_|T06_|TMUX)'); do unset "$v"; done
 unset GH_TOKEN
@@ -63,6 +71,33 @@ GATE_SG=$T06/gate-sg
 } >"$T06/s-sg.events"
 s19sloop "$R_SG" sg T06_HOLD_START="$GATE_SG" FAKE_HARNESS_SCRIPT="$T06/s-sg.events" FAKE_HARNESS_RC=1
 U_SG=$(s19unit "$R_SG" sg N01) S_SG=$(t6st "$R_SG" sg)
+# slice G: a session the loop stops itself, on a node with a PR and no review (hg, st, hw), and two auth-held profiles (ah)
+s19stuck() {   # ROOT NAME KIND (start|hang): s19strand's node and PR, its dead session replaced by a live stand-in on a that is old and silent
+	local root=$1 n=$2 kind=$3 d now
+	s19strand "$root" "$n" normal none
+	d=$(s19unit "$root" "$n" N01)
+	rm -f "$d/session.rc"
+	now=$(date +%s)
+	if [ "$kind" = hang ]; then printf '%s\n' '{"t":null,"type":"start","session":"sess-g","profile":"a"}' | tee "$d/events.jsonl" >"$d/session.jsonl"
+	else : >"$d/events.jsonl"; : >"$d/session.jsonl"; fi
+	s19live "$root" "$n" N01 a
+	disown "$t6live_pid" 2>/dev/null
+	touch -d "@$((now - 300))" "$d/session.pid" "$d/events.jsonl" "$d/session.jsonl"
+}
+R_HG=$(t6root hg) R_ST=$(t6root st) R_HW=$(t6root hw) R_AH=$(t6root ah)
+t6cap "$R_HW" hold --profile a --kind balance 2>/dev/null
+t6cap "$R_HW" hold --profile b --kind balance 2>/dev/null
+s19stuck "$R_HG" hg hang
+s19stuck "$R_ST" st start
+s19stuck "$R_HW" hw hang
+s19sloop "$R_HG" hg SCHED_HANG=60 T06_HOLD_START="$NEVER"
+s19sloop "$R_ST" st SCHED_START_TIMEOUT=60 T06_HOLD_START="$NEVER"
+s19sloop "$R_HW" hw SCHED_HANG=60
+{
+	printf '%s\n' '{"t":null,"type":"start","session":"sess-ah"}'
+	printf '%s\n' '{"t":null,"type":"provider_error","kind":"auth","retry":null}'
+} >"$T06/g-auth.events"
+s19loop "$R_AH" ah FAKE_HARNESS_SCRIPT="$T06/g-auth.events" FAKE_HARNESS_RC=1 SCHED_PROFILES=a,b USAGE_PROBE=0 SCHED_REPORT=0
 DL=$(($(date +%s) + 40))
 U_RS=$(s19unit "$R_RS" rs N01) U_OD=$(s19unit "$R_OD" od N01) U_PE=$(s19unit "$R_PE" pe N01) U_WT=$(s19unit "$R_WT" wt N01)
 U_FR=$(s19unit "$R_FR" fr N01) U_NM=$(s19unit "$R_NM" nm N01) U_QS=$(s19unit "$R_QS" qs N01)
@@ -134,4 +169,43 @@ t6ok "S19-AC-5: a Fresh review posted at the same head after the first end: the 
 t6ok "S19-AC-5: ... the second end is a PR's end: stopped and stranded removed, 'ended (rc 1) with a PR' (sg)" sg_end
 t6ok "S19-AC-5: ... the PR's comments were read again at the second end (sg)" [ "$(s19creads sg)" -ge 2 ]
 t6ok "S19-AC-5: ... and the Waiting-on-you section has no item saying the PR has no Fresh review or waits for a profile (sg)" sg_noitem
+
+echo "== S19-AC-5, S19-AC-11: a session the loop stopped (hang, start timeout) with a PR and no review: a stranded end, the node restarts on b"
+U_HG=$(s19unit "$R_HG" hg N01) U_ST=$(s19unit "$R_ST" st N01) U_HW=$(s19unit "$R_HW" hw N01)
+S_HG=$(t6st "$R_HG" hg) S_ST=$(t6st "$R_ST" st) S_HW=$(t6st "$R_HW" hw)
+cooling_g() { s19rec "$1" "$2" '"cooldown_until": [0-9]'; }
+back_once() { [ "$(t6starts "$1")" -ge 1 ] && [ "$(cat "$2/starts" 2>/dev/null)" = 1 ]; }   # back_once NAME UNIT: restarted, starts is the 1 of the restart (the old start given back)
+nofailed_g() { [ ! -e "$1/FAILED" ]; }
+t6ok "S19-AC-11: a hang with a PR and no review: the loop's status line says a hang (hg)" dl logs "$S_HG" 'N01.*[Hh]ang'
+t6ok "S19-AC-11: ... profile a is in a cooldown in the capacity record (hg)" dl cooling_g "$R_HG" a
+t6ok "S19-AC-5: ... the node is started again on b, the next eligible profile (hg)" dl first_is hg N01 b
+t6ok "S19-AC-5: ... the old start was given back: starts is 1 after the restart, not 2 (hg)" back_once hg "$U_HG"
+t6ok "S19-AC-5: ... no FAILED (hg)" nofailed_g "$U_HG"
+t6ok "S19-AC-5: ... and the status log says the node started on profile b (hg)" logs "$S_HG" 'started N01 .*profile b'
+t6ok "S19-AC-11: a start timeout with a PR and no review: the loop's status line says so (st)" dl logs "$S_ST" 'N01.*([Ss]tart timeout|no start event|SCHED_START_TIMEOUT)'
+t6ok "S19-AC-11: ... profile a is in a cooldown in the capacity record (st)" dl cooling_g "$R_ST" a
+t6ok "S19-AC-5: ... the node is started again on b (st)" dl first_is st N01 b
+t6ok "S19-AC-5: ... the old start was given back: starts is 1 after the restart, not 2 (st)" back_once st "$U_ST"
+t6ok "S19-AC-5: ... no FAILED (st)" nofailed_g "$U_ST"
+t6ok "S19-AC-5: ... and the status log says the node started on profile b (st)" logs "$S_ST" 'started N01 .*profile b'
+echo "== S19-AC-5, S19-AC-11: the same hang with no eligible profile: one Waiting-on-you item for the PR"
+s19tickwait hw 4
+hw_items=$(s19waiting "$R_HW" hw)
+hw_has() { printf '%s\n' "$hw_items" | grep -qiE -- "$1"; }
+hw_count() { [ "$(printf '%s\n' "$hw_items" | grep -c '^- ')" = 1 ]; }
+t6ok "S19-AC-11: a hang with a and b held: the loop stopped the session (hw)" logs "$S_HW" 'N01.*[Hh]ang'
+t6ok "S19-AC-5: ... no start, however many ticks pass (hw)" no_start hw
+t6ok "S19-AC-5: ... no FAILED (hw)" nofailed_g "$U_HW"
+t6ok "S19-AC-5: ... the Waiting-on-you section has exactly one item (hw)" hw_count
+t6ok "S19-AC-5: ... it names PR #30 (hw)" hw_has 'PR #30'
+t6ok "S19-AC-5: ... and that the PR waits for an inference profile (hw)" hw_has 'inference profile'
+
+echo "== S19-AC-6: every profile of the order auth-held: the report's start clause says the unit waits for an inference profile"
+ah_two() { [ "$(t6starts ah)" -ge 2 ] && [ -e "$R_AH/state/auth-hold/a" ] && [ -e "$R_AH/state/auth-hold/b" ]; }
+dl ah_two
+ah_clause=$(s19clause "$R_AH" ah N01)
+ah_has() { printf '%s\n' "$ah_clause" | grep -qiE -- "$1"; }
+t6ok "S19-AC-6: premise: an auth error on a and on b left both auth-held, two starts and no more (ah)" ah_two
+t6ok "S19-AC-6: the start clause says the unit waits for an inference profile although the capacity record refuses neither (ah)" ah_has 'waits for an inference profile'
+t6ok "S19-AC-6: ... and names the reason of the profiles: auth (ah)" ah_has 'auth'
 t6done
