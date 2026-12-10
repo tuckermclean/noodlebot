@@ -204,4 +204,56 @@ sys.exit(0 if json.load(open(sys.argv[1])) == want else 1)' "$tmp/out" 2>/dev/nu
 jrc=$?
 if [ "$rc" -eq 0 ] && [ "$jrc" -eq 0 ] && notrace; then pass "S30-AC-2: list --json is the same fields as a JSON list"; else fail "S30-AC-2: list --json is the same fields as a JSON list ($(why))"; fi
 
+# S30-AC-1 (rework): a name, a pool or a model id with a lone surrogate (JSON "\ud800", which no UTF-8 output can write) or a
+# control character (ESC, "\u001b") is a problem line at its key path, never a traceback, never an OK that a later list
+# cannot print. Each fixture holds that one defect. quiet: nothing on stderr. badq: bad, and nothing on stderr.
+quiet() { [ ! -s "$tmp/err" ]; }
+badq() {
+	_n=$1 _f=$2 _k=$3
+	cp_ check "$_f"
+	if [ "$rc" -eq 1 ] && [ "$(nlines "$tmp/out")" = 1 ] && notrace && quiet && haspath "$_k"; then pass "$_n"; else fail "$_n ($(why))"; fi
+}
+badq "S30-AC-1: a name with a lone surrogate is named (check: one line, no traceback, nothing on stderr)" "$fx/invalid-name-surrogate.json" 'models[0].name'
+badq "S30-AC-1: a name with a control character is named" "$fx/invalid-name-control.json" 'models[0].name'
+badq "S30-AC-1: a model id with a lone surrogate is named" "$fx/invalid-model-surrogate.json" 'models[0].model'
+badq "S30-AC-1: a model id with a control character is named" "$fx/invalid-model-control.json" 'models[0].model'
+badq "S30-AC-1: a pool with a lone surrogate is named" "$fx/invalid-pool-surrogate.json" 'models[0].pool'
+badq "S30-AC-1: a pool with a control character is named" "$fx/invalid-pool-control.json" 'models[0].pool'
+# a cost-mismatch line used to show the name: with such a name it is its own line and the cost line still prints
+cp_ check "$fx/invalid-name-surrogate-subscription-on-metered.json"
+if [ "$rc" -eq 1 ] && [ "$(nlines "$tmp/out")" = 2 ] && notrace && quiet && haspath 'models[1].name' && haspath 'models[1].cost'; then
+	pass "S30-AC-1: a lone-surrogate name on a subscription in a METERED=1 pool: its name line and its cost line, no traceback"
+else
+	fail "S30-AC-1: a lone-surrogate name on a subscription in a METERED=1 pool: its name line and its cost line, no traceback ($(why))"
+fi
+cp_ check "$fx/invalid-name-surrogate-metered-on-unmetered.json"
+if [ "$rc" -eq 1 ] && [ "$(nlines "$tmp/out")" = 2 ] && notrace && quiet && haspath 'models[0].name' && haspath 'models[0].cost'; then
+	pass "S30-AC-1: a lone-surrogate name on a metered cost in an unmetered pool: its name line and its cost line, no traceback"
+else
+	fail "S30-AC-1: a lone-surrogate name on a metered cost in an unmetered pool: its name line and its cost line, no traceback ($(why))"
+fi
+bad "S30-AC-1: a model entry that is not an object (a string) is named" "$fx/invalid-model-entry-string.json" 'models[0]'
+# the same files under list: the check's lines, exit 1, no traceback, nothing on stderr
+for _f in invalid-name-surrogate invalid-name-control invalid-model-surrogate invalid-model-control; do
+	cp_ list "$fx/$_f.json"
+	case $_f in invalid-name-*) _k='models[0].name' ;; *) _k='models[0].model' ;; esac
+	if [ "$rc" -eq 1 ] && [ "$(nlines "$tmp/out")" = 1 ] && notrace && quiet && haspath "$_k"; then
+		pass "S30-AC-2: list of $_f prints the problem line at $_k, no traceback"
+	else
+		fail "S30-AC-2: list of $_f prints the problem line at $_k, no traceback ($(why))"
+	fi
+done
+cp_ list "$fx/invalid-name-surrogate.json" --json
+if [ "$rc" -eq 1 ] && notrace && quiet && haspath 'models[0].name'; then
+	pass "S30-AC-2: list --json of a lone-surrogate name prints the problem line, no traceback"
+else
+	fail "S30-AC-2: list --json of a lone-surrogate name prints the problem line, no traceback ($(why))"
+fi
+cp_ list "$fx/invalid-name-surrogate-subscription-on-metered.json"
+if [ "$rc" -eq 1 ] && notrace && quiet && haspath 'models[1].cost'; then
+	pass "S30-AC-2: list of a lone-surrogate name with a cost mismatch prints its lines, no traceback"
+else
+	fail "S30-AC-2: list of a lone-surrogate name with a cost mismatch prints its lines, no traceback ($(why))"
+fi
+
 [ "$fails" -eq 0 ] || exit 1
