@@ -48,6 +48,12 @@ s19profile pa COOLDOWN=10
 s19profile pb COOLDOWN=10
 s19profile pc COOLDOWN=10
 U1=$(s19unit "$R1" r1 N01) U2=$(s19unit "$R2" r2 N01)
+# r5 and r6 (the rework of slice C, AC-4 and AC-2): profiles of their own, so that no other loop of this file counts
+R5=$(t6root r5) R6=$(t6root r6)
+s19profile pm MAX_SESSIONS=1
+s19profile pn
+s19profile pq COOLDOWN=10
+s19profile pr COOLDOWN=10
 
 # r1 and r2: an idle session on pa; r1's worktree is a real one
 s19wt "$R1" r1 N01 && s19idle "$R1" r1 N01 pa && pass "S19 setup: r1: N01's session on pa is idle by the usage limit, its worktree has the RED commit" ||
@@ -79,6 +85,14 @@ s19loopr "$s19remote2" "$R3" r3 SCHED_PROFILES=pa,pb,pc USAGE_PROBE=0 SCHED_THRO
 	FAKE_HARNESS_SCRIPT="$T06/s-lim-read.events" FAKE_HARNESS_RC=1
 s19loopr "$s19remote2" "$R4" r4 SCHED_PROFILES=pa,pb,pc USAGE_PROBE=0 SCHED_THROTTLE=0 SCHED_MAX=2 \
 	FAKE_HARNESS_SCRIPT="$T06/s-lim-none.events" FAKE_HARNESS_RC=1
+# r5: N01's idle-by-limit session on pm (MAX_SESSIONS=1, not held, its reset 300 s ago): its own live session must not count against pm
+s19wt "$R5" r5 N01 && s19idle "$R5" r5 N01 pm && pass "S19 setup: r5: N01's session on pm is idle by the usage limit, pm has MAX_SESSIONS=1" ||
+	fail "S19 setup: r5: N01's session on pm is idle by the usage limit"
+OLD5=$(cat "$(s19unit "$R5" r5 N01)/session.pid" 2>/dev/null)
+s19loopr "$s19remote" "$R5" r5 SCHED_PROFILES=pm,pn USAGE_PROBE=0 SCHED_THROTTLE=0
+# r6: a limit end with no reading on pq, which already has a cooldown of an hour (set once the first start is running, held by the gate)
+s19loopr "$s19remote" "$R6" r6 SCHED_PROFILES=pq,pr USAGE_PROBE=0 SCHED_THROTTLE=0 \
+	FAKE_HARNESS_SCRIPT="$T06/s-lim-none.events" FAKE_HARNESS_RC=1 T06_HOLD_START="$T06/hold-r6"
 DL=$(($(date +%s) + 26))
 
 firstp() { [ "$(s19calln "$1" N01 1 profile)" = "$2" ]; }   # firstp NAME PROFILE
@@ -174,4 +188,31 @@ cool_rec() { s19rec "$R4" pa 'cooldown_until"?: [0-9]'; }
 t6ok "S19-AC-2: ... pa's capacity record has a cooldown (r4)" cool_rec
 t6ok "S19-AC-2: ... no FAILED for N01 and N02's session on pa is not stopped (r4)" sh -c \
 	"[ ! -e '$(s19unit "$R4" r4 N01)/FAILED' ] && kill -0 '$N2B' 2>/dev/null && ! grep -qE 'N02.*(stopped|ended)' '$R4/state/r4/status.log'"
+
+DL=$(($(date +%s) + 25))   # the loops of r5 and r6 started with the others; this is the budget of their checks
+echo "S19-AC-4: a resume under MAX_SESSIONS=1 on its own profile keeps the conversation (the session's own count is not counted against it)"
+U5=$(s19unit "$R5" r5 N01)
+resumed5() { [ "$(s19resumes r5 N01)" = 1 ] && grep -qE "^resume [^ ]*/state/r5/node/N01 sid-old " "$(s19hlog r5)"; }
+t6ok "S19-AC-4: MAX_SESSIONS=1 on pm, the idle session on pm, pm not held: S06 resumes sid-old, once (r5)" dl resumed5
+t6ok "S19-AC-4: ... no status line says the session restarts fresh, and no start of the unit ran under pn (r5)" sh -c \
+	"! grep -qE 'restarts fresh' '$R5/state/r5/status.log' && ! grep -qE ' start [^ ]*/state/r5/node/N01 pn( |\$)' '$T06/r5.calls'"
+
+echo "S19-AC-2: a limit end with no reading does not shorten a longer cooldown of the profile"
+first6() { [ "$(s19calln r6 N01 1 profile)" = pq ]; }
+t6ok "S19 setup: r6: the first start of N01 runs under pq" dl first6
+H6=$(($(date +%s) + 3600))
+t6cap "$R6" hold --profile pq --kind cooldown --until "$H6" 2>/dev/null
+: >"$T06/hold-r6"
+second6() { [ -n "$(s19calln r6 N01 2 profile)" ]; }
+t6ok "S19 setup: r6: the limit end gave the start back and the unit started again" dl second6
+cool6() {
+	python3 -I -c 'import json, sys
+try:
+    v = json.load(open(sys.argv[1]))["profiles"]["pq"]["cooldown_until"]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(v, (int, float)) and v >= float(sys.argv[2]) - 1 else 1)' "$R6/state/capacities.json" "$H6"
+}
+cool6_after() { second6 && cool6; }   # not vacuous: only once the limit end has happened (the unit started again)
+t6ok "S19-AC-2: pq's cooldown_until is still the hour away it was: the limit end with no reading did not shorten it (r6)" cool6_after
 t6done
