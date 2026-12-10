@@ -22,7 +22,8 @@ SMALL_MODEL = "haiku"
 LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit", re.I)
 CUTOFF_RE = re.compile(r"background tasks? still running.*after the last turn.*stopping them", re.I)
 # S19: the provider failure of a failed call or connection (the provider_error event). The CLI's API error text names the HTTP
-# status ("API Error: 401 ..."), or words for a kind no status names (a balance, a connection, a timeout).
+# status ("API Error: 401 ..."), or words for a kind no status names (a balance, a connection, a timeout). The exit code alone names
+# a kind only for 124 (RC_TIMEOUT, a timeout event: _rc_event); session.stderr and the exit code are read per attempt (_AttemptStderr).
 PERR_STATUS_RE = re.compile(r"API Error:\s*(\d{3})\b")
 PERR_BALANCE_RE = re.compile(r"credit balance is too low", re.I)
 PERR_AUTH_RE = re.compile(r"authentication_error|invalid x-api-key|invalid api key|not logged in", re.I)
@@ -32,6 +33,9 @@ PERR_RETRY_RE = re.compile(r"retry-after[\"']?\s*[:=]\s*[\"']?(\d+(?:\.\d+)?)", 
 # session.stderr is the session's own text, not the stream: only a line that names one of these counts there
 PERR_STDERR_RE = re.compile(r"API Error|ECONNRESET|ECONNREFUSED|Unable to connect|socket hang up|credit balance|"
                             r"not logged in|invalid api key", re.I)
+# S19-AC-11: timeout(1) exits 124 when its command timed out. No other exit code carries a provider status, so 124 alone (with
+# nothing else in the attempt that names one) is a request timeout: the session.rc value is read by _rc_event.
+RC_TIMEOUT = 124
 # S18: every provider variable is removed from the child's environment before the selected profile's are set.
 PROVIDER_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                  "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -160,6 +164,13 @@ def profile():
         sys.stderr.flush()
         return None
     return name
+
+
+def credential_path(name):
+    """The credential file of profile <name>, through the reader the session uses (S19: the loop holds a profile whose
+    credential was refused until this file changes). The path only: the file is not read here. None for AUTH=none."""
+    prof = _settings(name)
+    return _credential_path(name, prof, _auth(name, prof))
 
 
 def preflight():
@@ -662,23 +673,49 @@ def _stderr_event(types, err, lo=0, hi=None):
     return None if f is None else _perr(None, f)
 
 
+def _rc_of(state_dir):
+    """The exit code run-session.sh wrote to session.rc when the session ended (S19-AC-11), or None when there is none or it
+    is no number. The live recorder finishes before that file is written, so the readers and the rebuild read it."""
+    try:
+        with open(os.path.join(state_dir, "session.rc"), encoding="utf-8", errors="replace") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _rc_event(types, rc, err, lo=0, hi=None):
+    """The provider_error event that the exit code of the session's last run gives (S19-AC-11), or None. Only 124 gives one,
+    and only when the attempt's stream gave neither a provider_error nor a result and its stderr names no failure: the request
+    timed out, so the event is of kind timeout with no retry hint. Any other code names no kind, so it gives none."""
+    if rc != RC_TIMEOUT or "provider_error" in types or "result" in types:
+        return None
+    if _stderr_failure(_stderr_tail(err, lo, hi)) is not None:
+        return None
+    return _perr(None, ("timeout", None))
+
+
 class _AttemptStderr:
-    """The provider_error events that session.stderr gives, one per attempt (S19-AC-11), each at the end of its attempt's
-    lines: before the first line of the next attempt, or at the end of the log. Feed it the raw lines in order: at(start)
-    gives the events due before the line at that byte offset, note(events) records the line's own events, end() the rest.
-    The live recorder does not use it: its finish rebuilds the log when an attempt's stderr names a failure."""
+    """The provider_error events that session.stderr and the exit code give, one per attempt (S19-AC-11), each at the end of
+    its attempt's lines: before the first line of the next attempt, or at the end of the log. The exit code (session.rc) is the
+    last run's, so it belongs to the last attempt only. Feed it the raw lines in order: at(start) gives the events due before
+    the line at that byte offset, note(events) records the line's own events, end() the rest. The live recorder does not use
+    it: its finish rebuilds the log when an attempt's stderr names a failure, and the readers rebuild a 124 (events)."""
 
     def __init__(self, state_dir):
         self.err = _paths(state_dir)[3]
         self.spans = _attempt_spans(state_dir)
+        self.rc = _rc_of(state_dir)
         self.k = 0
         self.types = set()
 
     def _close(self):
         _, _, lo, hi = self.spans[self.k]
         types, self.types = self.types, set()
+        last = self.k == len(self.spans) - 1
         self.k += 1
         se = _stderr_event(types, self.err, lo, hi)
+        if se is None and last:
+            se = _rc_event(types, self.rc, self.err, lo, hi)
         return [] if se is None else [se]
 
     def at(self, start):
@@ -840,8 +877,9 @@ def events(state_dir, write=True, types=None):
     except (OSError, ValueError):
         covered = -1
     # behind the raw log, or a raw log that a new start truncated (covered > size): rebuild, unless a recorder is
-    # writing the file (then it is being kept up to date, and the lines read so far are the truth)
-    if not os.path.exists(ev) or covered != rsize:
+    # writing the file (then it is being kept up to date, and the lines read so far are the truth). A session that ended
+    # with exit code 124 is rebuilt too: its timeout event comes from session.rc, which the live recorder never sees (S19-AC-11).
+    if not os.path.exists(ev) or covered != rsize or _rc_of(state_dir) == RC_TIMEOUT:
         try:
             rebuild(state_dir)
         except Exception as e:   # never a traceback for the readers: they get the events file as it is

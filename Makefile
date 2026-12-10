@@ -266,6 +266,7 @@ TESTS = \
 	scheduler/capacity-s19.test.sh \
 	scheduler/loop-s19-failover.test.sh \
 	scheduler/loop-s19-restart.test.sh \
+	scheduler/loop-s19-error.test.sh \
 	scheduler/loop-s19-wait.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/loop-s25.test.sh \

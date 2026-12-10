@@ -145,6 +145,15 @@
 # not and another profile of the order is, it is stopped as a limit exit (its start given back) and restarts fresh there: the same worktree
 # and branch with S04's leftover step, a new conversation (the rendered resume section names both profiles and says the old one is not
 # available). With no eligible profile it waits, and the next tick asks again.
+# Provider errors and infrastructure stops (S19, Changes 4 and 12; with profiles only): a unit session whose last attempt holds a provider_error
+# (hev perr: its kind and its retry hint), and that ended with no PR, question or limit end, gives its start back (no FAILED, twice in a row too)
+# and holds its profile: a cooldown until the retry hint, else for COOLDOWN (rate, network, server, timeout), a balance hold (capacity.py refresh
+# ends it), or for auth until the profile's credential file changes (<root>/state/auth-hold/<profile> keeps that file's mtime; no capacity call).
+# The unit restarts at its next turn on the next eligible profile. A failure no kind names stays an ordinary failed start. A session or a probe
+# that succeeds on a profile whose balance hold stands ends the hold (capacity.py refresh). The liveness pass stops a unit session as
+# infrastructure when it has no start event SCHED_START_TIMEOUT seconds after its launch (default 120), or its raw log has been silent for
+# SCHED_HANG seconds (default 900) with no live child under its agent (run-session.sh's children other than its record stage, and their
+# children) and is not idle by the limit: a start timeout or a hang, with its start given back and its profile held.
 # The usage probe (T06): under a soft hold only (usage.json says hard false, or capacity.py refuses only for soft holds) whose newest reading
 # is older than USAGE_PROBE_AGE (900 s), one small-model start of usage-probe.md (harness.py small-start, in the foreground like the pickup
 # run) runs right after the throttle step in state/<name>/probe/<UTC stamp>/, under the held profile; usage.py reads the folder like a
@@ -300,6 +309,14 @@ if [ "${#sp_list[@]}" -gt 0 ]; then cap_order=$(IFS=,; echo "${sp_list[*]}"); el
 # per-name check covers the listed names only). Its uses: the model policy check (policy_check, the pickup run's copy) and, with no order, the
 # profile an idle session must have been recorded on to be resumed (on_profile).
 sel_profile=${SCHED_PROFILE:-anthropic}
+# SCHED_START_TIMEOUT and SCHED_HANG (S19, Change 12): seconds. A unit session with no start event that long after its launch (default 120), and
+# one whose raw log is silent that long with no live child (default 900); a value that is no positive whole number is the default. ahdir: the auth
+# holds (S19-AC-14), one file a profile holding its credential file's mtime at the refused call (auth_held); start_ok: the sessions seen to start.
+start_s=${SCHED_START_TIMEOUT:-120} hang_s=${SCHED_HANG:-900}
+[[ $start_s =~ ^[1-9][0-9]*$ ]] || start_s=120
+[[ $hang_s =~ ^[1-9][0-9]*$ ]] || hang_s=900
+ahdir=$root/state/auth-hold
+declare -A start_ok=()
 # The throttle's selection state (T06): cap_prof/cap_why: the last selection's profile or its reasons; cap_out: capacity.py's output; cap_soft: the throttle
 # holds for soft holds only (a priority selection takes a profile), cap_soft_prof that profile; cap_said_t[line]: when each status line of
 # capacity.py was last said; cap_said[unit]: the reasons a unit's refused start said; lprof: the profile launch gave the session started last;
@@ -771,6 +788,9 @@ alive() {
 #           such cost (an unknown basis or no result). "unstarted" when the session has no events at all (the harness never ran).
 #           <n>: the starts of the unit's earlier sessions that the log holds (claim.starts): only the events from the next start on
 #           are this session's
+#   perr    print "<kind> <retry seconds or ->" when the last attempt (the events after the log's last start) holds a provider_error, else
+#           exit 1 (S19-AC-3: the end of a session whose provider failed)
+#   result  exit 0 when the last attempt holds a result and no provider_error (a session that ended successfully)
 hev() {
 	python3 -I -B -c '
 import os, sys
@@ -824,6 +844,17 @@ if mode == "limit":
         elif e.get("type") == "result": r = e
     if u and u.get("info_bad"): sys.exit(1)
     sys.exit(0 if (u and limited(u)) or (r and r.get("limit")) else 1)
+if mode in ("perr", "result"):
+    import math
+    at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
+    tail = evs[at[-1] + 1:] if at else evs
+    pe = [e for e in tail if e.get("type") == "provider_error"]
+    if mode == "result":
+        sys.exit(0 if not pe and any(e.get("type") == "result" for e in tail) else 1)
+    if not pe: sys.exit(1)
+    r = pe[-1].get("retry")
+    ok = isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r) and 0 < r < 1e15
+    print("%s %s" % (pe[-1].get("kind") or "-", int(math.ceil(r)) if ok else "-")); sys.exit(0)
 last = reset = sid = None
 for e in evs:
     t = e.get("type")
@@ -864,10 +895,14 @@ capacity() {
 # the claim's holder (--holder): the claim counts as a running session until it is settled or released, for a run the loop makes in the
 # foreground (a probe, a pickup run) has no session.pid to count it by (T06-AC-14).
 cap_sel() { cap_sel_in "$cap_order" "$@"; }
-# cap_sel_in <profiles> <claim key> [priority [held]]: cap_sel over that order (S19-AC-4: a session's own profile is selected alone first)
+# cap_sel_in <profiles> <claim key> [priority [held]]: cap_sel over that order (S19-AC-4: a session's own profile is selected alone first). A profile
+# whose auth hold stands is left out of the order it gives capacity.py (S19-AC-14): with none left, no selection is asked and the reason is said.
 cap_sel_in() {
-	local order=$1 pr=() ho=()
+	local order=$1 pr=() ho=() p keep=''
 	shift
+	for p in ${order//,/ }; do auth_held "$p" || keep=${keep:+$keep,}$p; done
+	if [ -z "$keep" ]; then cap_prof='' cap_why='every profile of the order is held by an auth error until its credential file changes'; return 1; fi
+	order=$keep
 	{ [ "${2:-}" = priority ] || [ "${SCHED_THROTTLE:-1}" != 1 ]; } && pr=(--priority)
 	[ "${3:-}" != held ] || ho=(--holder "$$")
 	cap_prof='' cap_why=''
@@ -941,6 +976,166 @@ limit_hold() {
 	return 0
 }
 
+# cred_stamp <profile>: the mtime of the profile's credential file, as stat prints it (empty when the file cannot be read). The path comes
+# from the claude-code reader (harness.py credential-path) and is never printed.
+cred_stamp() {
+	local c
+	c=$(SCHED_HARNESS=claude-code timeout 10 python3 -I -B "$here/harness.py" credential-path "$1" 2>/dev/null) || c=''
+	[ -n "$c" ] && stat -c %y -- "$c" 2>/dev/null
+	return 0
+}
+# auth_held <profile>: its auth hold stands (S19-AC-14): a session was refused as unauthorized on it and its credential file is still the one
+# that was refused (the same mtime). A changed file ends the hold (its record goes). A held profile is left out of every selection (cap_sel_in).
+auth_held() {
+	local f=$ahdir/$1 want now
+	[ -e "$f" ] || return 1
+	want=$(cat "$f" 2>/dev/null) now=$(cred_stamp "$1")
+	[ "$now" = "$want" ] && return 0
+	rm -f "$f"
+	say "profile $1: its credential file changed, its auth hold ends"
+	return 1
+}
+# balance_clear <profile> [saw]: a session or a probe that succeeded on a profile whose balance hold stands ends it (S19-AC-14): capacity.py
+# refresh, which the owner's refresh does too (it also clears a cooldown). Nothing else changes.
+balance_clear() {
+	local p=$1
+	[[ $p =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
+	python3 -I -c 'import json, sys
+try:
+    on = json.load(open(sys.argv[1]))["profiles"][sys.argv[2]].get("balance_hold") is True
+except Exception:
+    on = False
+sys.exit(0 if on else 1)' "$root/state/capacities.json" "$p" 2>/dev/null || return 0
+	capacity refresh --profile "$p" || say "${2:+$2; }capacity.py could not clear the balance hold of profile $p"
+	return 0
+}
+# sess_age <dir>: "<silent> <launched>", decimal seconds: since the session's raw log last changed ("-" when there is no such log) and since its
+# session.pid was written (its launch). harness.log_stat reads the raw log of the folder's backend.
+sess_age() {
+	python3 -I -B -c 'import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import harness
+d = sys.argv[2]
+now = time.time()
+m = harness.log_stat(d).get("mtime")
+try:
+    l = os.stat(os.path.join(d, "session.pid")).st_mtime
+except OSError:
+    l = None
+print("%s %s" % ("-" if m is None else "%.3f" % (now - m), "-" if l is None else "%.3f" % (now - l)))' "$here" "$1" 2>/dev/null
+}
+# live_below <pid>: a process below <pid> (a child, a child's child ...) that is alive and not a zombie.
+live_below() {
+	local k s
+	for k in $(pgrep -P "$1" 2>/dev/null); do
+		s=$(sed 's/^.*) //' "/proc/$k/stat" 2>/dev/null | cut -c1)
+		[ -z "$s" ] || [ "$s" = Z ] || return 0
+		live_below "$k" && return 0
+	done
+	return 1
+}
+# has_child <session pid>: a live process under the session's agent CLI: below any child of run-session.sh other than its record stage (the
+# harness.py record that copies the stream). The agent is that child; its tools, subagents and commands are below it.
+has_child() {
+	local c
+	for c in $(pgrep -P "$1" 2>/dev/null); do
+		{ tr '\0' ' ' <"/proc/$c/cmdline"; } 2>/dev/null | grep -q 'harness\.py record ' && continue
+		live_below "$c" && return 0
+	done
+	return 1
+}
+# start_seen <dir> <session pid>: the session has its start event: its log holds a start beyond the starts there were when it was launched
+# (claim.starts). A session seen to start is not asked again (for that pid).
+start_seen() {
+	local n b
+	[ "${start_ok[$1]:-}" = "$2" ] && return 0
+	n=$(hev starts "$1" 2>/dev/null) || return 1
+	# the starts before this launch: a resume's (resume.starts, written by resume_idle), else the claim's (launch)
+	if [ -e "$1/resume.starts" ]; then b=$(cat "$1/resume.starts" 2>/dev/null); else b=$(cat "$1/claim.starts" 2>/dev/null); fi
+	[[ $b =~ ^[0-9]+$ ]] || b=0
+	[ "${n:-0}" -gt "$b" ] || return 1
+	start_ok[$1]=$2
+}
+# stuck_check <dir> <session pid> <saw>: a unit session that is stuck before its work is stopped as infrastructure (S19-AC-11, Change 12;
+# with profiles only): no start event SCHED_START_TIMEOUT seconds after its launch (start), or its raw log silent for SCHED_HANG seconds with
+# no live child and not idle by the usage limit (hang). Returns 0 when it stopped the session and ended it.
+stuck_check() {
+	local d=$1 p=$2 saw=$3 silent launched why=''
+	read -r silent launched <<<"$(sess_age "$d")"
+	if awk -v a="$launched" -v s="$start_s" 'BEGIN { exit !(a != "-" && a + 0 > s) }' && ! start_seen "$d" "$p"; then
+		why=start
+	elif awk -v a="$silent" -v s="$hang_s" 'BEGIN { exit !(a != "-" && a + 0 >= s) }' && ! has_child "$p" && ! idle_by_limit "$d" >/dev/null; then
+		why=hang
+	fi
+	[ -n "$why" ] || return 1
+	infra_stop "$d" "$p" "$saw" "$why"
+}
+# infra_stop <dir> <session pid> <saw> <why>: the loop stops a unit session as infrastructure (why: start or hang): its group ends, and ended()
+# gives its start back and holds its profile (the reason is in <dir>/infra until then). A group that survives SIGKILL is tried again next tick.
+infra_stop() {
+	local d=$1 p=$2 saw=$3
+	echo "$4" >"$d/infra" 2>/dev/null || return 1
+	stop_group "$p" || { note "$saw; session $(task_name "$d") (pid $p) survived SIGKILL"; return 1; }
+	ended "$d" "$saw"
+}
+# infra_why <dir> <ID>: the infrastructure reason of a unit's end (S19-AC-3, -11, -12) with profiles: the loop's own stop (start or hang, the infra
+# file) or the provider error its last attempt holds ("<kind> <retry or ->"). None (exit 1) for an end with FAILED, a question, a PR (a node's;
+# slice E's end), a limit end (slice C's), or with no profiles.
+infra_why() {
+	local d=$1 id=$2 w
+	[ -n "$cap_order" ] || return 1
+	[ ! -e "$d/FAILED" ] && [ ! -e "$d/QUESTION.md" ] && [ ! -e "$d/WAITING-PR" ] && [ ! -e "$d/force-limit" ] || return 1
+	if [ "$(basename "$(dirname "$d")")" = node ] && has_pr "$d" "$id"; then return 1; fi
+	w=$(cat "$d/infra" 2>/dev/null)
+	if [ -n "$w" ]; then echo "$w"; return 0; fi
+	limit_exit "$d" && return 1
+	w=$(hev perr "$d" 2>/dev/null) && [ -n "$w" ] || return 1
+	echo "$w"
+}
+# infra_end <dir> <saw> <rc> <why>: a unit session ended as infrastructure (S19-AC-3, -11, -12): its start is given back (starts as the other ends
+# do), it writes no FAILED, and its profile is held: a capacity.py cooldown until the retry hint (else COOLDOWN), a balance hold (ended by
+# capacity.py refresh, or a later successful session or probe), or for auth the auth hold of the profile's credential file (auth_held). The unit
+# restarts at its next turn on the next eligible profile. why: "<kind> <retry or ->", or start or hang (the loop's own stop).
+infra_end() {
+	local d=$1 saw=$2 rc=$3 why=$4 name prof kind retry ut='' text cause
+	name=$(task_name "$d")
+	prof=$(hev profile "$d" 2>/dev/null) || prof=''
+	[[ $prof =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || prof=''
+	read -r kind retry <<<"$why"
+	record_stop "$d" "$rc"
+	not_counted "$d"
+	case $kind in
+	start) cause="stopped by the loop: no start event within SCHED_START_TIMEOUT ($start_s s of its launch)" ;;
+	hang) cause="stopped by the loop: a hang (its log silent for SCHED_HANG $hang_s s, no live child)" ;;
+	*) cause="ended (rc $rc) with a provider error ($kind)" ;;
+	esac
+	if [ -z "$prof" ]; then
+		text="no profile to hold"
+	else
+		case $kind in
+		auth)
+			if mkdir -p "$ahdir" && printf '%s\n' "$(cred_stamp "$prof")" >"$ahdir/$prof"; then
+				text="$prof held until its credential file changes"
+			else
+				say "$saw; session $name: the auth hold of profile $prof could not be recorded"; text="$prof not held"
+			fi ;;
+		balance)
+			capacity hold --profile "$prof" --kind balance || say "$saw; session $name: capacity.py could not hold profile $prof for its balance"
+			text="$prof held until its balance is refreshed (capacity.py refresh)" ;;
+		*)
+			if [[ $retry =~ ^[1-9][0-9]*$ ]]; then
+				ut=$(($(date +%s) + retry))
+				capacity hold --profile "$prof" --kind cooldown --until "$ut" || say "$saw; session $name: capacity.py could not hold profile $prof"
+				text="$prof in a cooldown until $(date -u -d "@$ut" +%FT%TZ)"
+			else
+				capacity hold --profile "$prof" --kind cooldown || say "$saw; session $name: capacity.py could not hold profile $prof"
+				text="$prof in a cooldown (COOLDOWN)"
+			fi ;;
+		esac
+	fi
+	say "$saw; session $name $cause, start not counted; $text"
+}
+
 # bg_cut_off <dir>: the harness stopped background tasks still running after the last turn (whatever
 # the exit code). Such an end uses up no start. Skipped when the harness has no such setting.
 bg_cut_off() { has_cap bg-wait && hev cutoff "$1"; }
@@ -985,7 +1180,7 @@ record_stop() {
 
 # ended <dir> <saw>: a recorded session is gone; report how it ended and clear its pid file.
 ended() {
-	local d=$1 saw=$2 id rc p oo
+	local d=$1 saw=$2 id rc p oo why
 	id=$(basename "$d")
 	p=$(cat "$d/session.pid"); wait "$p" 2>/dev/null
 	rc=$(cat "$d/session.rc" 2>/dev/null || echo '?')
@@ -1004,6 +1199,11 @@ ended() {
 	if [ -e "$d/force-limit" ]; then [ "$rc" != 0 ] || rc=143; fi
 	# S19-AC-2: a session that ended on the plan's usage limit holds its profile, whatever its kind and end; a stop of the loop's own is no limit end
 	if [ -n "$cap_order" ] && [ ! -e "$d/force-limit" ] && [ "$rc" != 0 ] && limit_exit "$d"; then limit_hold "$d" "$saw"; fi
+	# S19 (Changes 4 and 12): a provider error, a start timeout or a hang is infrastructure, whatever the kind of unit: no start used, the profile held
+	if why=$(infra_why "$d" "$id"); then rm -f "$d/infra"; infra_end "$d" "$saw" "$rc" "$why"; return; fi
+	rm -f "$d/infra"
+	# S19-AC-14: a session that ended successfully on a profile ends its balance hold (a no-op without one)
+	if [ -n "$cap_order" ] && [ "$rc" = 0 ] && hev result "$d" >/dev/null 2>&1; then balance_clear "$(hev profile "$d" 2>/dev/null)" "$saw"; fi
 	if [ "$(cat "$d/session.kind" 2>/dev/null)" = feedback ]; then feedback_ended "$d" "$saw" "$rc"; return; fi
 	if [ "$(basename "$(dirname "$d")")" = issue ]; then triage_ended "$d" "$saw" "$rc"; return; fi
 	if [ "$(basename "$(dirname "$d")")" = pr ]; then update_ended "$d" "$saw" "$rc"; return; fi
@@ -2067,7 +2267,7 @@ probe_step() {
 				</dev/null 9>&- >"$dir/session.jsonl" 2>"$dir/session.stderr" || rc=$?
 			probe_gate   # the interval counts from the end of this probe
 			[ -z "$prof" ] || cap_end "$key" "$prof" "$dir"
-			if [ "$rc" = 0 ]; then probe_failed=0
+			if [ "$rc" = 0 ]; then probe_failed=0; [ -z "$prof" ] || balance_clear "$prof" "$saw"   # S19-AC-14: a successful probe ends a balance hold
 			elif [ "$probe_failed" = 0 ]; then say "$saw; usage probe failed (rc $rc, see $dir/session.stderr): the hold stays"; probe_failed=1
 			fi
 			return 0
@@ -2873,6 +3073,8 @@ tick_run() {
 		[[ $f == */adopt/* ]] && id=$(dirname "$f")   # an adoption unit is found by its state folder
 		if alive "$p" "$id"; then
 			[[ $f == */node/* ]] && stop_done "$(dirname "$f")" "$p" "$saw" && continue
+			# S19-AC-11 (Change 12): with profiles, a unit session stuck before its work (no start event, or a hang) is stopped as infrastructure
+			if [ -n "$cap_order" ] && stuck_check "$(dirname "$f")" "$p" "$saw"; then continue; fi
 			live+=("$p $id")
 			{ [[ $f == */issue/* ]] || [[ $f == */adopt/* ]] || { [[ $f == */pr/* ]] && [ ! -e "$(dirname "$f")/node" ]; }; } && triaging=$id
 		else

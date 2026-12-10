@@ -26,6 +26,8 @@ backend for a start (as small-start does) and the folder's backend for a resume 
   harness.py match-pattern <unit>                      (matches as a grep -E pattern; exit 1: the backend has none)
   harness.py preflight                                 (exit 2 when the backend refuses the selected profile, else 1)
   harness.py profile                                   (the resolved inference profile name: SCHED_PROFILE or anthropic)
+  harness.py credential-path <profile>                 (S19: the claude-code reader's credential file of a profile: its path,
+                                                       the file not read; exit 1 when none or unreadable)
   harness.py events [--no-write] <state-dir>           (the state folder's backend; --no-write: translate in memory, no file)
   harness.py capabilities
   harness.py log-stat <state-dir>                      (the state folder's backend: the raw log as one JSON object)
@@ -174,6 +176,13 @@ def roles_capable():
     return bool(be.roles_capable()) if hasattr(be, "roles_capable") else True
 
 
+def credential_path(name):
+    """S19: the credential file of profile <name> through the claude-code reader, whatever the selected backend (the loop
+    asks it with SCHED_HARNESS=claude-code, as its profile check does): the path, None for AUTH=none. The reader's
+    ProfileError propagates."""
+    return _load("claude-code").credential_path(name)
+
+
 def events(state_dir, write=True, types=None):
     """The normalised events of the session, through the backend of its state folder (state_backend). write=False: for
     the readers that must not write into the state directory (a backend without the argument writes its events file as
@@ -313,6 +322,16 @@ def main(argv):
         return 0 if roles_capable() else 1
     if op == "name" and not a:
         print(backend().NAME)
+        return 0
+    if op == "credential-path" and len(a) == 1:
+        try:
+            path = credential_path(a[0])
+        except Exception as e:   # the reader's reason: it names the profile file, never a credential's text
+            sys.stderr.write("%s\n" % e)
+            return 1
+        if path is None:
+            return 1
+        print(path)
         return 0
     if op == "log-stat" and len(a) == 1:
         print(json.dumps(log_stat(a[0])))
