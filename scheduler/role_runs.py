@@ -13,8 +13,10 @@ then:
     "session", "dispatch" (its id), "matched" true, and its "model", "models", the four token counts, "cost_usd",
     "started" and "wall_s". With no such dispatch those keys are null and "matched" is false. A dispatch is taken when a
     filled line of any of the worktree's files, or a ledger line that is not "unrecorded", holds its id;
-  - gives each slice line "cost_usd" (the sum over the run lines of its slice in the same file, null when any of them is
-    unknown) and "runs_unknown" (how many of those run lines have an unknown cost);
+  - gives each slice and node line not yet filled (no "session" key) "repo" and "session", and a slice line also
+    "cost_usd" (the sum over the run lines of its slice in the same file, null when any of them is unknown) and
+    "runs_unknown" (how many of those run lines have an unknown cost). A line that has a "session" was filled before:
+    the file keeps it as it is, and the ledger gets it, keyed by its own session, only if the ledger lacks it;
   - gives each dispatch that no line names a line of its own in the ledger: "outcome": "unrecorded", its "role" from the
     agent's name (tester, implementer or reviewer, else null), its label and figures. A run line later filled from that
     dispatch replaces the unrecorded line where it stands;
@@ -139,10 +141,9 @@ def session_of(events):
 
 
 def role_of(agent):
-    """tester, implementer or reviewer from a dispatch's agent name (noodlebot:tester, noodlebot-tester), else None."""
-    name = agent.rsplit(":", 1)[-1] if isinstance(agent, str) else ""
-    if name.startswith("noodlebot-"):
-        name = name[len("noodlebot-"):]
+    """tester, implementer or reviewer: the part of a dispatch's agent name after its last ":" or "-" (noodlebot:tester,
+    noodlebot-tester, widgets-tester), else None."""
+    name = re.split(r"[:-]", agent)[-1] if isinstance(agent, str) else ""
     return name if name in ROLES else None
 
 
@@ -200,12 +201,14 @@ def fill(worktree, state_dir, repo):
             runs = [e["obj"] for e in lines if e["obj"] and e["obj"].get("kind") == "run"]
             for e in lines:
                 o = e["obj"]
-                if o is None or o.get("kind") != "slice":
-                    continue
-                mine = [r for r in runs if r.get("slice") == o.get("slice")]
-                unknown = [r for r in mine if not known(r.get("cost_usd"))]
-                o["cost_usd"] = None if unknown else round(sum(r["cost_usd"] for r in mine), 10)
-                o["runs_unknown"] = len(unknown)
+                if o is None or o.get("kind") not in ("slice", "node") or "session" in o:
+                    continue   # a slice or node line an earlier session stamped is left as it is
+                o["repo"], o["session"] = repo, session
+                if o["kind"] == "slice":
+                    mine = [r for r in runs if r.get("slice") == o.get("slice")]
+                    unknown = [r for r in mine if not known(r.get("cost_usd"))]
+                    o["cost_usd"] = None if unknown else round(sum(r["cost_usd"] for r in mine), 10)
+                    o["runs_unknown"] = len(unknown)
 
         # the ledger: what it holds already, then what the filled lines and the unnamed dispatches add
         keys, other, unrec = set(), set(), set()
@@ -242,13 +245,11 @@ def fill(worktree, state_dir, repo):
                     else:
                         new.append(line)
                 elif o.get("kind") in ("slice", "node"):
-                    key = (session, o["kind"], o.get("node"), o.get("slice"))
+                    key = (o.get("session"), o["kind"], o.get("node"), o.get("slice"))
                     if key in other:
                         continue
                     other.add(key)
-                    line = dict(o)
-                    line["session"] = session
-                    new.append({"raw": None, "obj": line, "old": None})
+                    new.append({"raw": None, "obj": dict(o), "old": None})
 
         for d in disp:
             if d["id"] in taken or (session, d["id"]) in unrec:
