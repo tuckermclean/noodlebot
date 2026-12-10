@@ -154,6 +154,13 @@
 # infrastructure when it has no start event SCHED_START_TIMEOUT seconds after its launch (default 120), or its raw log has been silent for
 # SCHED_HANG seconds (default 900) with no live child under its agent (run-session.sh's children other than its record stage, and their
 # children) and is not idle by the limit: a start timeout or a hang, with its start given back and its profile held.
+# A stranded PR (S19, Change 6; with profiles): a node session that ends rc not 0 on a hard limit or a provider error, with its PR still open
+# and no QUESTION.md, WAITING-PR or FAILED, is stranded unless the PR has a `Fresh review (<verdict>) at <sha>` first line at its head (the
+# comments are read only for such an end, once per head: <unit>/pr-review). Stranded: stopped holds the end reason ("usage limit" or
+# "provider error (<kind>)") although the session ended with a PR, its start is given back, and <unit>/stranded (the PR number) keeps it.
+# Its ready line (stranded_ready) starts it as a resumed session at its turn on the first eligible profile, the unit's PR and branch kept (its
+# profile switch as any other, the same worktree); with none eligible it waits with no start, one status line per streak names the PR and the
+# wait (report.py's Waiting on you item says the same). The marker goes when its session starts, its PR is no longer open or it gets a review.
 # The usage probe (T06): under a soft hold only (usage.json says hard false, or capacity.py refuses only for soft holds) whose newest reading
 # is older than USAGE_PROBE_AGE (900 s), one small-model start of usage-probe.md (harness.py small-start, in the foreground like the pickup
 # run) runs right after the throttle step in state/<name>/probe/<UTC stamp>/, under the held profile; usage.py reads the folder like a
@@ -1158,6 +1165,108 @@ has_pr() {
 	fi
 }
 
+# open_pr_of <dir> <ID>: "<PR number> <head sha>" of the node's open PR (the one on its follow-up branch when it has a FOLLOWUP marker);
+# nothing when it has none open (merged, closed or never opened).
+open_pr_of() {
+	local br
+	if br=$(fu_branch "$1"); then
+		awk -v b="$br" '$2 == b { print $1, $3; exit }' "$state/open-prs.tsv" 2>/dev/null
+	else
+		awk -v b="node/$2-" 'index($2, b) == 1 { print $1, $3; exit }' "$state/open-prs.tsv" 2>/dev/null
+	fi
+}
+
+# pr_review_at <dir> <PR number> <head sha>: 0 when the PR has a Fresh review at its head (S19, Change 6): the first line of one of its comments is
+# `Fresh review (<verdict>) at <sha>` with <sha> (7-40 hex digits) a prefix of the head, read as report.py reads them. 1 when none does, 2 when the
+# comments cannot be read (logged to report.log). The answer is kept in <dir>/pr-review ("<PR> <head> fresh" or "... none"), and the comments are
+# read again only for another PR or head.
+pr_review_at() {
+	local d=$1 pr=$2 head=$3 cur rc v
+	cur=$(cat "$d/pr-review" 2>/dev/null)
+	case $cur in
+	"$pr $head fresh") return 0 ;;
+	"$pr $head none") return 1 ;;
+	esac
+	forge issue comments --number "$pr" 2>>"$state/report.log" | python3 -I -S -c '
+import json, re, sys
+def fresh(cs, head):
+    for c in cs if isinstance(cs, list) else []:
+        first = str(c.get("body") or "").splitlines()[:1]
+        m = re.match(r"[^\w>]*Fresh review \(\w+\) at ([0-9a-fA-F]{7,40})\b", first[0] if first else "")
+        if m and head.lower().startswith(m.group(1).lower()):
+            return True
+    return False
+try:
+    ok = fresh(json.load(sys.stdin), sys.argv[1])
+except Exception:
+    sys.exit(2)
+sys.exit(0 if ok else 1)' "$head"
+	rc=$?
+	case $rc in
+	0) v=fresh ;;
+	1) v=none ;;
+	*) echo "$(date -u +%FT%TZ) $(basename "$d"): the comments of PR #$pr could not be read; its Fresh review is looked at again" >>"$state/report.log"; return 2 ;;
+	esac
+	echo "$pr $head $v" >"$d/pr-review"
+	return "$rc"
+}
+
+# stranded_end <dir> <ID> <rc> <saw>: a node session that ended with its open PR on a hard limit or a provider error (S19, Change 6; with profiles,
+# rc not 0) and has no Fresh review at that PR's head is stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not
+# hold for it), its start is given back (a provider error through infra_end, which holds its profile as for any other unit; a limit's profile was held
+# by ended), and the stranded marker (the PR number) keeps it for the restart (stranded_ready). Returns 0 when it is stranded (said here), else 1: the
+# end is a PR's end as before, which the caller says.
+stranded_end() {
+	local d=$1 id=$2 rc=$3 saw=$4 pr head why w kind=''
+	[ -n "$cap_order" ] && [ "$rc" != 0 ] && [ "$(basename "$(dirname "$d")")" = node ] || return 1
+	read -r pr head <<<"$(open_pr_of "$d" "$id")" && [ -n "$pr" ] || return 1
+	if limit_exit "$d"; then
+		why='usage limit'
+	else
+		w=$(hev perr "$d" 2>/dev/null) && [ -n "$w" ] || return 1
+		kind=${w%% *}
+		why="provider error ($kind)"
+	fi
+	if pr_review_at "$d" "$pr" "$head"; then return 1; fi   # a Fresh review at its head: the end is a PR's end, as before
+	if [ -n "$kind" ]; then
+		infra_end "$d" "$saw" "$rc" "$w"   # its profile held and its start given back (infra_end says so)
+	else
+		not_counted "$d"
+	fi
+	echo "$(date -u +%FT%TZ) $why" >"$d/stopped"
+	echo "$pr" >"$d/stranded"
+	say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why): stranded, start not counted"
+	return 0
+}
+
+# stranded_ready: sets sready to the stranded nodes' lines in ready.py's form ("<ID> <name>", and a third word followup for a follow-up), the
+# nodes this tick may start as resumed sessions (S19, Change 6). A marker is dropped when its node has a session running, its PR is no longer open,
+# or the node has a question, a WAITING-PR or FAILED (its ready line would not start it); when its PR has a Fresh review at its head (pr_review_at
+# reads the comments again only for a new head). A failed read keeps the marker and starts nothing this tick.
+declare -A strd_said=()   # the stranded nodes waiting for an inference profile: one status line per streak (unset when they start or are not stranded)
+stranded_ready() {
+	local f d id pr head name fu
+	sready=''
+	for f in "$state"/node/*/stranded; do
+		[ -e "$f" ] || continue
+		d=$(dirname "$f") id=$(basename "$d")
+		if [ -e "$d/session.pid" ] || [ -e "$d/QUESTION.md" ] || [ -e "$d/WAITING-PR" ] || [ -e "$d/FAILED" ] ||
+			! read -r pr head <<<"$(open_pr_of "$d" "$id")" || [ -z "$pr" ]; then
+			rm -f "$f"; continue
+		fi
+		pr_review_at "$d" "$pr" "$head"
+		case $? in
+		0) rm -f "$f"; continue ;;
+		2) continue ;;
+		esac
+		name=$(awk -v p="node/$id-" 'index($2, p) == 1 && $2 !~ /-followup-[0-9]+$/ { print substr($2, length(p) + 1); exit }' \
+			"$state/open-prs.tsv" "$state/merged-prs.tsv" 2>/dev/null)
+		[ -n "$name" ] || continue
+		fu=''; fu_branch "$d" >/dev/null && fu=' followup'
+		sready+="${sready:+$'\n'}$id $name$fu"
+	done
+}
+
 # oom_ceiling <dir>: when run-session.sh's session.unit says the unit ended with oom-kill, print its MemoryMax and succeed.
 oom_ceiling() {
 	local u r m
@@ -1211,7 +1320,7 @@ ended() {
 	if [ -e "$d/FAILED" ]; then record_stop "$d" "$rc"; say "$saw; session $id ended (rc $rc)$oo, held by FAILED"
 	elif [ -e "$d/QUESTION.md" ]; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) with QUESTION.md"
 	elif [ -e "$d/WAITING-PR" ]; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) waiting for spec PR #$(cat "$d/WAITING-PR")"
-	elif has_pr "$d" "$id"; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) with a PR"
+	elif has_pr "$d" "$id"; then rm -f "$d/stopped" "$d/stranded"; stranded_end "$d" "$id" "$rc" "$saw" || say "$saw; session $id ended (rc $rc) with a PR"
 	elif bg_cut_off "$d"; then
 		record_stop "$d" "$rc"
 		not_counted "$d"
@@ -2535,6 +2644,7 @@ start_node() {
 	git -C "$clone" cat-file -e origin/main:.claude/skills/node/SKILL.md 2>/dev/null && shipped=1
 	skill=$(python3 -I -B "$here/harness.py" skill-command node "$id" "$shipped") || { note "$saw; $id: the harness gave no skill command; not started"; return 1; }
 	launch "$wt" "$d" "$skill" orchestrator || return 1
+	rm -f "$d/stranded"   # S19, Change 6: the stranded node's session has started
 	[ "$resume" = 1 ] && rm -f "$d/leftover.pending"
 	live+=("$pid $id")
 	say "$saw; started $id ($name)${kind:+ as a follow-up on $br} in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
@@ -3229,6 +3339,8 @@ tick_run() {
 		--subjects "$state/subjects.txt" --merged-prs "$state/merged-prs.txt" --closed-prs "$state/closed-unmerged-prs.txt" \
 		--all "${args[@]}") ||
 		{ note "$saw; ready.py failed; nothing started"; return; }
+	stranded_ready   # S19-AC-5 (Change 6): the stranded nodes are ready here too (ready.py lists no node with an open PR)
+	[ -z "$sready" ] || ready+=$'\n'"$sready"
 	requests   # a request's event is logged before any node starts (a record that came in during ready.py too)
 	[ "${#porder[@]}" -eq 0 ] || prio_ready   # the priority nodes first, in priority.json's order
 	local -A isrel=() handled=() isready=() started=()
@@ -3250,6 +3362,12 @@ tick_run() {
 		[ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]] && continue
 		node_updating "$id" && continue   # an update of its PR runs
 		[ "$roles_on" = 1 ] || continue   # S25 D7: a node build (fresh, resumed or follow-up) needs roles: not queued, no start
+		# S19-AC-5 (Change 6): a stranded node under the hard throttle (no profile can take it) says why and its PR, once per streak; it waits
+		if [ "$throttled" = 1 ] && [ -e "$state/node/$id/stranded" ]; then
+			[ -n "${strd_said[$id]:-}" ] || { strd_said[$id]=1; say "$saw; $id: PR #$(cat "$state/node/$id/stranded") has no Fresh review at its head and waits for an inference profile: ${usage#hold: }"; }
+		else
+			unset "strd_said[$id]"
+		fi
 		# a priority unit the throttle holds waits, one line per streak (T07): a plain one, or a no-throttle one under a hard hold or with the
 		# reading unknown (a no-throttle one under a soft hold starts below); a released node is the release's, not held here
 		if [ "$throttled" = 1 ] && [ -n "${pprio[$id]:-}" ] && [ -z "${isrel[$id]:-}" ] && { [ "$pstart" != 1 ] || [ -z "${pntn[$id]:-}" ]; }; then
