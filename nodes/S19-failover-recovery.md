@@ -16,6 +16,7 @@ event and its kinds, the stderr and exit-code error translation, and their rows 
 `scheduler/harnesses/README.md`; the fake harness and its fixtures for that event; in `scheduler/unattended.md` and
 `scheduler/unattended-followup.md`, the profile-switch lines of the resume section; in `scheduler/report.py`, the
 Waiting-on-you item of a PR whose session stopped before its final review and the no-eligible-profile start clause;
+in `scheduler/capacity.py`, the count of running sessions under a claim key (a resume's own live session does not count against its profile's `MAX_SESSIONS`) and a cooldown hold that never shortens an existing one, with `scheduler/capacity-s19.test.sh` (new);
 the new tests `scheduler/harness-s19.test.sh`, `scheduler/loop-s19-failover.test.sh`,
 `scheduler/loop-s19-stranded.test.sh`, `scheduler/loop-s19-wait.test.sh`, `scheduler/loop-s19-restart.test.sh` and
 `scheduler/loop-s19-error.test.sh`, their fixtures `scheduler/testdata/lib/loop-s19.sh`,
