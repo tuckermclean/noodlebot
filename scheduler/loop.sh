@@ -3161,6 +3161,7 @@ nt_pause() {
 	p=$(cat "$d/session.pid" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] || return 1
 	sid=$(hev session "$d" 2>/dev/null) && [ -n "$sid" ] || return 1
 	mapfile -d '' -t a 2>/dev/null <"/proc/$p/cmdline"; wt=$(readlink "/proc/$p/cwd" 2>/dev/null)
+	[ -n "${a[4]:-}" ] && [ -n "$wt" ] || return 1   # the process died since nt_pick: no command line or worktree to resume it in
 	nt_paused=1
 	stop_idle "$d" "$p" || { note "$saw; session $(task_name "$d") (pid $p) survived SIGKILL; nothing paused for $k"; return 1; }
 	wait "$p" 2>/dev/null
@@ -3174,6 +3175,19 @@ nt_pause() {
 	nl=(); for e in "${live[@]}"; do [ "${e#* }" = "$id" ] || nl+=("$e"); done; live=("${nl[@]}")
 	say "$saw; session $(task_name "$d") paused for no-throttle $k ($what)"
 	return 0
+}
+# nt_mfull: the machine budget is full and one session fewer would not be (mmax set; turn.py count prints "<n> of <N> sessions running on the
+# machine": n at or over N, and n - 1 under N): status 0 with REPLY that line, the text turn.py took refuses with. Read before the queue, so a
+# no-throttle node that would start pauses a session for its slot instead of waiting for an ask the budget refuses. Above N (sessions of loops
+# with no budget) one pause frees no slot, so it is status 1 and the unit waits as before.
+nt_mfull() {
+	local c rest
+	REPLY=''
+	[ "$mmax" = 1 ] || return 1
+	c=$(python3 -I "$here/turn.py" count --root "$root" --repo "$rtname" 2>/dev/null) || return 1
+	rest=${c#* of }
+	awk -v n="${c%% of *}" -v m="${rest%% *}" 'BEGIN { exit !(m + 0 > 0 && n + 0 >= m + 0 && n + 0 - 1 < m + 0) }' || return 1
+	REPLY=$c
 }
 # nt_took <key> <pausable>: turn.py took for a unit that starts with no queue turn (T07's no-throttle start, T09). With pausable 1, a full
 # machine budget (exit 3) pauses one session for the unit (nt_pause) and took is asked again. Its output is left in ntout; its status returned.
@@ -3826,7 +3840,12 @@ tick_run() {
 				want_node "$id" "$name" "$kind"
 				if [ -n "$rl" ]; then say "$saw; $id: RELEASE found, but it did not start (see above)"; else say "$saw; $id: priority start: it did not start (see above)"; fi
 			fi
-		elif [ "$ramp" = 1 ]; then want_node "$id" "$name" "$kind"; else start_node "$id" "$name" "$saw" "$kind" && started[$id]=1; fi
+		elif [ "$ramp" = 1 ]; then
+			# T09: a no-throttle node that the full machine budget holds (throttle open) pauses the loop's youngest session that is not a no-throttle
+			# unit's (nt_pause, one a tick) and starts with turn.py took (nt_start); with no such session it waits in the queue, as before
+			if [ "$starthold" != 1 ] && [ -n "${pntn[$id]:-}" ] && [ "$nt_paused" = 0 ] && nt_mfull && nt_pause "$id" "$REPLY"; then nt_start "$id" "$name" "$saw" "$kind"
+			else want_node "$id" "$name" "$kind"; fi
+		else start_node "$id" "$name" "$saw" "$kind" && started[$id]=1; fi
 	done <<<"$ready"
 	resume_paused "$saw"   # T09 (Change 4): a paused session goes back before the queue's asks, after the no-throttle units' starts
 	[ "$ramp" = 1 ] && queue_round "$saw"
