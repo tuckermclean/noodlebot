@@ -52,6 +52,7 @@ TESTS = \
 	scheduler/loop-s20-pickup.test.sh \
 	scheduler/loop-s20-bootstrap.test.sh \
 	scheduler/report-s20.test.sh \
+	scheduler/report-m06.test.sh \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
 	scheduler/report-t06.test.sh \
@@ -323,6 +324,11 @@ TESTS = \
 	scheduler/kill-own.test.sh \
 	scheduler/run-session-s12.test.sh \
 	scheduler/loop-s12.test.sh \
+	scheduler/disk.test.sh \
+	scheduler/loop-m06-hold.test.sh \
+	scheduler/loop-m06-resume.test.sh \
+	scheduler/loop-m06-prio.test.sh \
+	scheduler/loop-m06-housekeep.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 
