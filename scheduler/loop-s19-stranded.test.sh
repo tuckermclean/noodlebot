@@ -13,6 +13,8 @@
 #   fr  a `Fresh review` at the head: not restarted (stopped removed, "ended ... with a PR" as today); its comments were read
 #   nm  the session ended normally (rc 0, a result) with a PR and no review: left as today; the comments are never read
 #   qs  a QUESTION.md and a limit end: waits for the answer, no start; the comments are never read
+#   sg  two ends in a row (slice E rework): the first (limit, no review at head H) strands the node and restarts it on b; a `Fresh review at H` is
+#       posted at the SAME head (no push); the restart then ends on a limit: that end reads the comments again, no restart, a PR's end
 #   The comment reads (`issue_comments` calls in the fake forge's call log, the report step being off; the feedback step reads pr_comments) are the stranded
 #   check's: none for nm and qs, a few (not one a tick) for fr.
 #   sh scheduler/loop-s19-stranded.test.sh
@@ -45,6 +47,22 @@ s19sloop "$R_WT" wt
 s19sloop "$R_FR" fr
 s19sloop "$R_NM" nm
 s19sloop "$R_QS" qs
+# sg (a rework of slice E): the review is posted AFTER the first end, at the same head. Two ends of one unit in a row, so its loop starts at
+# the top with the others: the first end (limit, no review) strands the node and the loop remembers "no review at this head"; the restart on
+# b is held (T06_HOLD_START) until the test has put a `Fresh review at <head>` on the forge, as the restarted session would, no push; then it
+# ends on a limit too (rc 1, a rejected reading and a limit result). A review posted after the first end must be seen at the second.
+R_SG=$(t6root sg)
+t6cap "$R_SG" hold --profile a --kind balance 2>/dev/null
+s19strand "$R_SG" sg limit none
+SG_HEAD=$s19head
+GATE_SG=$T06/gate-sg
+{
+	printf '%s\n' '{"t":null,"type":"start","session":"sess-sg"}'
+	t6usage 1.0 $(($(date +%s) + 7200)) rejected
+	printf '%s\n' '{"t":null,"type":"result","subtype":"success","text":"You have hit your limit","cost":null,"turns":1,"limit":true}'
+} >"$T06/s-sg.events"
+s19sloop "$R_SG" sg T06_HOLD_START="$GATE_SG" FAKE_HARNESS_SCRIPT="$T06/s-sg.events" FAKE_HARNESS_RC=1
+U_SG=$(s19unit "$R_SG" sg N01) S_SG=$(t6st "$R_SG" sg)
 DL=$(($(date +%s) + 40))
 U_RS=$(s19unit "$R_RS" rs N01) U_OD=$(s19unit "$R_OD" od N01) U_PE=$(s19unit "$R_PE" pe N01) U_WT=$(s19unit "$R_WT" wt N01)
 U_FR=$(s19unit "$R_FR" fr N01) U_NM=$(s19unit "$R_NM" nm N01) U_QS=$(s19unit "$R_QS" qs N01)
@@ -100,4 +118,20 @@ t6ok "S19-AC-5: ... and its PR's comments are not read (nm)" [ "$(s19creads nm)"
 t6ok "S19-AC-5: a limit end with a PR and a QUESTION.md waits for its answer: no start (qs)" no_start qs
 t6ok "S19-AC-5: ... its end is the question's: 'ended (rc 1) with QUESTION.md' (qs)" qs_end
 t6ok "S19-AC-5: ... and its PR's comments are not read (qs)" [ "$(s19creads qs)" = 0 ]
+echo "== S19-AC-5: a Fresh review posted at the stranded head after the first end is seen at the next end (sg)"
+# the restart on b runs (held); the review comes at the SAME head, as the restarted session would post it; then the session ends on a limit
+sg_started() { [ "$(t6starts sg)" -ge 1 ]; }
+sg_ends() { [ "$(grep -cE 'session N01 ended \(rc 1\)' "$S_SG/status.log" 2>/dev/null)" -ge 2 ]; }
+wait_until 30 sg_started
+s19sfk sg head
+t6gate "$GATE_SG"
+wait_until 30 sg_ends
+s19tickwait sg $(($(s19ticks sg) + 3))
+sg_items=$(s19waiting "$R_SG" sg)
+sg_end() { [ ! -e "$U_SG/stopped" ] && [ ! -e "$U_SG/stranded" ] && [ "$(grep -cE 'session N01 ended \(rc 1\) with a PR$' "$S_SG/status.log" 2>/dev/null)" = 1 ]; }
+sg_noitem() { ! printf '%s\n' "$sg_items" | grep -qiE 'no Fresh review|inference profile'; }   # the PR may still be an item (a PR waits for its merge)
+t6ok "S19-AC-5: a Fresh review posted at the same head after the first end: the node is not started a third time (sg)" [ "$(t6starts sg)" = 1 ]
+t6ok "S19-AC-5: ... the second end is a PR's end: stopped and stranded removed, 'ended (rc 1) with a PR' (sg)" sg_end
+t6ok "S19-AC-5: ... the PR's comments were read again at the second end (sg)" [ "$(s19creads sg)" -ge 2 ]
+t6ok "S19-AC-5: ... and the Waiting-on-you section has no item saying the PR has no Fresh review or waits for a profile (sg)" sg_noitem
 t6done
