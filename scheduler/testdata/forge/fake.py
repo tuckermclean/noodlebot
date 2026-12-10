@@ -676,3 +676,23 @@ def _g14b_branch_protection(self, branch, app=None):
 
 Backend.commit_status, Backend.commit_statuses, Backend.branch_protection = (
     _g14b_commit_status, _g14b_commit_statuses, _g14b_branch_protection)
+
+
+# --- G14 (slice 2 fix): the fake forge's branch protection lists a required check once (added) ---
+# each (context, app_id) pair once, in the order of first appearance across the active rules; the same context with two app ids stays twice.
+_g14e_bp_before = Backend.branch_protection
+
+
+def _g14e_branch_protection(self, branch, app=None):
+    out = _g14e_bp_before(self, branch, app=app)
+    if isinstance(out.get("required_checks"), list):
+        seen, checks = set(), []
+        for c in out["required_checks"]:
+            if (c["context"], c["app_id"]) not in seen:
+                seen.add((c["context"], c["app_id"]))
+                checks.append(c)
+        out["required_checks"] = checks
+    return out
+
+
+Backend.branch_protection = _g14e_branch_protection
