@@ -31,6 +31,7 @@ backend for a start (as small-start does) and the folder's backend for a resume 
   harness.py events [--no-write] <state-dir>           (the state folder's backend; --no-write: translate in memory, no file)
   harness.py capabilities
   harness.py log-stat <state-dir>                      (the state folder's backend: the raw log as one JSON object)
+  harness.py dispatches <state-dir>                    (the state folder's backend: its subagent dispatches, one JSON line each)
 """
 import importlib.util
 import json
@@ -217,6 +218,13 @@ def log_stat(state_dir):
         return {"path": path, "size": None, "mtime": None}
 
 
+def dispatches(state_dir):
+    """The subagent dispatches of the session of a state folder, through its backend (C02): a list of objects with the
+    keys the backend gives them. A backend without the operation has none; a folder without a raw log has none."""
+    be = state_backend(state_dir)
+    return be.dispatches(state_dir) if hasattr(be, "dispatches") else []
+
+
 def _usage():
     sys.stderr.write(__doc__.split("\n\n", 1)[1] if "\n\n" in (__doc__ or "") else "usage: harness.py <operation> ...\n")
     return 2
@@ -335,6 +343,11 @@ def main(argv):
         return 0
     if op == "log-stat" and len(a) == 1:
         print(json.dumps(log_stat(a[0])))
+        return 0
+    if op == "dispatches" and len(a) == 1:
+        for d in dispatches(a[0]):
+            sys.stdout.write(json.dumps(d) + "\n")   # ASCII-escaped, one object per line
+        sys.stdout.flush()
         return 0
     if op == "capabilities" and not a:
         for c in capabilities():

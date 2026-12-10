@@ -102,6 +102,41 @@ parameter of each dispatch is what runs. Without the two variables the argv and 
 
 `roles_capable()` says whether the backend's sessions may dispatch the repository's role agents, as a node build's, update's or feedback's skill does. Claude Code: yes. The fake harness: yes, unless `FAKE_HARNESS_ROLES=0`. Codex: no, until S29's real run shows otherwise. A backend without the function has them. `harness.py roles` exits 0 when it has them and 1 when not. It is not a line of `capabilities()` (the S08 tests pin those lists), as `small` is not. `loop.sh` asks once per loop start; without roles it starts no node build, node-PR or spec/adoption-PR update, or feedback session, fresh or resumed, and says once `harness <name> lacks roles: node builds, updates and feedback off` (S25 D7). Triage and adoption sessions of the scaffold, area and plan modes start as usual.
 
+### `dispatches` (C02)
+
+`dispatches(state_dir)` gives, for each subagent the session dispatched (each `Agent` or `Task` tool use of the main thread,
+in dispatch order), one object with the keys `id` (the tool use's id), `label` (the `description` it gave), `agent` (its
+`subagent_type`), `model_asked` and `effort_asked` (the `model` and `effort` the dispatch itself set, null when it set none),
+`model` (the model ID its messages name; when they name more than one, the one with the most output tokens), `models` (every
+model ID its messages name, in order of first use), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`
+(the cache-creation count), `cost_usd`, `started` and `ended` (UTC times, ISO 8601) and `wall_s` (seconds from `started` to
+`ended`). `started` is the time of the dispatch's own line. `ended` is the later of its result's line and its last message's
+(a background dispatch's result is its `task_notification`, a line's time its `timestamp`, else its `written_at`); a dispatch
+with neither a result nor a message has `ended` and `wall_s` null. `harness.py dispatches <state-dir>` prints one such object
+per line, in order, and nothing for a state folder without a raw log. The fake harness gives the dispatches its script
+describes (its `dispatch` events, with the same keys); Codex has none (`[]`).
+
+Claude Code counts the tokens from the dispatch's transcript, not from the raw log: the record Claude Code keeps of each subagent
+at `$CLAUDE_CONFIG_DIR` (else `~/.claude`) under `projects/<session cwd with "/" and "." written "-">/<session id>/subagents/agent-<agent id>.jsonl`.
+The raw log gives the session id and cwd (its init line) and the agent id (its `task_started` line, or the `agentId` of its
+result); the transcript is found from them. The raw log's own usage is not a count of the output: stream-json writes it as it
+stood when the message's first content block was sent, so its `output_tokens` is far below the final count. Each message is
+counted once, by its message id, with the usage of its last entry (the transcript repeats a message once per content block).
+Without a transcript, `input_tokens`, `cache_read_tokens` and `cache_write_tokens` are summed over the raw log's distinct
+messages of the dispatch and `output_tokens` and `cost_usd` are null. The main thread's messages are never counted.
+
+A count that one of the dispatch's messages lacks makes its sum null: an unknown count is null, never 0, and a count it
+records as 0 stays 0. A dispatch whose transcript is missing, or one of whose messages has no output count, has
+`output_tokens` and `cost_usd` null, with its other counts still summed.
+
+`cost_usd` is the sum over the dispatch's messages of each count times the price of the message's model, from the price
+table of `scheduler/harnesses/claude_code.py` (`PRICES`, dated by `PRICES_DATE` = 2026-12-08): `claude-opus-5-5` at $4 input,
+$20 output, $0.20 cache read, $5 cache write for 5 minutes and $8 for 1 hour per million tokens; `claude-sonnet-5-5` at $2
+input, $10 output, $0.10 cache read, $2.50 cache write for 5 minutes and $4 for 1 hour. The table has no Haiku model: a dispatch
+run on a model the table lacks has `cost_usd` null and its token counts kept. `cost_usd` is null too when a message's cache
+writes have no 5-minute and 1-hour split that adds up to its `cache_creation_input_tokens`. The table is kept by hand: prices
+change and models appear, and its date says how old it is.
+
 ## Across harnesses
 
 One row per operation of `harness.py` and per event type. Claude Code is implemented; Codex is implemented (S25) from its schema
@@ -118,6 +153,7 @@ loop turns the feature off (`harness <name> lacks <capability>: <feature> off`).
 | `op:log_stat` | the raw log `session.jsonl` itself: its path, size and mtime ([headless](https://code.claude.com/docs/en/headless)) | the log of the JSON lines of `--json`, a file of the scheduler's ([non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)) | the log of the JSON lines of `--mode json`, a file of the scheduler's ([json](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)) | the log of the command's output, a file of the scheduler's ([cli](https://opencode.ai/docs/cli/)) |
 | `op:events` | stream-json lines translated by `claude_code.py` into `events.jsonl` ([headless](https://code.claude.com/docs/en/headless)) | the JSON lines of `--json` translated by `codex.py` (S25 D2, D3): `thread.started` → `start`; an `item.started` of a command, file change, MCP tool call or web search → `tool`, its `item.completed` → `tool_result`; an agent message → `text`; `turn.completed` → `result`; `turn.failed` and `error` → `result`, after a `usage` event when the message names the usage limit; other well-formed lines → `other`, a line that is no JSON object → `garbled`; a rebuild from the raw log equals the live file ([non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)) | the JSON lines of `--mode json` translated the same way ([json](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)) | machine-readable event output: not documented ([cli](https://opencode.ai/docs/cli/)) |
 | `op:capabilities` | `usage`, `resume`, `bg-wait` all on; `roles` on (`harness.py roles` exits 0) ([cli-reference](https://code.claude.com/docs/en/cli-reference)) | `resume` and `usage` on; `bg-wait`: none: capability off; `roles` off until S29's run (`harness.py roles` exits 1; not a line of `capabilities()`, S25 D1); no small-model start (`small` exits 1) ([non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)) | `resume` only; `usage`, `bg-wait` and `roles`: none: capability off ([json](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)) | none yet (`resume`: not documented, `usage`, `bg-wait` and `roles`: none): capability off ([cli](https://opencode.ai/docs/cli/)) |
+| `op:dispatches` | the raw log `session.jsonl` and each subagent's transcript under Claude Code's `projects` folder (C02): one object per subagent the session dispatched, with the model it asked for and the model that ran, its token counts, cost and times (see the section below) ([headless](https://code.claude.com/docs/en/headless)) | none: `harness.py dispatches` prints nothing; the Codex backend has no such operation (C02) | none: no such operation (C02) | none: no such operation (C02) |
 | `event:start` | `system` init line, `session_id` ([headless](https://code.claude.com/docs/en/headless)) | `thread.started` with `thread_id`, the session id; the `start` event carries the state folder's profile, `codex` ([non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)) | the first record, `{"type":"session","id":...}` ([json](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)) | session id in the output: not documented ([cli](https://opencode.ai/docs/cli/)) |
 | `event:usage` | `rate_limit_event`, `rate_limit_info` ([headless](https://code.claude.com/docs/en/headless)) | `usage` (`status` `rejected`, with the reset time of Codex's message, or null) before a usage-limit `result`; `exec --json` has no plan-limit reading at rust-v0.175.0, so there is none otherwise (S25 D3) ([non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)) | none: capability off (plan-limit readings: not documented) ([json](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)) | none: capability off ([cli](https://opencode.ai/docs/cli/)) |
 | `event:tool` | `tool_use` block of an `assistant` line ([headless](https://code.claude.com/docs/en/headless)) | `item.started` of a command execution, file change, MCP tool call or web search (`tool`; the `item.completed` is the `tool_result`) ([non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)) | `tool_execution_start` / `_update` / `_end` events ([json](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)) | tool events: not documented ([cli](https://opencode.ai/docs/cli/)) |

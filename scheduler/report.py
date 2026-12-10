@@ -23,8 +23,9 @@ Each run:
      question is open there; it gets a +1 and the answer-received milestone, no reply). It replies only when no
      question is open there, or several are and the comment starts with none of their IDs. A question answered
      on one issue is not answered again from the other;
-  3. posts new status.log events (starts, ends, releases, merges, FAILED) as one comment, one line each (an
-     ended session's line with its total cost; no closing summary);
+  3. posts new status.log events (starts, ends, releases, merges, FAILED, the disk hold's engaging and releasing,
+     the housekeeping: lines) as one comment, one line each (an ended session's line with its total cost; no closing
+     summary);
   4. posts each new unanswered QUESTION.md once (a node-PR update's, from a PR folder with a `node` file, only on
      its node's home issue, created like the node's own when it has none, as the milestone "PR #N asks"; the update
      has no issue of its own and its answer, taken like a unit's, needs the prefix `PR #N:` when the node or another
@@ -50,8 +51,9 @@ Each run:
      An issue the owner labelled (issues.json, written by the loop each tick, also while the throttle holds) with no triage
      started or done (status.log) gets one "queued for triage" milestone (recorded in report.json "queued"), and a node whose
      WAITING-PR is in merged-prs.txt (no longer in "Waiting on you") one "spec PR #N merged; <clause>" milestone on its home
-     issue. The clause says when the unit starts, from usage.json (the throttle's hold and reason), the repository's
-     waiting.json and `turn.py place` (units ahead in the start queue; which triage or update a queued triage waits behind);
+     issue. The clause says when the unit starts, from usage.json (the throttle's hold and reason) and disk.json (the
+     disk hold and its reason), the repository's waiting.json and `turn.py place` (units ahead in the start queue; which
+     triage or update a queued triage waits behind);
      when turn.py place fails it is "it starts at its turn", with one line on stderr per run;
   6. posts PR milestones on a node's home issue, each once: the PR opened, the CI result per head commit (once all
      its check runs completed), each `Fresh review (<verdict>)` PR comment's verdict, merged or closed without
@@ -66,7 +68,9 @@ Each run:
      follow-up); a new QUESTION.md of a unit whose home issue is closed reopens that issue. Issues of triages are
      never closed. Merged nodes and PRs from before this bookkeeping are only recorded, never commented on or closed
      (recorded at the first run whose merged-prs.tsv / closed-prs.tsv are readable; until then none of it is posted);
-  7. rewrites the issue body: usage and throttle, what waits on the owner (each item linking the unit's issue),
+  7. rewrites the issue body: usage and throttle, the Disk line when disk.json exists (M06: the free space, the size, the
+     path, the disk hold and its reason; from housekeeping.json the last complete housekeeping run and the last run that
+     removed something when it is newer), what waits on the owner (each item linking the unit's issue),
      a node's open PR with no session in node/<ID> or pr/<N>, no FAILED and no QUESTION.md in node/<ID> is "ready to merge" when pr/<N>
      has no FAILED and no QUESTION.md, `mergeable` in open-prs.tsv is not CONFLICTING, the head is the one the last review names, it approves
      and CI on the head passed (the forge "has not said whether it merges cleanly" when mergeable is not MERGEABLE/CONFLICTING),
@@ -98,7 +102,8 @@ import harness   # the one interface to the agent harness (S08)
 forge = None   # the one interface to the code forge (G04): imported by main() once it needs the forge (--clause does not)
 
 LABEL = "noodlebot-status"
-EVENT = re.compile(r"started |ended |done |released |merged |wrote FAILED|stopped session |found ~/STOP|throttle |usage limit")
+EVENT = re.compile(r"started |ended |done |released |merged |wrote FAILED|stopped session |found ~/STOP|throttle |usage limit|"
+                   r"disk hold (?:engaged|released)|^housekeeping: ")
 NODE = re.compile(r"^[A-Z][0-9][0-9]$")
 UNIT_LABEL = "noodlebot-unit"
 MAX_COMMENT = 60000
@@ -183,6 +188,8 @@ def site_line(a, node):
 def event_text(line):
     """'2026-11-08T19:04:42Z open=[..] merged-prs=[..]; session B03 ended' -> ('19:04Z', 'session B03 ended')."""
     stamp, _, rest = line.partition(" ")
+    if rest.startswith("housekeeping: "):  # the loop writes it with no prefix, and its own "; " (M06)
+        return stamp, rest
     what = rest.split("; ", 1)[1] if "; " in rest else rest
     return stamp, what
 
@@ -341,6 +348,15 @@ def throttle(state):
         return False, ""
 
 
+def disk_hold(state):
+    """(holding, reason) from disk.py's disk.json beside usage.json (M06); (False, "") when it cannot be read."""
+    try:
+        d = json.load(open(os.path.join(os.path.dirname(state), "disk.json")))
+        return bool(d.get("hold")), str(d.get("reason") or "no reason given")
+    except (OSError, ValueError, AttributeError):
+        return False, ""
+
+
 def place(a, key, kind=None):
     """The number of units ahead of key in the start queue (turn.py place; with kind, as if key joined the queue as a unit
     of that kind), or None for "not waiting"; raises ValueError when turn.py cannot tell (logged once per run, one line)."""
@@ -452,10 +468,11 @@ def no_profile(state):
 
 
 def start_clause(a, key, node=None, queued=False, answered=False):
-    """When the unit starts, from usage.json (the throttle), the repository's waiting.json and turn.py place: what it waits
-    for, never a promise it cannot keep. node: an ID whose start ready.py must name; queued: a triage waiting for its start;
-    answered: the unit's answer was just recorded (a node, or a triage #N). A unit the work scope holds waits for that; a unit
-    that every profile the loop selects from refuses waits for an inference profile (S19), checked before the answered return."""
+    """When the unit starts, from usage.json (the throttle) and disk.json (the disk hold), the repository's waiting.json
+    and turn.py place: what it waits for, never a promise it cannot keep. node: an ID whose start ready.py must name;
+    queued: a triage waiting for its start; answered: the unit's answer was just recorded (a node, or a triage #N). A unit
+    the work scope holds waits for that; a unit that every profile the loop selects from refuses waits for an inference
+    profile (S19), checked before the answered return."""
     if scope_held(a, key):
         return "waits for the work scope"
     waits = no_profile(a.state)  # S19-AC-6: every profile of the loop's order refuses a start: the unit waits for an inference profile
@@ -465,6 +482,10 @@ def start_clause(a, key, node=None, queued=False, answered=False):
         return "it resumes at its turn"
     hold, reason = throttle(a.state)
     parts = ["the throttle holds new sessions (%s)" % reason] if hold else []
+    dhold, dreason = disk_hold(a.state)
+    if dhold:
+        parts.append("the disk hold holds new sessions (%s)" % dreason)
+    hold = hold or dhold  # the disk hold stops every start as the throttle does (M06)
     on = os.path.exists(os.path.join(a.state, "waiting.json"))
     kind = None  # joins the queue as this kind when it is not listed yet
     if answered and key.startswith("#"):
@@ -692,6 +713,78 @@ def priority_line(a):
         return None
 
 
+def gb_text(b):
+    """Bytes as disk.py writes them: GB of 10^9 bytes, two decimals ("12.50 GB")."""
+    return "%.2f GB" % (b / 1e9)
+
+
+def run_words(r, complete):
+    """A housekeeping run's local time and the space it freed; of a complete run, too, the folders it could not remove and
+    the images built here it kept, with their size (housekeeping.json, M06)."""
+    words = []
+    if num(r.get("free_before")) and num(r.get("free_after")):
+        words.append("freed %s" % gb_text(r["free_after"] - r["free_before"]))
+    if complete:
+        failed = r.get("failed") or []
+        if failed:
+            words.append("%d folder%s could not be removed" % (len(failed), "" if len(failed) == 1 else "s"))
+        kept = r.get("kept") or []
+        if kept:
+            words.append("kept %d image%s built here, %s" % (len(kept), "" if len(kept) == 1 else "s",
+                                                           gb_text(sum(k["size"] for k in kept if num(k.get("size"))))))
+    return local(r["start"]) + (": " + ", ".join(words) if words else "")
+
+
+def housekeeping_words(state):
+    """The housekeeping part of the Disk line (M06): the last complete run of housekeeping.json, and the last run that removed
+    something when it started after that one; "" when there is neither (or the file cannot be read)."""
+    try:
+        h = json.load(open(os.path.join(os.path.dirname(state), "housekeeping.json")))
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError) as e:
+        print("report.py: cannot read the housekeeping record: %s" % e, file=sys.stderr)
+        return ""
+    try:
+        complete, removed = h.get("complete"), h.get("removed")
+        out = []
+        if isinstance(complete, dict):
+            out.append("last complete housekeeping run " + run_words(complete, True))
+        if isinstance(removed, dict) and (not isinstance(complete, dict) or removed["start"] > complete["start"]):
+            out.append("last run that removed something " + run_words(removed, False))
+        return "; ".join(out)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as e:
+        print("report.py: cannot read the housekeeping record: %s" % e, file=sys.stderr)
+        return ""
+
+
+def disk_line(state):
+    """The Disk line of the status table (M06), or None with no disk.json: from disk.json beside usage.json the free space,
+    the size, the path, and the hold with its reason or that it is open; then housekeeping_words."""
+    try:
+        d = json.load(open(os.path.join(os.path.dirname(state), "disk.json")))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        print("report.py: cannot read the disk record: %s" % e, file=sys.stderr)
+        return None
+    if not isinstance(d, dict):
+        print("report.py: cannot read the disk record: not an object", file=sys.stderr)
+        return None
+    free, size, path = d.get("free"), d.get("size"), d.get("path")
+    if num(free):
+        where = "%s free" % gb_text(free) + (" of %s" % gb_text(size) if num(size) else "")
+    else:
+        where = "free space unknown"
+    line = "- **Disk:** %s on `%s`; " % (where, path if isinstance(path, str) else "unknown")
+    if d.get("hold"):
+        line += "**holding new sessions**: " + str(d.get("reason") or "no reason given")
+    else:
+        line += "open (new sessions start)"
+    hk = housekeeping_words(state)
+    return line + ("; " + hk if hk else "")
+
+
 def read_ago(x, t):
     """', read 2h ago' for a window whose observation usage.py kept (T06-AC-2), else nothing."""
     o = x.get("observed")
@@ -791,7 +884,7 @@ def profile_states(state, t=None):
 def usage_lines(state, a=None):
     """The plan's usage from usage.py's file (shared by every repository's loop), or nothing; then each profile's line of
     the capacity record (T06-AC-8). With a capacity record the Throttle line is the profiles': open while one is eligible,
-    else holding with each profile's reasons."""
+    else holding with each profile's reasons. The Disk line (disk_line, M06) is in it too, also when there is no usage.json."""
     scoped, issues = [], recorded_scope(state)
     if issues is not None:
         scoped = ["- **Work scope:** `SCHED_SCOPE_ISSUES` " + (
@@ -803,7 +896,9 @@ def usage_lines(state, a=None):
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
-        return (["## Usage", ""] + scoped + profiles + [""]) if scoped or profiles else []
+        dl = disk_line(state)
+        extra = scoped + profiles + ([dl] if dl else [])
+        return ["## Usage", ""] + extra + [""] if extra else []
     w = u.get("windows") or {}
     out = ["## Usage", ""]
     names = {"five_hour": "5-hour", "seven_day": "7-day"}
@@ -827,6 +922,9 @@ def usage_lines(state, a=None):
     else:
         thr = "**holding new sessions**: " + u["reason"] if u.get("hold") else "open (new sessions start)"
     out.append("- **Throttle:** " + thr)
+    dl = disk_line(state)
+    if dl:
+        out.append(dl)
     pl = priority_line(a) if a is not None else None
     if pl:
         out.append(pl)
