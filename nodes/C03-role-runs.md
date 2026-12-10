@@ -65,7 +65,10 @@ ends, and keeps every filled line in one ledger per repository for the stats (C0
    running had no line and was filled as `unrecorded`; the resumed orchestrator records it (`abandoned`, or its judged
    outcome), and the next fill gives that run line the dispatch and puts it in the ledger in place of the `unrecorded`
    line (change 4). A slice line gets `cost_usd`, the sum over the run lines of its
-   slice (every role and attempt), `null` when any of them is unknown, and `runs_unknown`, their count. The file is
+   slice (every role and attempt), `null` when any of them is unknown, and `runs_unknown`, their count; the fill stamps
+   `repo` and `session` on each slice and node line it fills, and a stamped line is left unchanged by a later fill of
+   another session. A dispatch's role is the part of its agent's name after the last `:` or `-`, when that is `tester`,
+   `implementer` or `reviewer` (a repository's own agents included), else `null`. The file is
    written to a new file and renamed over the old one. Standard library only. *AC-2, AC-3, AC-4, AC-5.*
 4. **The ledger.** The fill appends each filled line to the repository's ledger `role-runs.jsonl` in the repository's
    state folder (two levels above `<state-dir>`) once: a line whose `session` and `label` (or, for slice and node
