@@ -228,6 +228,51 @@ def main(check, out, led, evp):
         assert d[0].get("matched") is not False and near(d[0]["cost_usd"], 0.375) and d[0]["model"] == "claude-haiku-5-5"
         assert d[0]["label"] == "C03 s1 implementer a1" and d[0]["session"] == "sess-lim"
         assert L[0]["dispatch"] == "lm_1" and L[0]["outcome"] == "red_ok"
+    elif check == "three-stamped":
+        for l in O:
+            if l.get("kind") in ("slice", "node"):
+                assert l.get("session") == "sess-a" and l.get("repo") == "acme/widgets", "%s line not stamped: %r" % (l["kind"], l)
+        assert len([l for l in O if l.get("kind") in ("slice", "node")]) == 2
+    elif check == "three-kept":
+        old = [json.loads(x) for x in sys.argv[5].splitlines()]
+        got = [l for l in O if l.get("kind") in ("slice", "node")]
+        assert got == old, "the slice and node lines changed: %r != %r" % (got, old)
+        assert all(l.get("session") == "sess-a" for l in got), "not under the first session: %r" % got
+    elif check == "three-new-run":
+        B = by_label(O)
+        assert B["C03 s1 tester a1"]["session"] == "sess-a" and B["C03 s1 tester a1"]["dispatch"] == "ta_1"
+        l = B["C03 s2 tester a1"]
+        filled(l, dsp(evp)["tb_1"], "acme/widgets", "sess-b")
+        assert near(l["cost_usd"], 0.5), "%r" % l
+    elif check == "three-ledger":
+        s1 = [l for l in L if l.get("kind") == "slice" and l.get("slice") == 1]
+        nd = [l for l in L if l.get("kind") == "node"]
+        assert len(s1) == 1, "%d slice-1 lines in the ledger: %r" % (len(s1), s1)
+        assert len(nd) == 1, "%d node lines in the ledger: %r" % (len(nd), nd)
+        assert s1[0].get("session") == "sess-a" and nd[0].get("session") == "sess-a", "%r %r" % (s1, nd)
+        assert nd[0].get("pr") == 7 and nd[0].get("outcome") == "pr_opened", "%r" % nd
+        assert len(L) == 4, "%d ledger lines, want 4 (two runs, slice, node): %r" % (len(L), L)
+        n = [l for l in runs(L) if l.get("session") == "sess-b" and l.get("label") == "C03 s2 tester a1"]
+        assert len(n) == 1 and n[0]["dispatch"] == "tb_1", "%r" % n
+        o = [l for l in runs(L) if l.get("session") == "sess-a"]
+        assert len(o) == 1 and o[0]["dispatch"] == "ta_1", "%r" % o
+    elif check == "four-roles":
+        U = {l.get("dispatch"): l for l in L if l.get("outcome") == "unrecorded"}
+        want = {"fr_2": "tester", "fr_3": "reviewer", "fr_4": "implementer", "fr_5": None}
+        assert sorted(U) == sorted(want), "unrecorded dispatches %r, want %r" % (sorted(U), sorted(want))
+        for i, role in want.items():
+            assert "role" in U[i] and U[i]["role"] == role, "%s: role %r, want %r" % (i, U[i].get("role"), role)
+    elif check == "five-order":
+        R = runs(O)
+        assert len(R) == 3, "%d run lines" % len(R)
+        filled(R[0], dsp(evp)["fv_2"], "acme/widgets", "sess-five")
+        filled(R[1], dsp(evp)["fv_1"], "acme/widgets", "sess-five")
+        assert near(R[0]["cost_usd"], 0.25) and near(R[1]["cost_usd"], 0.75), "%r %r" % (R[0], R[1])
+    elif check == "five-third":
+        l = runs(O)[2]
+        assert l.get("matched") is False and l.get("dispatch") is None, "%r" % l
+        for k in ("model", "input_tokens", "output_tokens", "cost_usd"):
+            assert k in l and l[k] is None, "%s %r, want null" % (k, l.get(k))
     else:
         raise SystemExit("unknown check " + check)
 
@@ -293,5 +338,29 @@ fill
 ck "C03-AC-8 fill after the resume exits 0" rc0
 ck "C03-AC-8 the abandoned line is filled from the dispatch: not matched false, its model, tokens, cost" py lim-out-line
 ck "C03-AC-8 the ledger holds the run line where the unrecorded line stood, the dispatch once, no unrecorded line" py lim-ledger
+
+# --- case three: C03-AC-5, a later session of the worktree leaves the slice and node lines the first session filled
+EV=events.1.jsonl mkcase three "" "$tmp/three/root"; fill
+ck "C03-AC-5 fill of the first session (run, slice and node lines) exits 0" rc0
+ck "C03-AC-5 the slice and node lines are stamped with the repository and the session that filled them" py three-stamped
+old=$(sed -n '2,$p' "$out")
+cat "$fx/three/append.jsonl" >>"$out"
+cp "$fx/three/events.2.jsonl" "$st/events.jsonl"
+fill
+ck "C03-AC-5 fill of the later session exits 0" rc0
+ck "C03-AC-5 the slice and node lines of the first session are unchanged in the out file by the later fill" py three-kept "$old"
+ck "C03-AC-5 the new run line lands under the later session, the earlier one keeps its own" py three-new-run
+ck "C03-AC-5 the ledger holds the slice line once and the node line once, under the first session, not again under the later" py three-ledger
+
+# --- case four: C03-AC-3, a role from the agent's name: the part after the last : or -, if tester, implementer or reviewer
+mkcase four; fill
+ck "C03-AC-3 fill with repository-local agent names exits 0" rc0
+ck "C03-AC-3 unrecorded roles: widgets-tester tester, widgets-reviewer reviewer, noodlebot:implementer implementer, widgets-helper null" py four-roles
+
+# --- case five: C03-AC-1 (the label's first dispatch not yet taken, in order), C03-AC-3 (no dispatch left: matched false)
+mkcase five; fill
+ck "C03-AC-1 fill of three lines with one label and two dispatches exits 0" rc0
+ck "C03-AC-1 same label: line 1 takes the first dispatch in order, line 2 the second (ids and costs differ)" py five-order
+ck "C03-AC-3 a third line with that label has no dispatch left: matched false, null figures" py five-third
 
 [ "$fails" -eq 0 ]
