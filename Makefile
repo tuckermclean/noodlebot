@@ -28,8 +28,10 @@ TESTS = \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
 	scheduler/models.test.sh \
+	scheduler/catalog.test.sh \
 	scheduler/loop-s23-none.test.sh \
 	scheduler/loop-s23-hold.test.sh \
+	scheduler/loop-s30.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
@@ -283,6 +285,7 @@ TESTS = \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
 	scheduler/readme-s26.test.sh \
+	scheduler/readme-s30.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
