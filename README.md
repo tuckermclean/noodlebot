@@ -608,7 +608,7 @@ volume filesystem that supports the overlay storage driver (not NFS). The image 
 | `scheduler/report.py`, `nbctl.py`, `api.py` | The daily log, the terminal client, the API. `status.sh` is the older terminal view, replaced by `nbctl.py status`. |
 | `scheduler/unattended*.md`, `pickup.md`, `limit-resume.md` | The prompts the sessions get. |
 | `scheduler/forge.py`, `forges/` | The forge interface and its GitHub backend (the fake forge for tests is in `scheduler/testdata/forge/`) ([`forges/README.md`](scheduler/forges/README.md)). |
-| `scheduler/harness.py`, `harnesses/` | The agent-harness interface and its backends: Claude Code, and Codex (S25: on the ChatGPT login; not yet run for real, and without role-dispatching sessions) ([`harnesses/README.md`](scheduler/harnesses/README.md)). |
+| `scheduler/harness.py`, `harnesses/` | The agent-harness interface and its backends: Claude Code, and Codex (S25: on the ChatGPT login; run for real by S29, without role-dispatching sessions: see Roles and session kinds under Codex in harnesses/README.md) ([`harnesses/README.md`](scheduler/harnesses/README.md)). |
 | `plugin/` | The skills every session loads (`/noodlebot:node <ID>`, `/noodlebot:triage <issue>`, `/noodlebot:adopt`) and their agents. With Claude Code: `claude --plugin-dir ~/gitrepos/noodlebot/plugin`. |
 | `container/` | The image, `compose.yaml`, `k8s/`. |
 | `site/` | The status site's front end. |
