@@ -28,6 +28,7 @@ TESTS = \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
 	scheduler/models.test.sh \
+	scheduler/catalog.test.sh \
 	scheduler/loop-s23-none.test.sh \
 	scheduler/loop-s23-hold.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
