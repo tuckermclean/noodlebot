@@ -626,6 +626,19 @@ def _git_common_dir(worktree):
     return os.path.abspath(os.path.join(worktree, out)) if p.returncode == 0 and out else None
 
 
+def _git_own_dir(worktree):
+    """The git directory of the worktree itself: <common dir>/worktrees/<name> in a linked worktree, the common directory in
+    a clone; None when it is no git repository."""
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", worktree, "rev-parse", "--absolute-git-dir"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = p.stdout.decode("utf-8", "replace").strip()
+    return os.path.abspath(os.path.join(worktree, out)) if p.returncode == 0 and out else None
+
+
 def _options(worktree, state_dir, sp, model, effort):
     """The options of a start and of a resume, in D4's order (the non-global exec options come before `resume`). The system
     prompt is a TOML basic string (JSON's escapes, with DEL escaped too)."""
@@ -634,6 +647,10 @@ def _options(worktree, state_dir, sp, model, effort):
     common = _git_common_dir(worktree)
     if common:
         argv += ["--add-dir", common]
+        # Codex 0.175.0 makes `.git` paths read-only in writable roots, so a linked worktree's git directory is named too
+        own = _git_own_dir(worktree)
+        if own and os.path.realpath(own) != os.path.realpath(common):
+            argv += ["--add-dir", own]
     argv += ["-c", "developer_instructions=" + json.dumps(sp, ensure_ascii=False).replace("\x7f", "\\u007f")]
     if model:
         argv += ["--model", model]
