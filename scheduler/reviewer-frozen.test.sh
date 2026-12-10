@@ -326,5 +326,40 @@ expect r1 3 "a frozen file renamed out of the frozen paths, content unchanged, c
 expect r2 6 "a frozen file renamed to another frozen path, content unchanged, counts all its 6 lines"
 expect r3 6 "a frozen file renamed out of the frozen paths with one line edited counts all its 6 lines"
 
+# ---- more cases (S16-AC-2, S16-AC-4): diff.patch keeps git's rename detection (GitHub's own diff has it, and `draft`/`post` anchor
+# inline comments only on lines inside that diff's hunks), while the frozen-line count (r1..r3 above) is still made from a diff without it.
+# main7: docs/a.md has 40 lines; s1 renames it to docs/b.md (not a frozen path) and edits its line 20 -> a rename header and one small hunk
+g checkout -q -b main7 main
+i=0; : >"$w/docs/a.md"; while [ "$i" -lt 40 ]; do i=$((i + 1)); printf 'a-line-%d\n' "$i" >>"$w/docs/a.md"; done
+cm 'base seven: a 40-line docs/a.md'
+br s1 main7
+g mv docs/a.md docs/b.md
+sed 's/^a-line-20$/EDITED-20/' "$w/docs/b.md" >"$w/docs/b.new" && mv "$w/docs/b.new" "$w/docs/b.md"
+cm 's1'
+g push -q "$bare" --all 2>/dev/null
+git -C "$bare" rev-parse -q --verify refs/heads/s1 >/dev/null || { echo "FAIL: the git world was not made (s1)"; exit 1; }
+N_s1=51
+"$real_py" -I - "$G/world" "$N_s1" s1 main7 "$(git -C "$bare" rev-parse refs/heads/s1)" <<'PY'
+import json, os, sys
+world, n, head, base, sha = sys.argv[1:6]
+OWNER = {"login": "acme", "is_bot": False, "is_owner": True}
+pj = os.path.join(world, "prs.json")
+prs = json.load(open(pj))
+prs.append({"number": int(n), "title": "PR " + head, "body": "body of " + head, "state": "open", "head": head, "head_sha": sha,
+            "base": base, "author": OWNER, "mergeable": "MERGEABLE", "created_at": "2026-05-03T10:00:00Z", "merged_at": None,
+            "closed_at": None, "draft": False, "fork": False})
+with open(pj, "w") as f:
+    json.dump(prs, f)
+PY
+prep "$N_s1"
+dp=$(dirname "$checks")/diff.patch
+if [ "$rc" -eq 0 ] && grep -qx 'rename from docs/a.md' "$dp" 2>/dev/null && grep -qx 'rename to docs/b.md' "$dp" 2>/dev/null; then
+	pass "S16-AC-4: diff.patch of a PR that renames a file holds 'rename from docs/a.md' and 'rename to docs/b.md' (rename detection kept)"
+else fail "S16-AC-4: diff.patch of a PR that renames a file holds 'rename from docs/a.md' and 'rename to docs/b.md' (rename detection kept; rc=$rc: $(head -n 1 "$G/p.err"))"; fi
+if [ "$rc" -eq 0 ] && grep -qx '+EDITED-20' "$dp" 2>/dev/null && ! grep -qx '+a-line-5' "$dp" 2>/dev/null && ! grep -qx '+a-line-17' "$dp" 2>/dev/null \
+	&& [ "$(grep -c '^@@ ' "$dp")" -eq 1 ]; then
+	pass "S16-AC-2: diff.patch of a renamed file with one edited line holds only that line's hunk (+EDITED-20, no '+' line of the unchanged lines)"
+else fail "S16-AC-2: diff.patch of a renamed file with one edited line holds only that line's hunk (+EDITED-20, no '+' line of the unchanged lines; $(grep -c '^+a-line-' "$dp" 2>/dev/null) unchanged lines added)"; fi
+
 [ "$fails" -eq 0 ] || exit 1
 echo "reviewer-frozen.test.sh: all passed"
