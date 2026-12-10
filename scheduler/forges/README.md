@@ -189,9 +189,10 @@ operation table (`forge.py`'s `_OPS`); the CLI parses it as a string and it is n
 
 The session mark (G14): `forge-cli.sh` sets `NOODLEBOT_FORGE_SESSION=1` for its own `forge.py` process whatever the caller set,
 and with the mark (read at each call) `forge.py` refuses `pr auto-merge`, and `commit status` whose `--context` is
-`noodlebot/auto-gate`, with exit 4 and stderr `session refuses <op>`, after the values are checked and before the backend is
-called. So a session's forge-cli.sh refuses both, and no other: `pr auto-merge-off` and `commit status` with another context
-work through it. The loop calls `forge.py` directly, without the mark, so it is not refused.
+`noodlebot/auto-gate` in any letter case (GitHub's status context is case-insensitive), with exit 4 and stderr
+`session refuses <op>`, after the values are checked and before the backend is called. So a session's forge-cli.sh refuses both,
+and no other: `pr auto-merge-off` and `commit status` with another context work through it. The loop calls `forge.py` directly,
+without the mark, so it is not refused.
 
 ## Operations
 

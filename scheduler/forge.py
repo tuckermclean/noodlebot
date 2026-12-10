@@ -15,8 +15,8 @@ commit status, commit statuses and branch protection (G14): one status set on a 
          auto-merge and squash settings. The reviewer profile refuses all six: none is in its reads (_READS) or its writes.
          The accepted forms of their arguments (and of the others that are checked) are in forges/README.md, Accepted forms.
 Session mark (G14): NOODLEBOT_FORGE_SESSION=1, which forge-cli.sh sets for a session's own forge.py process whatever the caller set
-         (read at each call), makes `pr auto-merge` and `commit status` with the context noodlebot/auto-gate exit 4 (`session refuses
-         <op>`) after the arguments are checked and before the backend is called. The loop calls forge.py without the mark.
+         (read at each call), makes `pr auto-merge` and `commit status` with the context noodlebot/auto-gate in any letter case exit 4
+         (`session refuses <op>`) after the arguments are checked and before the backend is called. The loop calls forge.py without the mark.
 Exit codes: 0 done; 1 a call failed (one line on stderr, nothing on stdout, never an empty result); 2 usage error,
 unknown forge, unknown profile or a value the operation rejects (forge.BadValue, checked before any call); 3 the forge lacks a
 capability the operation needs (stderr: `forge <name> lacks <capability>`); 4 the profile or the session mark refuses the operation
@@ -339,10 +339,12 @@ GATE_CONTEXT = "noodlebot/auto-gate"  # the commit status the gate reads: only t
 
 def _session_refuses(op, kw):
     """The session mark (NOODLEBOT_FORGE_SESSION=1, which forge-cli.sh sets for its own process; read at each call): a session may
-    not turn auto-merge on, nor set the gate's status. No mark refuses nothing; every other operation and context is allowed."""
+    not turn auto-merge on, nor set the gate's status in any letter case (GitHub's status context is case-insensitive). No mark
+    refuses nothing; every other operation and context is allowed."""
     if os.environ.get("NOODLEBOT_FORGE_SESSION") != "1":
         return False
-    return op == "pr auto-merge" or (op == "commit status" and kw.get("context") == GATE_CONTEXT)
+    context = kw.get("context")  # any letter case: _CHECKS ran first, so the context is ASCII and lower() folds only ASCII letters
+    return op == "pr auto-merge" or (op == "commit status" and isinstance(context, str) and context.lower() == GATE_CONTEXT)
 
 
 def _profile():
