@@ -19,10 +19,12 @@ written is S/review/N/seen ("<sha> <epoch>").
 
 prepare N refuses (exit 1, one line on stderr) a PR whose state is not `eligible`, before anything is fetched or run.
 For an eligible PR it writes the job folder S/review/N/<sha>/ (context/: pr.md, diff.patch, commits.txt, discussion.md,
-ci.json, checks.md with the frozen-line count and the regime checks; draft; prompt.md) and the detached worktree <root>/worktrees/<name>/review-N
-at the head, then prints the job folder and the worktree, one per line (exit 0). <root> is $NOODLEBOT_DATA when set, else
-the grandparent of S; <name> is S's basename; the clone is <root>/repos/<name>. A failure after the eligibility check is
-exit 1 with one line on stderr, and what the run made is removed. prior.json is not written yet.
+ci.json, prior.json, checks.md with the frozen-line count and the regime checks; draft; prompt.md) and the detached
+worktree <root>/worktrees/<name>/review-N at the head, then prints the job folder and the worktree, one per line (exit 0).
+<root> is $NOODLEBOT_DATA when set, else the grandparent of S; <name> is S's basename; the clone is <root>/repos/<name>.
+A failure after the eligibility check is exit 1 with one line on stderr, and what the run made is removed. prior.json is the
+reviewer's threads from `pr threads` (those whose first comment the reviewer's login wrote), each with id, comment, path,
+line, url, body, resolved and resolved_by, except the ids listed in S/review/<N>/addressed; [] when there is none.
 
 draft JOB FILE validates the review JSON FILE against JOB/context/{diff.patch,prior.json,ci.json,checks.md}. Valid: it
 writes JOB/review.json (a byte copy of FILE) and exits 0. Otherwise it exits 1, writes nothing and prints one line per
@@ -293,13 +295,32 @@ def ci_json(fg, head):
     for r in fg.ci_runs(sha=head):
         run = int(r["id"])
         jobs = []
-        for j in fg.ci_logs(run=run):
+        for j in fg.ci_jobs(run=run):
             jobs.append({"id": int(j["id"]), "name": j["name"], "conclusion": j["conclusion"]})
             if j["conclusion"] in FAILED_CONCLUSIONS:
                 failing.append({"check": j["name"], "run": run, "job": jobs[-1]["id"]})
         runs.append({"id": run, "name": None, "status": r.get("status"), "conclusion": r.get("conclusion"),
                      "url": fg.repo_url(kind="run", ref=run), "jobs": jobs})
     return {"head": head, "runs": runs, "failing": failing}
+
+
+def prior_json(fg, number, addressed):
+    """prior.json: the reviewer's threads of PR `number` in the order `pr threads` gives them, as {id, comment (the root comment's
+    id), path, line, url and body (the root comment's), resolved, resolved_by}. A thread is in it when its first comment was
+    written by the reviewer's login and its id is not a line of the file `addressed` (none when the file is absent); a thread
+    whose root comment is not among the line comments is skipped."""
+    login = forge._reviewer_login()
+    done = {x.strip() for x in (read_text(addressed) or "").splitlines() if x.strip()}
+    line_comments = {c["id"]: c for c in fg.pr_line_comments(number=number)}
+    out = []
+    for t in fg.pr_threads(number=number):
+        root = line_comments.get(t["comments"][0]) if t["comments"] else None
+        if root is None or login_of(root) != login or t["id"] in done:
+            continue
+        out.append({"id": t["id"], "comment": root["id"], "path": root.get("path"), "line": root.get("line"),
+                    "url": root.get("url"), "body": root.get("body"),
+                    "resolved": t["resolved"], "resolved_by": t["resolved_by"]})
+    return out
 
 
 # --- checks.md: the frozen-line count (S16-AC-2; U05 kind (a)), counted here, never copied from the session
@@ -590,11 +611,13 @@ def make_job(a, sha, p, made):
         raise PrepareError("the head moved: PR %d is at %s on its head ref, not %s (candidates)" % (a.number, head, sha))
     base = fetch(clone, url, "refs/heads/" + (pr.get("base") or ""), refs + "/base")
     mb = git(clone, "merge-base", head, base).decode("utf-8").strip()
+    addressed = os.path.join(os.path.dirname(job), "addressed")  # S/review/N/addressed: the thread ids post answered, one a line
     texts = {"pr.md": pr_markdown(pr),
              "diff.patch": git(clone, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", mb, head),
              "commits.txt": git(clone, "log", "--reverse", "--format=%H %s", "%s..%s" % (mb, head)),
              "discussion.md": discussion(fg, a.number),
-             "ci.json": json.dumps(ci_json(fg, head), indent=2) + "\n"}
+             "ci.json": json.dumps(ci_json(fg, head), indent=2) + "\n",
+             "prior.json": json.dumps(prior_json(fg, a.number, addressed), indent=2) + "\n"}
     texts["checks.md"] = checks_md(clone, base, mb, head, texts["diff.patch"])
     with open(os.path.join(HERE, "unattended-review.md"), "rb") as f:
         prompt = f.read().decode("utf-8").replace("{job}", job).replace("{worktree}", wt)
