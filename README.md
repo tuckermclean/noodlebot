@@ -209,7 +209,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SPEND_UNKNOWN_USD` | `1.00` | Profile key: the charge for a result whose cost is unknown, and for a session that ends with no result. |
 | `SPEND_RESERVE_USD` | `1.00` | Profile key: the reservation each admitted session makes, released when its result settles its actual cost. |
 | `MAX_SESSIONS` | none | Profile key: the most sessions running under the profile at once, across every repository. |
-| `COOLDOWN` | `300` | Profile key: seconds the profile stays out of use after a provider error. |
+| `COOLDOWN` | `300` | Profile key: seconds the profile stays out of use after a `rate`, `network`, `server` or `timeout` provider error that gives no `Retry-After`, after a start timeout or a hang, and after a hard limit whose reset is unknown ([Failover and recovery](#failover-and-recovery)). |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
 | label `noodlebot-priority` | none | Not a variable: the owner's label on an issue orders that issue's units (triage, nodes, feedback, updates) ahead of the others, and they respect the throttle: while it holds for any reason (the 5-hour projection, the 7-day pace, or a rejected window) they wait, with one status line per wait. The API mark does the same. With `SCHED_RAMP=0` priority changes nothing. |
 | label `noodlebot-priority-no-throttle` | none | Not a variable: the owner's override. It lets that issue's units start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace), ahead of the `noodlebot-priority` ones. It passes the soft holds only, never a hard hold (a rejected window, the 5-hour `allowed_warning` hold, or an unknown reading), `SCHED_MAX` or the machine budget. Create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`. |
@@ -217,7 +217,10 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_STARVE` | `21600` | A unit waiting longer than this (seconds) goes first. |
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
 | `SCHED_HARNESS` | `claude-code` | The agent harness the sessions run in: `claude-code` (the default, Claude Code on its own login) or `codex` (Codex on the owner's ChatGPT login, checked by `codex login status`, never an OpenAI API key). Under `codex`, role-dispatching sessions (node builds, updates and feedback) do not run yet: the loop starts none of them, and triage and adoption sessions run. |
-| `SCHED_PROFILE` | `anthropic` | The [inference profile](#inference-profiles) the sessions run under: its endpoint, credential and model aliases. Unset means the built-in `anthropic` profile. |
+| `SCHED_PROFILE` | `anthropic` | The [inference profile](#inference-profiles) the sessions run under: its endpoint, credential and model aliases. Unset means the built-in `anthropic` profile, unless `SCHED_PROFILES` is set: then the first eligible profile of its order runs each start ([Failover and recovery](#failover-and-recovery)). |
+| `SCHED_PROFILES` | unset | The order of [inference profiles](#inference-profiles) to try, comma-separated (for example `anthropic,deepseek`): each start takes the first eligible one, and an unavailable one is skipped. With `SCHED_PROFILE` set too, it must be the order's first entry, else the loop exits 2; a name with no profile file (other than `anthropic`) exits 2. See [Failover and recovery](#failover-and-recovery). |
+| `SCHED_START_TIMEOUT` | `120` | Seconds a started session may take to write its first `start` event. Past that the loop stops it as a timeout, an infrastructure failure: the start is given back, the profile goes into its cooldown and the unit moves to the next eligible profile. |
+| `SCHED_HANG` | `900` | Seconds a running session may go with its raw log neither growing nor being written, and no live child process (a tool, a subagent or a command) under it, before the loop counts it as hung and stops it as an infrastructure failure. A session with a live child, or a log that grew, is not a hang. |
 | `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
 | `PICKUP`, `PICKUP_RUNS`, `PICKUP_CEILING` | `1`, `12`, `90%` | The small-model step that places owner comments the log can't: on or off, runs per 5-hour window, no run above this usage. |
@@ -226,7 +229,8 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 
 A session runs under a named *inference profile*: the endpoint it talks to, the credential it sends and the model
 aliases it uses. With `SCHED_PROFILE` unset it runs under the built-in `anthropic` profile: today's OAuth credential,
-no extra endpoint and the CLI's own model names, exactly as before.
+no extra endpoint and the CLI's own model names, exactly as before. With `SCHED_PROFILES` set, each start instead takes
+the first eligible profile of that order ([Failover and recovery](#failover-and-recovery)).
 
 A profile is a file `~/.config/noodlebot/profiles/<name>` (mode 0600) of `KEY=value` lines:
 
@@ -270,6 +274,55 @@ a session already running is never cut off, though it may spend more than its re
 is a different number, recorded beside the budget with `scheduler/capacity.py provider --profile <name> --cap <usd>` (or
 `--balance <usd>` for the balance); a cap or balance below the admission budget makes the profile ineligible. The provider's
 own limit is the only hard one, and the report and `scheduler/status.sh` label which of the two numbers is which.
+
+## Failover and recovery
+
+With neither `SCHED_PROFILES` nor `SCHED_PROFILE` set, nothing here applies: every unit starts on the built-in `anthropic`
+profile, as before. With either, each session start takes the first eligible profile of the order and runs under it, and
+its status line names the profile. The order is `SCHED_PROFILES`, comma-separated. With `SCHED_PROFILE` set too, it must be
+the order's first entry, else the loop exits 2. With `SCHED_PROFILE` alone, the order is that one profile and nothing fails
+over. An unknown name exits 2. A listed profile whose credential is missing or unreadable, or whose profile file is
+unreadable, is logged once as unavailable and skipped, and the loop starts anyway. With every profile unavailable or held,
+it holds its work and says why.
+
+**The hard limit.** A session that ends on its plan's usage limit makes its profile ineligible until the reset the limit
+names, or for `COOLDOWN` when no reset is known. The same tick's next start takes the next eligible profile. Sessions
+already running on that profile are not stopped. An idle session waiting on the limit is stopped once another profile of
+the order is eligible, and it restarts there in the same worktree and branch. With no other eligible profile it waits for
+the reset, as before.
+
+**The fresh restart.** A restart on a different profile is a new conversation, never a `--resume` of the old session. The
+worktree, its commits, brief, frozen tests and evidence stay as they are, and the uncommitted changes are saved in the
+unit's leftover patch. The rendered resume section names the old and the new profile and says the old conversation is not
+available on the new one, so the run carries on from what the worktree holds. A restart on the same profile still resumes
+its conversation.
+
+**The cooldown and the holds.** A session that ends with a provider error (a `provider_error` event, see
+`scheduler/harnesses/README.md`) and has no PR or question gives its start back, writes no FAILED, and holds its profile:
+
+- `rate`, `network`, `server` and `timeout`: a cooldown of the `Retry-After` the error gives, else `COOLDOWN`.
+- `auth` (401 or 403, or a rejected login): the auth hold lasts until the profile's credential file changes.
+- `balance` (402, or a credit balance too low): until the owner refreshes the profile's capacity with
+  `scheduler/capacity.py refresh --profile <name>`, or a later probe or session succeeds. No credential change is needed.
+
+The unit then restarts on the next eligible profile. An error that matches no kind is an ordinary failed start: it uses a
+start like any failed try, so it cannot retry without bound.
+
+**The start timeout and the hang.** A started session that writes no `start` event within `SCHED_START_TIMEOUT` seconds
+(default 120) is stopped as a timeout. A running session whose raw log has neither grown nor been written for `SCHED_HANG`
+seconds (default 900), with no live child process (a tool, a subagent or a command) under it, is stopped as a hang. Both
+are infrastructure: the start is given back, the profile is in its cooldown and the unit moves to the next eligible
+profile.
+
+**The stranded PR.** A node session that ends with a PR and no question, after a hard limit or a provider error, and whose
+PR's head has no `Fresh review` comment, is left without its review: it is stranded. The loop restarts it on an eligible
+profile (a fresh conversation when the profile changed), so its final review follows. With no eligible profile, the PR
+becomes one **Waiting on you** item that names the PR and the reason. A PR whose head has a `Fresh review` comment, and a
+session that ended normally, are left as they are; a session that left a question waits for its answer.
+
+**No eligible profile.** When no profile of the order is eligible, the unit keeps its place and waits: it takes no turn,
+uses no start and writes no FAILED. The status log says why once per streak, the report says the unit waits for an
+inference profile, and it starts at its turn once a profile is eligible.
 
 ## Model policy
 
