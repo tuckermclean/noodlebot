@@ -93,7 +93,7 @@ On the first run it does not replay old comments or events. Any failure (a faile
 after the other work is done) exits non-zero; the loop logs it and carries on, and the next run picks up
 where this one stopped.
 """
-import argparse, hashlib, json, math, os, re, subprocess, sys, time
+import argparse, hashlib, json, math, os, re, stat, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
 
 sys.dont_write_bytecode = True
@@ -890,10 +890,44 @@ def profile_states(state, t=None):
     return [(n, text) for n, text, _ in profile_list(state, t)]
 
 
+def local_state():
+    """The local profile's state (S21-AC-7) from $HOME/.config/noodlebot/profiles/local: "qualified" when one of its lines is
+    exactly QUALIFIED=1 (surrounding whitespace stripped), else "unqualified"; None when there is no such file. A file that
+    cannot be read, or is not a regular file (open() on a FIFO waits for a writer), is unqualified. None of the file's text is
+    returned: its endpoint, token path and model stay in the owner's file (SPEC principle 4)."""
+    path = os.path.join(os.path.expanduser("~"), ".config", "noodlebot", "profiles", "local")
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return "unqualified"
+    if not stat.S_ISREG(st.st_mode):
+        return "unqualified"
+    try:
+        with open(path, "rb") as f:
+            lines = [raw.strip() for raw in f]
+    except OSError:
+        return "unqualified"
+    return "qualified" if b"QUALIFIED=1" in lines else "unqualified"
+
+
+def local_lines():
+    """The Local inference line of the Usage section (S21-AC-7) for local_state's state, or nothing without the local
+    profile's file. Each state says what it supports: unqualified is infrastructure support, not the independence baseline."""
+    s = local_state()
+    if s is None:
+        return []
+    what = ("a recorded real workload the owner accepted: the independence baseline" if s == "qualified"
+            else "infrastructure support, not the independence baseline")
+    return ["- **Local inference:** local: %s (%s)" % (s, what)]
+
+
 def usage_lines(state, a=None):
     """The plan's usage from usage.py's file (shared by every repository's loop), or nothing; then each profile's line of
-    the capacity record (T06-AC-8). With a capacity record the Throttle line is the profiles': open while one is eligible,
-    else holding with each profile's reasons. The Disk line (disk_line, M06) is in it too, also when there is no usage.json."""
+    the capacity record (T06-AC-8) and the local profile's line (S21-AC-7). With a capacity record the Throttle line is the
+    profiles': open while one is eligible, else holding with each profile's reasons. The Disk line (disk_line, M06) is in it
+    too, also when there is no usage.json."""
     scoped, issues = [], recorded_scope(state)
     if issues is not None:
         scoped = ["- **Work scope:** `SCHED_SCOPE_ISSUES` " + (
@@ -902,11 +936,12 @@ def usage_lines(state, a=None):
     t = now().timestamp()
     listed = profile_list(state, t)
     profiles = ["- **Profile %s:** %s" % (n, text) for n, text, _ in listed]
+    loc = local_lines()
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
         dl = disk_line(state)
-        extra = scoped + profiles + ([dl] if dl else [])
+        extra = scoped + profiles + loc + ([dl] if dl else [])
         return ["## Usage", ""] + extra + [""] if extra else []
     w = u.get("windows") or {}
     out = ["## Usage", ""]
@@ -945,7 +980,7 @@ def usage_lines(state, a=None):
                        % (lim.get("seven_day_margin", 0.10) * 100))
         else:
             out.append("- **Weekly pace hold:** off (`USAGE_7D_PACE=0`)")
-    return out + profiles + [""]
+    return out + profiles + loc + [""]
 
 
 def mtime_key_of(a, task):

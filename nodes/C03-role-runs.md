@@ -37,21 +37,22 @@ ends, and keeps every filled line in one ledger per repository for the stats (C0
    "effort_asked" (the definition's or the override's effort, `null` with neither), "outcome", "findings"}`. Outcomes:
    a tester `red_ok` or `red_invalid`; an implementer `green` (its handoff passed the GREEN checks and the slice review
    approved), `gate_failed` (a GREEN check failed), `review_rejected` (the slice review's `request_changes`, with its
-   finding count in `findings`) or `abandoned` (no result was judged: its handoff was `blocked`, or a resumed session
-   finds a dispatch it made without an outcome); a reviewer `approve`, `request_changes` (with `findings`) or
+   finding count in `findings`) or `abandoned` (no result was judged: its handoff was `blocked`, a resumed session
+   finds a dispatch it made without an outcome, or its slice review ended in `test_spec_conflict`); a reviewer `approve`, `request_changes` (with `findings`) or
    `test_spec_conflict`. A reviewer's `attempt` is the implementer attempt it reviewed. Attempts count from 1 per slice
    and role; attempt 4 is the strongest-model attempt. When a slice ends it appends
    `{"kind": "slice", "node", "slice", "outcome": "passed", "passed_at": <attempt>}` or `"outcome": "stopped"` (the
    retry budget spent or a question asked); when the build ends, `{"kind": "node", "node", "outcome": "pr_opened", "pr":
    <N>}` or `"outcome": "stopped"`. The feedback procedure, which runs in the node's own worktree, records its
    dispatches the same way in the same file, continuing its slice and attempt numbers (a file that is not there starts
-   at 1). An update run (`--update`) works in `worktrees/<name>/pr-<N>`, where the build's file is absent (`out/` is not
+   at 1; a feedback fix that goes through a new tester is a new slice, numbered after the highest the file holds). An update run (`--update`) works in `worktrees/<name>/pr-<N>`, where the build's file is absent (`out/` is not
    in git): it records its resolution reviews the same way in a new `out/node/<ID>/role-runs.jsonl` of that worktree,
    with `slice` and `attempt` `null`; the fill puts them in the ledger (change 4), and only the ledger keeps them (the
    archive holds the build's worktree only). The skill names no harness: the label is "the description the dispatch
    gives". *AC-1, AC-7.*
 2. **The record (triage skill).** §4's resolution review appends the same reviewer line to
-   `out/triage/pr-<N>/role-runs.jsonl` (`node` `null`, `pr` the PR's number). *AC-7.*
+   `out/triage/pr-<N>/role-runs.jsonl` (`node` `null`, `pr` the PR's number, `label` the dispatch's description,
+   `pr-<N> resolution review <n>`); the session appends it, not the reviewer. *AC-7.*
 3. **The fill (`scheduler/role_runs.py`, new).** `role_runs.py fill <worktree> <state-dir> --repo <owner/name>` reads
    every `<worktree>/out/*/*/role-runs.jsonl`, takes the session's dispatches from `harness.py dispatches <state-dir>`,
    and gives each run line not yet filled (no `session` key) the dispatch with the same label (the first one not yet
@@ -65,7 +66,10 @@ ends, and keeps every filled line in one ledger per repository for the stats (C0
    running had no line and was filled as `unrecorded`; the resumed orchestrator records it (`abandoned`, or its judged
    outcome), and the next fill gives that run line the dispatch and puts it in the ledger in place of the `unrecorded`
    line (change 4). A slice line gets `cost_usd`, the sum over the run lines of its
-   slice (every role and attempt), `null` when any of them is unknown, and `runs_unknown`, their count. The file is
+   slice (every role and attempt), `null` when any of them is unknown, and `runs_unknown`, their count; the fill stamps
+   `repo` and `session` on each slice and node line it fills, and a stamped line is left unchanged by a later fill of
+   another session. A dispatch's role is the part of its agent's name after the last `:` or `-`, when that is `tester`,
+   `implementer` or `reviewer` (a repository's own agents included), else `null`. The file is
    written to a new file and renamed over the old one. Standard library only. *AC-2, AC-3, AC-4, AC-5.*
 4. **The ledger.** The fill appends each filled line to the repository's ledger `role-runs.jsonl` in the repository's
    state folder (two levels above `<state-dir>`) once: a line whose `session` and `label` (or, for slice and node
