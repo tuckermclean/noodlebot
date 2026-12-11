@@ -48,6 +48,8 @@ TESTS = \
 	scheduler/models-s23-secret.test.sh \
 	scheduler/models-s23-echo.test.sh \
 	scheduler/models-s26.test.sh \
+	scheduler/models-s31.test.sh \
+	scheduler/router.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
@@ -287,6 +289,7 @@ TESTS = \
 	scheduler/readme-s18.test.sh \
 	scheduler/readme-s26.test.sh \
 	scheduler/readme-s30.test.sh \
+	scheduler/readme-s31.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \

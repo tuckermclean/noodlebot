@@ -426,6 +426,74 @@ To check the file by hand, run `python3 -I scheduler/models.py check ~/.config/n
 `--profile NAME` to check the tiers against a profile). It prints `OK` and exits 0, or one line per problem and exits 1; it
 exits 2 when the file cannot be read.
 
+Version 2 lets the owner name tiers instead of models. A file says `"version": 2`, and each role holds a ladder of
+rungs, `{"ladder": [...]}`: the roles `orchestrator`, `triage`, `pickup`, `tester`, `slice_reviewer`,
+`final_reviewer` and `implementer` as in version 1, and the role `difficult`, for a problem that a role's own ladder
+did not resolve. Each role is required, and no other key is allowed at any level, as in version 1. Version 1 files
+are unchanged: they are checked as described above.
+
+Each rung is `{"tiers": [LO, HI], "effort": E}`. The tiers are a range of the catalog's tiers: integers with
+0 <= LO <= HI <= 6, a range within 0 to 6. `E` is one of `low`, `medium`, `high`, `xhigh` or `max`. A ladder is a
+non-empty list of rungs, and each rung's LO and HI are at least the previous rung's. A rung names no model, since the
+models are the catalog's: a rung with a `model` key is refused.
+
+The role `difficult` has exactly one rung: in the example below its one rung is tiers 5 to 6 with effort `high`.
+
+Here is a version 2 file. Each rung needs a catalog model that qualifies for it, so this one is valid against a
+catalog whose models include one at tier 2 with `medium` among its efforts, one at tier 4 with `high` among its
+efforts and one at tier 5 with `high` among its efforts:
+
+    {
+      "version": 2,
+      "orchestrator": {"ladder": [{"tiers": [4, 5], "effort": "high"}]},
+      "triage": {"ladder": [{"tiers": [2, 2], "effort": "medium"}]},
+      "pickup": {"ladder": [{"tiers": [2, 2], "effort": "medium"}]},
+      "tester": {"ladder": [{"tiers": [4, 5], "effort": "high"}]},
+      "slice_reviewer": {"ladder": [{"tiers": [4, 5], "effort": "high"}]},
+      "final_reviewer": {"ladder": [{"tiers": [5, 5], "effort": "high"}]},
+      "implementer": {"ladder": [{"tiers": [2, 2], "effort": "medium"}, {"tiers": [4, 4], "effort": "high"},
+                                 {"tiers": [5, 6], "effort": "high"}]},
+      "difficult": {"ladder": [{"tiers": [5, 6], "effort": "high"}]}
+    }
+
+`python3 -I scheduler/models.py check FILE --catalog CATALOG` checks a version 2 file against the catalog (see
+[Model catalog](#model-catalog)). Each rung needs at least one catalog model whose tier is in the rung's range and
+whose efforts include the rung's effort; a problem line names the role and the rung. `--profile` plays no part in a
+version 2 file, whose pools are the catalog's, so it is ignored.
+
+Without `--catalog` a version 2 file is refused: `check` exits 1, and its first line is
+`version: version 2 needs the catalog`. The loop checks the file without a catalog, so it holds a version 2 file as it
+holds an invalid one: no new session starts while the file says version 2, and the status log names that first line.
+Until S32 routes the loop's sessions, a version 2 file stops every new session.
+
+`python3 -I scheduler/models.py rung FILE --role ROLE --rung K` prints rung K of the role's ladder, counted from 0, as
+`LO HI EFFORT LENGTH`: its tiers, its effort and the number of rungs in the ladder. Past the ladder's end it exits 1
+with nothing on stdout. It checks the file's shape and needs no catalog.
+
+`python3 -I scheduler/router.py pick --policy FILE --catalog CATALOG --role ROLE --rung K` picks a model for a rung.
+Its candidates are the catalog's models that qualify: the tier is in the rung's range, the efforts include the rung's
+effort, neither the model nor its pool is excluded (`--exclude-model`, `--exclude-pool`), the pool is in `--pools` when
+that is given, and the pool's harness has each `--needs` capability.
+
+The candidates are put in order before any is asked. A subscription model comes before every metered model. Among the
+subscription models, the one whose pool's most used window is least used comes first, so the allowance with the most
+room is spent first; a pool with no reading counts as 0, and so does every pool when there is no readable capacity
+record. Metered models follow, cheapest first by blended price: the input price times the input share of `token_mix`
+plus the output price times the output share, the two shares summing to 1. A tie keeps the catalog's order.
+
+The router asks T06's selection (`capacity.py select`, with `--priority` when given, which lets a soft hold through)
+for each candidate's pool, once per pool and in that order. The first pool selected keeps T06's claim and reservation,
+and its candidate is the pick; no other pool is asked, so the chosen pool alone holds the claim. A pool the selection
+refuses is passed over: its other candidates are refused with the same reason, and the router asks the next candidate.
+The reasons are `capacity.py`'s, such as a soft hold, `MAX_SESSIONS`, the admission budget or a cooldown.
+
+The pick prints one JSON object with `name`, `pool`, `harness`, `model`, `tier`, `effort` and `rung`, and exits 0.
+With no pool selected it prints `none`, then one line per qualified candidate with its outcome, takes no claim and
+exits 1. A bad argument or file exits 2 with a message. Each decision, a pick or `none`, appends one line to
+`$NOODLEBOT_DATA/state/routes.jsonl`: the time, the unit (from `--unit`, as `KIND/ID`), the role, the rung, its tiers
+and effort, each candidate's order key and outcome, and the pick. Nothing starts on the pick yet: S32 has the loop's
+sessions use it.
+
 ## Model catalog
 
 The owner lists the models the machine may run in one file, `~/.config/noodlebot/catalog.json`: for each model its pool,
