@@ -9,7 +9,8 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
 2. A backend module exports these functions (this file is the model):
      NAME                                        the backend's name
      capabilities() -> list[str]                 the capabilities that are ON, from "usage" (usage readings),
-                                                 "resume" (conversation resume), "bg-wait" (background-wait setting)
+                                                 "resume" (conversation resume), "bg-wait" (background-wait setting),
+                                                 "role_sessions" (S33: a named-agent role session)
      skill_command(skill, args, shipped=False)   how a prompt names a skill; Claude Code: "/noodlebot:node B03", or
                                                  "/node B03" when shipped (the repository ships its own skill)
      matches(cmdline, unit) -> bool              cmdline is /proc/<pid>/cmdline with NULs turned into spaces; true
@@ -81,7 +82,7 @@ scheduler/harness.py conform to it; the README in scheduler/harnesses/ documents
      FAKE_HARNESS_SCRIPT         file of events (JSON lines, as above) replayed by start (required to say anything)
      FAKE_HARNESS_RESUME_SCRIPT  the same for resume; defaults to FAKE_HARNESS_SCRIPT
      FAKE_HARNESS_RC             exit code of start (default 0); FAKE_HARNESS_RESUME_RC for resume (default: the same)
-     FAKE_HARNESS_CAPS           comma list of capabilities that are on; unset: all three; set to "": none
+     FAKE_HARNESS_CAPS           comma list of capabilities that are on; unset: all four; set to "": none
      FAKE_HARNESS_PREFLIGHT      "fail": preflight reports a missing credential
      FAKE_HARNESS_LOG            file that gets one line per call: "start <state_dir> <prompt>" or
                                  "resume <state_dir> <session id> <prompt>"
@@ -107,7 +108,7 @@ import re
 import sys
 
 NAME = "fake"
-ALL = ["usage", "resume", "bg-wait"]
+ALL = ["usage", "resume", "bg-wait", "role_sessions"]
 
 
 def capabilities():
@@ -229,15 +230,30 @@ def dispatches(state_dir):
 
 
 # S32 (additive): start and resume take the route's model id and effort (a pool's route.json, from harness.py); the log line gains
-# " model=<id> effort=<effort>" only when a model was given, so every earlier call logs as before. These definitions replace the
+# " model=<id> effort=<effort>" only when a model was given, so every earlier call logs as before. S33: a start whose state folder
+# holds request.json (a role session) appends " agent=<agent> role=<guard>" (request.json's agent and guard) after them. These definitions replace the
 # two above; with neither argument they run those unchanged.
 _start_plain, _resume_plain = start, resume
+
+
+def _role_request(state_dir):
+    """S33: the state folder's request.json (a role session's named agent and guard) as a dict, else None."""
+    try:
+        with open(os.path.join(state_dir, "request.json")) as f:
+            r = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return r if isinstance(r, dict) else None
 
 
 def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort=None):
     if model is None:
         return _start_plain(worktree, state_dir, prompt, system_prompt, plugin)
-    _log("start", state_dir, prompt, "model=%s" % model, "effort=%s" % effort)
+    words = ["model=%s" % model, "effort=%s" % effort]
+    req = _role_request(state_dir)
+    if req is not None:
+        words += ["agent=%s" % req.get("agent"), "role=%s" % req.get("guard")]
+    _log("start", state_dir, prompt, *words)
     return _replay(state_dir, os.environ.get("FAKE_HARNESS_SCRIPT"), os.environ.get("FAKE_HARNESS_RC", "0"))
 
 
