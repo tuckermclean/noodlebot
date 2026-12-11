@@ -519,9 +519,10 @@ until" a time, "refused by this unit at this rung", or the reason the pool's sel
 the admission budget or a cooldown). A unit whose candidates were all refused for it at its rung keeps waiting until the
 owner fixes the catalog.
 
-**The session.** `route.json` is written to the session's state folder with the pick, and its `profile` is the pool of
-the pick. A version 2 session gets no `NOODLEBOT_MODELS`: S24's dispatch rules use the agents' frontmatter until S34
-routes the dispatches. A version 1 file, or no file, is unchanged, and its sessions have no `route.json`.
+**The session.** `route.json` is written to the session's state folder and holds the pick: its name, pool, harness,
+model, tier, effort and rung. The file `profile` beside it in that folder holds the pool of the pick. A version 2
+session gets no `NOODLEBOT_MODELS`: S24's dispatch rules use the agents' frontmatter until S34 routes the dispatches.
+A version 1 file, or no file, is unchanged, and its sessions have no `route.json`.
 
 ## Model catalog
 
@@ -592,8 +593,8 @@ does not finish within 10 seconds holds the tick the same way.
 The status log gets one line that names the file and its first problem, said once for each change of that problem. Once the
 owner fixes the file, the next tick starts the waiting work.
 
-Nothing reads the catalog to choose a model yet: the router that S31 adds will do that. Until then a valid catalog changes
-no session.
+The router (S31) reads the catalog to choose a model. With a version 2 policy and a valid catalog, the loop starts every
+session on its pick (see Model policy, the routed start); without a version 2 policy a valid catalog changes no session.
 
 ## Work scope
 
