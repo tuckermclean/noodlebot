@@ -34,6 +34,7 @@ TESTS = \
 	scheduler/loop-s30.test.sh \
 	scheduler/loop-s32.test.sh \
 	scheduler/loop-s33.test.sh \
+	scheduler/loop-s33-resume.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
