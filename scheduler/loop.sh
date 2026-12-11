@@ -1827,7 +1827,7 @@ declare -A rsaid=()   # the paused sessions whose resume waits: one status line 
 # resume_wait <saw> <dir> <name> <unit> <text>: the resume of a paused session waits (one status line per streak)
 resume_wait() { [ -n "${rsaid[$2]:-}" ] || { rsaid[$2]=1; say "$1; session $3 paused for $4 waits to resume: $5"; }; }
 resume_paused() {
-	local saw=$1 f k id d name sp wt prompt mrole pr unit ep sid trc
+	local saw=$1 f k id d name sp wt prompt mrole pr unit ep sid trc rsp
 	local -a plist=()
 	for f in "$state"/node/*/paused "$state"/issue/*/paused "$state"/pr/*/paused "$state"/adopt/*/paused; do
 		[ -e "$f" ] || continue
@@ -1858,7 +1858,7 @@ resume_paused() {
 			say "$saw; session $name paused for $unit cannot be resumed (its worktree or its command is gone): the pause is dropped"
 			rm -f "$d/paused" "$d/paused.run"; unset "rsaid[$d]"; continue
 		fi
-		if [ -n "$cap_order" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! timeout 10 python3 -I "$here/models.py" check "$HOME/.config/noodlebot/models.json" --profile "$sp" >/dev/null 2>&1; then
+		if [ -n "$cap_order" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! mcheck "$HOME/.config/noodlebot/models.json" "$sp" >/dev/null 2>&1; then
 			pol_held "$d" "$sp" "$(unit_role "$d")" "$saw; session $name is paused and is not resumed"; continue
 		fi
 		if [ -n "$cap_order" ] && ! cap_sel_in "$sp" "$d" priority; then resume_wait "$saw" "$d" "$name" "$unit" "$cap_why"; continue; fi
@@ -1875,7 +1875,8 @@ resume_paused() {
 		hev starts "$d" >"$d/resume.starts"
 		{ cat "$here/pause-resume.md"; printf '\nThe loop paused this session at %s UTC (epoch %s) for the no-throttle unit %s.\n' "$(date -u -d "@$ep" +%H:%M:%S)" "$ep" "$unit"; } >"$d/resume-prompt.md"
 		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")
-		env ${cap_order:+"SCHED_PROFILE=$sp"} SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		rsp=(); if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
+		env "${rsp[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
