@@ -50,6 +50,7 @@ TESTS = \
 	scheduler/models-s26.test.sh \
 	scheduler/models-s31.test.sh \
 	scheduler/router.test.sh \
+	scheduler/router-s32.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
