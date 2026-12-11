@@ -283,6 +283,7 @@ TESTS = \
 	scheduler/harness-c02.test.sh \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s29.test.sh \
+	scheduler/harness-s32.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
 	scheduler/loop-s18.test.sh \
