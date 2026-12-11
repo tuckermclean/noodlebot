@@ -17,11 +17,13 @@ Standard library only; the repository is read and written through git.
                                   snapshot's .noodlebot/roles.yaml, never the session's copy. For the reviewer any change
                                   fails, and so does a moved HEAD, a changed branch or a changed index. Exit 0 passes;
                                   exit 2 fails with guard.py's reason on stderr, one line, for the first offending path.
-                                  --guard defaults to plugin/hooks/guard.py beside this folder's parent.
+                                  --guard defaults to plugin/hooks/guard.py beside this folder's parent. The guard is read
+                                  only when there is a change to judge: with none (for the reviewer, HEAD, the branch and
+                                  the index as they were too) the check passes without it.
   role_check.py restore --worktree WT --dir SNAP
                                   puts HEAD and the branch back to the snapshot, then the non-ignored working files and
-                                  the index, and removes the files and folders the session created, ignored ones too.
-                                  A changed ignored file that existed is not restored. Exit 0.
+                                  the index, and removes the files the session created, ignored ones too, and the folders
+                                  they leave empty. A changed ignored file that existed is not restored. Exit 0.
 
 Any other failure exits 1 with one line on stderr (a SNAP that is not complete, a git call that fails, a guard that
 cannot be loaded). A usage error exits 2 (argparse). A caller takes every exit but 0 as a failed check.
@@ -185,12 +187,17 @@ def reviewer_refusal(guard, root, changed):
 
 
 def check(wt, d, role, guard_file):
-    """None when the session's changes are the role's to make, else the reason for the first path it may not write."""
+    """None when the session's changes are the role's to make, else the reason for the first path it may not write. The guard
+    is read only for a change to judge: a worktree that did not change since the snapshot passes without it (for the reviewer,
+    HEAD, the branch and the index as they were too), so a guard that cannot be loaded fails only a check with a change."""
     rec = load(d)
-    guard = load_guard(guard_file)
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         now = state(wt, tmp)
         changed = sorted(changed_paths(wt, rec, now))
+        moved = any(now[k] != rec[k] for k in ("head", "branch", "index"))
+        if not changed and not (role == "reviewer" and moved):
+            return None
+        guard = load_guard(guard_file)
         # a folder holding only the snapshot's roles.yaml, so the guard judges by the snapshot's globs
         root = os.path.join(tmp, "root")
         os.mkdir(root)
@@ -198,9 +205,7 @@ def check(wt, d, role, guard_file):
             os.mkdir(os.path.join(root, ".noodlebot"))
             shutil.copyfile(os.path.join(d, "roles.yaml"), os.path.join(root, ".noodlebot", "roles.yaml"))
         if role == "reviewer":
-            if changed or any(now[k] != rec[k] for k in ("head", "branch", "index")):
-                return reviewer_refusal(guard, root, changed)
-            return None
+            return reviewer_refusal(guard, root, changed)
         return guard.check(role, "write", root, ["./" + p for p in changed])
 
 

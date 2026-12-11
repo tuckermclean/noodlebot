@@ -19,11 +19,20 @@
 # (NOODLEBOT_FORGE_REPO) appended, under `timeout -k 1` for SCHED_FILL_TIMEOUT whole seconds (default 60; empty, non-numeric or
 # zero: the default). Its output is discarded; a failure or a timeout is one stderr line, and the exit code and session.rc stay
 # the session's. S33: a role session (its state folder holds request.json) gets no fill, and no forge variable or NOODLEBOT_ROLES.
+# S36: a role session's state folder is made absolute, and its worktree is recorded before its harness starts (role_check.py snapshot, in
+# <state-dir>/snapshot; a complete one is kept, so a sideways restart is checked against the first). After the record stage its result is checked
+# against its guard role (role_check.py check): a change the rule forbids, or a check that cannot run, is the one line in <state-dir>/violation, and
+# the worktree is put back to the snapshot (role_check.py restore). session.rc stays the first stage's exit code. A worktree that is not a git
+# repository (`git -C <worktree> rev-parse --git-dir` fails) gets none of these: no snapshot, no check, no restore, and one stderr line says so.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
 here=$(cd "$(dirname "$0")" && pwd -P)   # before the cd: $0 may be relative
 plugin=$(cd "$here/../plugin" && pwd -P)
+# S36: a role session's state folder is made absolute before anything names it (the snapshot, the check and codex's writable roots do)
+if [ -e "$dir/request.json" ]; then
+	case $dir in /*) ;; *) dir=$(cd "$dir" 2>/dev/null && pwd -P) || exit 2 ;; esac
+fi
 # S18: the inference profile this session runs under (SCHED_PROFILE, unset: anthropic). <state-dir>/profile records it
 # before the harness starts, and the backend builds the child's provider environment from the same setting; an unknown
 # profile or an unreadable one fails here, naming the profile, and nothing starts.
@@ -85,6 +94,20 @@ printf '%s\n' "${rawsize:-0}" >>"$dir/profiles.pos"
 errsize=$(wc -c 2>/dev/null <"$dir/session.stderr" | tr -dc '0-9')
 printf '%s\n' "${errsize:-0}" >>"$dir/stderr.pos"
 cd "$wt" || { echo 2 >"$dir/session.rc"; exit 2; }
+# S36: a role session's worktree is recorded before its harness starts (a complete snapshot is kept: a sideways restart is checked against the first).
+# A worktree that is not a git repository has nothing to record or restore: it gets no snapshot and, below, no check and no restore (judged stays empty).
+judged=
+if [ -e "$dir/request.json" ]; then
+	if git -C "$wt" rev-parse --git-dir >/dev/null 2>&1; then
+		judged=1
+		if ! python3 -I "$here/role_check.py" snapshot --worktree "$wt" --dir "$dir/snapshot"; then
+			echo "run-session.sh: the worktree of this role session cannot be recorded: no session starts" >&2
+			echo 2 >"$dir/session.rc"; exit 2
+		fi
+	else
+		echo "run-session.sh: the worktree is no git repository: the role session's result is not checked" >&2
+	fi
+fi
 unset ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN
 # the forge the session reaches (G04): the repository and the forge CLI wrapper, which alone sets the token script for its own
 # process; the session has no token and no token script variable (the loop exports it to this script: dropped here)
@@ -213,6 +236,30 @@ if [ -n "$unit" ]; then
 fi
 [ -n "$stopped" ] || group_kill
 wait "$recpid"
+# S36-AC-5: the result check of a role session, once the record stage has ended: every change since the snapshot is judged by its guard role's rule
+# (the guard is read from request.json). A change the rule forbids (check exit 2) or a check that cannot run is the violation: its reason (the check's
+# first line, trimmed; never empty) goes to <state-dir>/violation, renamed into place, and the worktree is put back to the snapshot (restore), a failed
+# restore being appended to the reason. rc stays the first stage's exit code. Only a session the snapshot was taken for is judged (judged is set):
+# a worktree that is not a git repository is not.
+if [ -n "$judged" ]; then
+	guard=$(python3 -I -c 'import json, sys
+g = json.load(open(sys.argv[1])).get("guard")
+print(g if g in ("tester", "implementer", "reviewer") else "")' "$dir/request.json" 2>/dev/null)
+	chk= chkrc=1
+	if [ -n "$guard" ]; then
+		chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$dir/snapshot" --role "$guard" --guard "$plugin/hooks/guard.py" 2>&1 >/dev/null)
+		chkrc=$?
+	fi
+	if [ "$chkrc" != 0 ]; then
+		reason=$(printf '%s\n' "$chk" | head -n 1)
+		reason=${reason#"${reason%%[![:space:]]*}"} reason=${reason%"${reason##*[![:space:]]}"}
+		[ "$chkrc" = 2 ] && [ -n "$reason" ] || reason='the result check could not run'
+		printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation" ||
+			echo "run-session.sh: the violation of this role session cannot be recorded in $dir" >&2
+		python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$dir/snapshot" >/dev/null ||
+			{ reason="$reason; the worktree could not be restored"; printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation"; }
+	fi
+fi
 # the role-run fill (C03-AC-6): once the record stage has ended and before session.rc, a worktree with a role-run file is filled
 # (out/*/*/role-runs.jsonl); the fill's output goes nowhere, and its failure or timeout is one stderr line about it. S33-AC-3: a role
 # session (its state folder holds request.json) gets no fill: its worktree's record is the node's own pending one

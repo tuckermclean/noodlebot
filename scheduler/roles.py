@@ -19,6 +19,8 @@ result.json (the loop's, once the role session has ended).
                                   fine) until the result appears or S seconds have passed (default 300, at most 540; 0
                                   is one look). Then it prints the line of roles/<n>/status ("running" or
                                   "waiting: <reason>"; "waiting: not served yet" when there is none) and exits 3.
+                                  A failed result carries a "reason" (S36: "role violation: <reason>" when the role
+                                  session broke its rule, with an empty report); wait prints it as the result has it.
   roles.py ladder --role ROLE
                                   prints the number of rungs of ROLE's ladder in NOODLEBOT_STATE/models.json, the
                                   session's copy of a version 2 policy; exit 0.

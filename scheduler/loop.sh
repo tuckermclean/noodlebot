@@ -276,6 +276,9 @@
 # either (role_sideways): the route goes into routes.json with outcome limit or error, the model is excluded at its rung in the request's refused file
 # (router.py refused is not called: it is for a refusal only), a limit holds its pool until its reset as a unit's session does, and the request is
 # served again at the next tick on another model of its rung (its rung never changes; no result is written; no start of the unit is used).
+# S36-AC-5: a role session whose result check found a change its guard role forbids (run-session.sh's violation file) is no end to restart, whatever
+# its rc or route: the request ends failed with `role violation: <reason>` and no report (role_finish), and one status line names the unit, the request,
+# the guard role, the route and the reason.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -2268,18 +2271,21 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n (role $role, rung $rung) started as $name ($model) on pool $pool"
 	return 0
 }
-# role_finish <request dir> <outcome> <route outcome>: the request's files, each written to a temporary file that is renamed over it: report.md (the
+# role_finish <request dir> <outcome> <route outcome> [<reason>]: the request's files, each written to a temporary file that is renamed over it: report.md (the
 # last result's text, when there is one, and only when an outcome is given); routes.json (when a route outcome is given: the route.json the request ran
 # on, with that outcome, is appended to its routes); result.json (when an outcome is given, with the routes, renamed last). Returns 1 when a file
-# cannot be written: a failed write renames nothing, so a retry adds no route.
+# cannot be written: a failed write renames nothing, so a retry adds no route. A reason (S36-AC-5: `role violation: <reason>`) makes it a violation's
+# end: no report is written, report.md is removed (the result's report is the empty string) and result.json has the reason as its "reason".
 role_finish() {
 	local q=$1 rep='' t
-	if [ -n "$2" ]; then
+	if [ -n "${4:-}" ]; then
+		rm -f "$q/report.md" || return 1
+	elif [ -n "$2" ]; then
 		t=$(hev report "$q" 2>/dev/null) || t=''
 		if [ -n "$t" ] && printf '%s\n' "$t" >"$q/report.md.tmp" && mv -f "$q/report.md.tmp" "$q/report.md"; then rep=$q/report.md; fi
 	fi
 	python3 -I -c 'import json, os, sys
-q, outcome, ro, rep = sys.argv[1:5]
+q, outcome, ro, rep, why = sys.argv[1:6]
 def load(name, default):
     try:
         with open(os.path.join(q, name), encoding="utf-8") as f:
@@ -2299,7 +2305,10 @@ if ro:
     routes.append(route)
     files.append(("routes.json", routes))
 if outcome:
-    files.append(("result.json", {"outcome": outcome, "report": rep, "routes": routes}))
+    result = {"outcome": outcome, "report": rep, "routes": routes}
+    if why:
+        result["reason"] = why
+    files.append(("result.json", result))
 tmps = []
 try:
     for name, value in files:   # each goes to a temporary file first: a failed write renames nothing, so a retry adds no route
@@ -2314,32 +2323,46 @@ except OSError:
             os.unlink(tmp)
         except OSError:
             pass
-    sys.exit(1)' "$q" "$2" "$3" "$rep"
+    sys.exit(1)' "$q" "$2" "$3" "$rep" "${4:-}"
 }
-# role_end <request dir>: the request's role session is gone (its session.pid names no live run-session.sh). Its pid goes. A model refusal (rc not 0,
-# and the last result says so: refusal_end), a usage limit (limit_exit) or a provider error (hev perr), each with rc not 0 and a route, is no end:
-# role_refused or role_sideways records it and the request is served again at the next tick. Otherwise the end
-# is written (role_finish): the report, and result.json with its routes, the route it ran on with outcome ended for rc 0, else failed; then its claim
-# is settled on its pool (cap_end, as a unit's end is). A request with a result is never ended again (role_tick), so a repeat is only a failed write.
+# role_end <request dir>: the request's role session is gone (its session.pid names no live run-session.sh). Its pid goes. A violation (the violation
+# file: run-session.sh's result check found a change its guard role forbids, S36-AC-5) is the end whatever the rc: role_finish writes it failed, with
+# the reason `role violation: <the file's first line>` and no report; its claim is settled (cap_end); one status line names the unit, the request, the
+# guard role, the route and the reason. No refusal, limit or provider error restarts it. Otherwise a model refusal (rc not 0, and the last result says
+# so: refusal_end), a usage limit (limit_exit) or a provider error (hev perr), each with rc not 0 and a route, is no end: role_refused or
+# role_sideways records it and the request is served again at the next tick. Otherwise the end is written (role_finish): the report, and result.json
+# with its routes, the route it ran on with outcome ended for rc 0, else failed; then its claim is settled on its pool (cap_end, as a unit's end is).
+# A request with a result is never ended again (role_tick), so a repeat is only a failed write.
 role_end() {
-	local q=$1 d=${1%/roles/*} n=${1##*/} p rc pool outcome
+	local q=$1 d=${1%/roles/*} n=${1##*/} p rc pool outcome why='' nm='' g=''
 	p=$(cat "$q/session.pid" 2>/dev/null)
 	[ -z "$p" ] || wait "$p" 2>/dev/null
 	rc=$(cat "$q/session.rc" 2>/dev/null || echo '?')
 	rm -f "$q/session.pid"
 	outcome=failed; [ "$rc" = 0 ] && outcome=ended
-	if [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
+	if [ -s "$q/violation" ]; then   # S36-AC-5: the request ends failed, and no restart is taken (the branches below are skipped)
+		outcome=failed
+		why="role violation: $(head -n 1 "$q/violation")"
+		nm=$(python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1])).get("name", ""))' "$q/route.json" 2>/dev/null)
+		g=$(python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1])).get("guard", ""))' "$q/request.json" 2>/dev/null)
+	elif [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
 		if refusal_end "$q" && role_refused "$q"; then return 0; fi
 		if limit_exit "$q" && role_sideways "$q" limit; then return 0; fi
 		if hev perr "$q" >/dev/null 2>&1 && role_sideways "$q" error; then return 0; fi
 	fi
-	if ! role_finish "$q" "$outcome" "$outcome"; then
+	if ! role_finish "$q" "$outcome" "$outcome" "$why"; then
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, its end is tried again at the next tick"
 		return 1
 	fi
 	pool=$(cat "$q/profile" 2>/dev/null)
 	cap_end "$q" "${pool:-anthropic}" "$q"
-	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n ended (rc $rc): $outcome"
+	if [ -n "$why" ]; then
+		say "${saw:+$saw; }$(task_name "$d"): role request $n failed: $why (guard $g, route $nm)"
+	else
+		say "${saw:+$saw; }$(task_name "$d"): role session of role request $n ended (rc $rc): $outcome"
+	fi
 }
 # role_refused <request dir>: S33-AC-5: the request's role session ended on its route's model refusal (role_end asked). router.py refused holds that
 # model for its pool's COOLDOWN and writes the refusal at the route's rung to the request's refused file, which role_serve excludes at that rung. The

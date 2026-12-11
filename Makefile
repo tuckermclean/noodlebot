@@ -38,6 +38,7 @@ TESTS = \
 	scheduler/loop-s33-end.test.sh \
 	scheduler/loop-s33-limits.test.sh \
 	scheduler/loop-s36.test.sh \
+	scheduler/loop-s36-end.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
