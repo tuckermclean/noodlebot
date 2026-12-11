@@ -89,6 +89,7 @@ TESTS = \
 	scheduler/loop-t09-claim.test.sh \
 	scheduler/loop-t09-kinds.test.sh \
 	scheduler/loop-t09-kinds2.test.sh \
+	scheduler/loop-t09-over.test.sh \
 	scheduler/preempt.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
