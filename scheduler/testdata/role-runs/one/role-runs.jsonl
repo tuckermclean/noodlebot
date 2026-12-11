@@ -1,0 +1,6 @@
+{"kind":"run","node":"C03","slice":1,"role":"tester","attempt":1,"review":null,"label":"C03 s1 tester a1","model_asked":"sonnet","effort_asked":null,"outcome":"red_ok","findings":null}
+{"kind":"run","node":"C03","slice":1,"role":"implementer","attempt":1,"review":null,"label":"C03 s1 implementer a1","model_asked":"haiku","effort_asked":null,"outcome":"review_rejected","findings":3}
+{"kind":"run","node":"C03","slice":1,"role":"reviewer","attempt":1,"review":"slice","label":"C03 s1 reviewer a1","model_asked":null,"effort_asked":null,"outcome":"request_changes","findings":3}
+{"kind":"run","node":"C03","slice":1,"role":"implementer","attempt":2,"review":null,"label":"C03 s1 implementer a2","model_asked":"haiku","effort_asked":null,"outcome":"green","findings":null}
+{"kind":"run","node":"C03","slice":1,"role":"reviewer","attempt":2,"review":"slice","label":"C03 s1 reviewer a2","model_asked":null,"effort_asked":null,"outcome":"approve","findings":0}
+{"kind":"slice","node":"C03","slice":1,"outcome":"passed","passed_at":2}

@@ -9,8 +9,9 @@
 
 ## Purpose
 After this node an issue the owner labels `noodlebot-priority-no-throttle` (T07) ships even when every slot is taken. When
-such a unit would start but `SCHED_MAX` or the machine budget (S13) is full, the loop pauses its own youngest running session
-that is not a no-throttle unit's and gives that slot to the unit. The paused session keeps its worktree, branch, commits
+such an issue's node would start but `SCHED_MAX` or the machine budget (S13) is full, the loop pauses its own youngest
+running session that is not a no-throttle unit's and gives that slot to the node. A no-throttle triage, PR update or
+feedback unit keeps T07's behaviour: it pauses nothing. The paused session keeps its worktree, branch, commits
 and state exactly as they were, uses none of its unit's starts, and is resumed in its own conversation
 (`--resume <session id>` on its own profile) ahead of every other start once a slot is free and the throttle is open. A loop
 pauses only its own sessions, never another repository's (the owner's answer on issue #333); plain `noodlebot-priority`
@@ -42,11 +43,12 @@ never pauses anything.
    less than 18000 s before now. Of the candidates not paused in the current window it prints the youngest. When every
    candidate was paused in the current window it prints the only candidate if there is exactly one, and nothing if there
    are several. *T09-AC-1.*
-2. **The pause (`loop.sh`).** In a tick, a unit whose home issue (U01) is at the no-throttle level and that T07's rules
-   would start now (the throttle open, or held for a soft reason only; in scope, under a valid policy, its triage slot free
-   for a triage-kind unit) but that is held only by `SCHED_MAX` (the loop's running sessions reach it) or by the machine
-   budget (`turn.py took` exits 3, or `ask` gives no turn while `turn.py count` is full) makes the loop look for a session to
-   pause. The candidates are the loop's own running sessions (a live `session.pid` under its `node/`, `issue/`, `pr/` or
+2. **The pause (`loop.sh`).** In a tick, a node whose home issue (U01) is at the no-throttle level and that T07's rules
+   would start now (the throttle open, or held for a soft reason only; in scope, under a valid policy) but that is held only
+   by `SCHED_MAX` (the loop's running sessions reach it) or by the machine budget (`turn.py took` exits 3, or `ask` gives no
+   turn while `turn.py count` is exactly at the budget, n equal to N: above it, other loops' sessions hold the slots and one
+   pause frees none) makes the loop look for a session to pause. A triage, PR update or feedback unit of a no-throttle
+   issue never leads to a pause: it keeps T07's behaviour, unchanged. The candidates are the loop's own running sessions (a live `session.pid` under its `node/`, `issue/`, `pr/` or
    `adopt/` folders) whose unit's home issue is not at the no-throttle level, that are not idle by the usage limit (S06's
    check), whose log has a session id, whose harness has the `resume` capability and whose recorded profile is one the loop
    may resume under (as `resume_idle` requires). `preempt.py pick` chooses one. With none, nothing is paused and the unit
@@ -63,16 +65,16 @@ never pauses anything.
    where what was full is `SCHED_MAX (N) sessions are running` or the machine budget's text. The unit then takes its
    start with `turn.py took` (no queue turn, no start gap), as T07's no-throttle start does, whether the throttle holds or
    not, with T07's start line under a soft hold. At most one session is paused in a tick. A session that survives the
-   stop is noted, as `resume_idle` notes it, and nothing more is paused or started for the unit that tick. With
-   `SCHED_RAMP=0` the machine budget is off and only `SCHED_MAX` leads to a pause. *T09-AC-2, T09-AC-4, T09-AC-5.*
+   stop is noted, as `resume_idle` notes it, and nothing more is paused or started for the unit that tick. The pause needs
+   the start queue (`SCHED_RAMP=1`), as T07's priority does: with `SCHED_RAMP=0` no unit is at the no-throttle level, so
+   nothing is paused. *T09-AC-2, T09-AC-4, T09-AC-5.*
 3. **A paused unit is held (`loop.sh`).** While a unit's `paused` record exists the loop treats the unit as one with a
    running session for every other start: no fresh start, no S04 restart and leftover step, no triage, update or feedback
    start, and no `ended` line, `FAILED` or `rc` record for the stopped process. The record lives in the state folder, so a
    loop restarted while a session is paused resumes it by change 4. *T09-AC-2, T09-AC-3.*
 4. **The resume (`loop.sh`, `scheduler/pause-resume.md`).** Each tick, before any other start of the loop but after any of
    its no-throttle units waiting to start, a paused session is resumed when the throttle is open, no policy hold applies,
-   its unit is in scope, `SCHED_MAX` has room and `turn.py took` grants it a slot (with `SCHED_RAMP=0`, `SCHED_MAX` alone);
-   paused sessions resume oldest pause first. The loop resumes it as `resume_idle` does: `run-session.sh` in its resume
+   its unit is in scope, `SCHED_MAX` has room and `turn.py took` grants it a slot; paused sessions resume oldest pause first. The loop resumes it as `resume_idle` does: `run-session.sh` in its resume
    mode in the same worktree and state folder, `claude -p "<prompt>" --resume <the session id from its log>` under its own
    profile (`SCHED_PROFILE` set to it when the loop has profiles) and role, the output appended to the same
    `session.jsonl` and the new pid in `session.pid`. The prompt is `scheduler/pause-resume.md` with the unit it was paused
