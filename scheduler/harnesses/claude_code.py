@@ -305,6 +305,22 @@ def _session_pair(model, effort):
     return _policy_pair()
 
 
+def _route_pair(state_dir):
+    """(model id, effort) of the state folder's route.json (S32: the router's pick, which the loop writes for a routed start), or None
+    when the folder has none. PolicyError when the file is there but names no model and effort (no text of it is printed)."""
+    path = os.path.join(state_dir, "route.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            route = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        route = None
+    if not isinstance(route, dict) or not all(isinstance(route.get(k), str) and route.get(k) for k in ("model", "effort")):
+        raise PolicyError("the session's route.json names no model and effort")
+    return route["model"], route["effort"]
+
+
 def _model_args(pair):
     """--model and --effort of a role's pair (exactly one of each); none without a pair (S18's argv)."""
     return [] if pair is None else ["--model", pair[0], "--effort", pair[1]]
@@ -1191,8 +1207,8 @@ def small_start(state_dir, prompt):
         sys.stderr.write("profile %s: cannot record %s: %s\n" % (name, os.path.join(state_dir, "profile"), e.strerror or e))
         sys.stderr.flush()
         return 2
-    try:   # S23: under the policy the pickup role's pair replaces the small model's --model haiku (and adds --effort)
-        pair = _policy_pair()
+    try:   # S23: under the policy the pickup role's pair replaces the small model's --model haiku (and adds --effort); S32: a route.json does first
+        pair = _route_pair(state_dir) or _policy_pair()
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()

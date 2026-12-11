@@ -230,6 +230,19 @@
 # that does not return, holds the tick's new starts exactly as an invalid policy file does (pol_hold: every kind S23 names;
 # running sessions go on), and one status line names the file and its first problem, once per change of that problem. A valid
 # file, or none, changes nothing: catalog.py is not run without the file.
+# Routed sessions (S32): with route_on (the policy file is version 2, the catalog file exists and the tick's checks pass) every start of a
+# unit (node, follow-up, update, feedback, adopt, triage) and the pickup run is the router's pick for its role: `router.py start --state
+# <unit folder> --role <role> --kind <kind>` takes the claim under the unit's folder in place of cap_sel. The kind is the folder's (node,
+# followup when it has the FOLLOWUP marker, update for a PR, triage for an issue, adopt; a feedback start passes feedback to launch). The
+# pick is <unit folder>/route.json (written to a temporary file and renamed over it; launch removes the earlier one at every start) and its
+# pool is <unit folder>/profile and the session's SCHED_PROFILE. The started line names the model and the pool: "model <catalog name>
+# (<model id>) on pool <pool>". When no model can take the start (router.py exit 1) nothing starts and the unit keeps its place: one status line
+# per change of the reasons, "<unit>: not started, no model can take it: role <role>, rung <k>: <model> <reason>; ...". A session that ends on
+# its route's model refusal (its stream says "issue with the selected model") is not a failed start: router.py refused holds that model for
+# its pool's COOLDOWN, the start is given back (no FAILED), and one status line names the unit, the model and the pool; the next start takes
+# another model of the same rung. A resume stays on its own pool and never changes route.json. The policy check and the resume check pass the
+# catalog (--catalog) when it exists; a version 2 file without one holds starts with S23's line. Without route_on nothing here applies:
+# no route.json, and the S19 and S23 starts as before. The pickup run's pick is copied by pickup.py into the run's folder (small-start reads it).
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -366,6 +379,10 @@ cred_st='' cred_what=''   # cred_stamp: the stamp of a profile's credential file
 # probe_on: -1 not asked yet, else whether the probe can run (usage-probe.md and the harness's small start); probe_failed: the last probe failed.
 cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof=''
 lprof='' probe_on=-1 probe_failed=0
+route_on=0   # S32: 1 under a valid version 2 policy with the catalog (tick_run): the starts are the router's picks
+lnote=''   # launch: the start's status-line text (the profile, or the model and the pool of a routed start)
+rt_out=''   # router_call: the stdout of the last router.py call
+declare -A route_said=()   # S32: the wait line, and the router's failure, said last per unit dir (unset when the unit starts)
 declare -A cap_said=()
 # cap_said_t holds one entry per distinct line: a small set per profile and reason, so it has no prune (an unset of a line's text would evaluate it as a subscript)
 declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
@@ -1001,7 +1018,11 @@ cap_end() {
 	return 0
 }
 # on_profile <profile>: a session recorded on it may be resumed (S18-AC-11): it is one of the order with profiles (T06), else the selected one.
-on_profile() { if [ -n "$cap_order" ]; then [[ ",$cap_order," == *",$1,"* ]]; else [ "$1" = "$sel_profile" ]; fi; }
+on_profile() {
+	if [ -n "$cap_order" ]; then [[ ",$cap_order," == *",$1,"* ]]
+	elif [ "$route_on" = 1 ]; then route_pool "$1"   # S32: with routed starts and no S19 order, the catalog's pools are the profiles
+	else [ "$1" = "$sel_profile" ]; fi
+}
 
 # limit_exit <dir>: the session ended because of the plan's usage limit: its last usage reading is
 # not "allowed", or its last result names a usage or rate limit. Such an end uses up no start. ended() asks once for its
@@ -1384,8 +1405,8 @@ ended_body() {
 	rc=$(cat "$d/session.rc" 2>/dev/null || echo '?')
 	rm -f "$d/session.pid"
 	hp=''
-	if [ -n "$cap_order" ]; then
-		hp=$(hev profile "$d" 2>/dev/null)   # the session's profile, asked once for this end
+	if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then   # S32: a routed start holds its claim too, on its pool (its profile file)
+		if [ -e "$d/route.json" ]; then hp=$(cat "$d/profile" 2>/dev/null); else hp=$(hev profile "$d" 2>/dev/null); fi   # the session's profile, asked once for this end
 		cap_end "$d" "${hp:-anthropic}" "$d"   # the session's claim is settled on its profile (T06); its hev run brings events.jsonl up to date
 	fi
 	oo=$(oom_note "$d")
@@ -1400,7 +1421,10 @@ ended_body() {
 	# a failed resume is a limit exit whatever claude's exit code was
 	if [ -e "$d/force-limit" ]; then [ "$rc" != 0 ] || rc=143; fi
 	# S19-AC-2: a session that ended on the plan's usage limit holds its profile, whatever its kind and end; a stop of the loop's own is no limit end
-	if [ -n "$cap_order" ] && [ ! -e "$d/force-limit" ] && [ "$rc" != 0 ] && limit_exit "$d"; then limit_hold "$d" "$saw"; fi
+	if { [ -n "$cap_order" ] || [ -e "$d/route.json" ]; } && [ ! -e "$d/force-limit" ] && [ "$rc" != 0 ] && limit_exit "$d"; then limit_hold "$d" "$saw"; fi
+	# S32: a route's model that the provider refused (its stream says so) is held and its start given back (route_refused). Asked before the
+	# infrastructure ends below, which would hold the whole profile for a refusal of one model.
+	if [ -e "$d/route.json" ] && grep -qF 'issue with the selected model' "$d/session.jsonl" "$d/events.jsonl" 2>/dev/null && route_refused "$d" "$saw" "$rc"; then return; fi
 	# S19 (Changes 4 and 12): a provider error, a start timeout or a hang is infrastructure, whatever the kind of unit: no start used, the profile held.
 	# infra_why is asked only when the loop stopped the session (the infra file) or its events hold a provider_error: with neither, it finds no
 	# infrastructure end whatever the exit code. The loop's own stop (start or hang) is kept in stop past the rm below: a node's PR end takes it
@@ -1618,7 +1642,7 @@ stop_idle() {
 # No other eligible profile: the session stays as it is, one status line per streak. A reset ahead is never a waiting unit (the stop
 # needs no turn; the restart does). One profile in the order: nothing before the reset, as before.
 resume_idle() {
-	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre
+	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp
 	[ "$throttled" = 1 ] && [ "$ramp" != 1 ] && return
 	# S23: under a policy hold no limit-idle session is stopped, resumed or handed to the queue (running ones go on)
 	if [ "$pol_hold" = 1 ]; then [ -n "$only" ] && return 1; return 0; fi
@@ -1686,7 +1710,7 @@ resume_idle() {
 		fi
 		# S7 (S23-AC-7, T06-AC-14): with profiles the owner's policy file is checked under the session's own profile before the session is stopped or
 		# resumed. A file not valid under it leaves the session as it is (still idle, not stopped, not resumed, no start used) and one line says so
-		if [ -n "$cap_order" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! timeout 10 python3 -I "$here/models.py" check "$HOME/.config/noodlebot/models.json" --profile "$sp" >/dev/null 2>&1; then
+		if [ -n "$cap_order" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! mcheck "$HOME/.config/noodlebot/models.json" "$sp" >/dev/null 2>&1; then
 			pol_held "$d" "$sp" "$(unit_role "$d")" "$saw; session $name was idle by the usage limit and is not resumed"
 			[ -n "$only" ] && return 1
 			continue
@@ -1749,7 +1773,8 @@ resume_idle() {
 		hev starts "$d" >"$d/resume.starts"
 		rm -f "$d/session.rc" "$d/session.unit"
 		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")   # S23: the session keeps its role
-		env ${cap_order:+"SCHED_PROFILE=$sp"} SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		rsp=(); if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
+		env "${rsp[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
@@ -1814,6 +1839,123 @@ profile_block() {
 	return 0
 }
 
+# mcheck <file> <profile>: models.py check of a policy file under the profile, with --catalog when the catalog file exists (S32: a version 2
+# file is checked against its catalog). Its status is returned; its output is on stdout (the caller keeps or drops it); timeout 10 as the backstop.
+mcheck() {
+	if [ -e "$HOME/.config/noodlebot/catalog.json" ]; then
+		timeout 10 python3 -I "$here/models.py" check "$1" --profile "$2" --catalog "$HOME/.config/noodlebot/catalog.json"
+	else
+		timeout 10 python3 -I "$here/models.py" check "$1" --profile "$2"
+	fi
+}
+# policy_v2: 0 when the owner's policy file is a version 2 file (models.py's version_2: the number 2), else 1 (also when it cannot be read).
+policy_v2() {
+	timeout 10 python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if type(d) is dict and type(d.get("version")) is int and d["version"] == 2 else 1)' "$HOME/.config/noodlebot/models.json" 2>/dev/null
+}
+# route_pool <profile>: 0 when the owner's catalog lists the profile as one of its pools (S32: on_profile, with routed starts and no S19 order).
+route_pool() {
+	timeout 10 python3 -I "$here/catalog.py" list "$HOME/.config/noodlebot/catalog.json" --json 2>/dev/null |
+		timeout 10 python3 -I -c 'import json, sys
+sys.exit(0 if any(r.get("pool") == sys.argv[1] for r in json.load(sys.stdin)) else 1)' "$1" 2>/dev/null
+}
+# route_kind <unit dir>: the kind of a start of the unit for the router (S32): a node folder gives node, or followup when it holds the FOLLOWUP
+# marker; a PR folder update; an issue folder triage; an adoption folder adopt. A feedback start passes feedback (launch's fifth argument).
+route_kind() {
+	case $1 in
+	"$state"/node/*) if [ -e "$1/FOLLOWUP" ]; then echo followup; else echo node; fi ;;
+	"$state"/pr/*) echo update ;;
+	"$state"/issue/*) echo triage ;;
+	"$state"/adopt/*) echo adopt ;;
+	*) echo node ;;
+	esac
+}
+# router_call <router.py arguments>: one router.py call under the loop's runtime root: its stdout in rt_out, its status returned. Its stderr
+# lines go to the status log as capacity()'s do (each line once, and again after $quiet_s seconds).
+router_call() {
+	local rc l now t
+	rt_out=$(NOODLEBOT_DATA=$root timeout 60 python3 -I "$here/router.py" "$@" 2>"$state/router.err")
+	rc=$?
+	while IFS= read -r l; do
+		[ -n "$l" ] || continue
+		now=$(date +%s)
+		t=${cap_said_t[$l]:-}
+		if [ -z "$t" ] || [ $((now - t)) -ge "$quiet_s" ]; then say "${saw:+$saw; }$l"; cap_said_t[$l]=$now; fi
+	done <"$state/router.err"
+	return $rc
+}
+# route_rung <unit dir> <role>: the rung a start of the unit asks for (S32, router.py start's): its failed starts plus one, capped at the role's
+# ladder length when the owner's file can be read (not capped when it cannot).
+route_rung() {
+	local s k n
+	s=$(starts_of "$1"); if [[ $s =~ ^[0-9]+$ ]]; then k=$((s + 1)); else k=1; fi
+	n=$(timeout 10 python3 -I -c 'import json, sys
+print(len(json.load(open(sys.argv[1]))[sys.argv[2]]["ladder"]))' "$HOME/.config/noodlebot/models.json" "$2" 2>/dev/null) || n=''
+	if [[ $n =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$k" -gt "$n" ]; then k=$n; fi
+	echo "$k"
+}
+# route_start <unit dir> <role> <kind> [<priority>]: S32: the router's pick for a start of the unit (router.py start; its claim is keyed by the unit
+# dir, as cap_sel's). A pick: <dir>/route.json is the pick (a temporary file renamed over it) and <dir>/profile its pool; lprof is the pool and
+# lnote the started line's "model <name> (<id>) on pool <pool>"; returns 0. No model can take it (exit 1): nothing is claimed or started, and one
+# status line says why, once per change of its text: "<unit>: not started, no model can take it: role <role>, rung <k>: <model> <reason>; ...".
+# Any other failure (exit 2, a timeout, a pick that cannot be recorded, whose claim is then given back) is one line per change too; returns 1.
+route_start() {
+	local dir=$1 role=$2 kind=$3 pri=${4:-} u rc name pool model effort text k l
+	local -a rl=() ua=() pa=()
+	u=${dir#"$state"/}
+	if [[ $u =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then ua=(--unit "$u"); fi
+	if [ -n "$pri" ]; then pa=(--priority); fi
+	rc=0
+	router_call start --state "$dir" --role "$role" --kind "$kind" "${pa[@]}" "${ua[@]}" || rc=$?
+	case $rc in
+	0)
+		IFS=$'\t' read -r name pool model effort <<<"$(python3 -I -c 'import json, sys
+r = json.loads(sys.argv[1])
+print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_out" 2>/dev/null)"
+		if [ -z "$name" ] || [ -z "$pool" ] || [ -z "$model" ] || [ -z "$effort" ]; then
+			say "${saw:+$saw; }$(task_name "$dir"): not started: the router's pick is not readable"; return 1
+		fi
+		if ! { printf '%s\n' "$rt_out" >"$dir/route.json.tmp" && mv -f "$dir/route.json.tmp" "$dir/route.json" && printf '%s\n' "$pool" >"$dir/profile"; } 2>/dev/null; then
+			rm -f "$dir/route.json.tmp" "$dir/route.json"; cap_release "$dir" "$pool"
+			say "${saw:+$saw; }$(task_name "$dir"): not started: the route cannot be recorded in its folder"; return 1
+		fi
+		lprof=$pool lnote="model $name ($model) on pool $pool"
+		unset "route_said[$dir]" "route_said[$dir|err]"
+		return 0 ;;
+	1)
+		k=$(route_rung "$dir" "$role")
+		mapfile -t rl <<<"$rt_out"
+		text=''
+		for l in "${rl[@]:1}"; do text+=${text:+; }$l; done
+		[ -n "$text" ] || text="no model of the catalog has the rung's tier and effort"
+		text="role $role, rung $k: $text"
+		if [ "${route_said[$dir]:-}" != "$text" ]; then
+			route_said[$dir]=$text; say "${saw:+$saw; }$(task_name "$dir"): not started, no model can take it: $text"
+		fi
+		return 1 ;;
+	*)
+		if [ "${route_said[$dir|err]:-}" != "$rc" ]; then
+			route_said[$dir|err]=$rc; say "${saw:+$saw; }$(task_name "$dir"): not started: router.py could not pick a model (exit $rc)"
+		fi
+		return 1 ;;
+	esac
+}
+# route_refused <unit dir> <saw> <rc>: S32: the session of the route in <dir> ended on its model's refusal (ended_body asked). router.py refused
+# holds that model for its pool's COOLDOWN and writes the refusal at the route's rung; the start is given back (not_counted), the end is recorded as
+# stopped with no FAILED, and one status line names the unit, the model and the pool. Returns 1 and changes nothing when the hold is not recorded:
+# the end is then a failed start, as before.
+route_refused() {
+	local d=$1 saw=$2 rc=$3 nm pl
+	IFS=$'\t' read -r nm pl <<<"$(python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+print("\t".join((str(r["name"]), str(r["pool"]))))' "$d/route.json" 2>/dev/null)"
+	[ -n "$nm" ] && [ -n "$pl" ] || return 1
+	router_call refused --state "$d" --catalog "$HOME/.config/noodlebot/catalog.json" >/dev/null || return 1
+	not_counted "$d"
+	record_stop "$d" "$rc"
+	say "$saw; $(task_name "$d"): model $nm on pool $pl refused: start not counted; its next start takes another model of its rung"
+}
 # launch <worktree> <dir> <prompt> <role>: start a session in the background; sets pid and node (the
 # prompt's last word: a node ID or an issue number). S23: <role> is the session's model role (orchestrator or triage); with the
 # policy file it is recorded in <dir>/model.role for a resume and handed to run-session.sh, without the file it is not.
@@ -1823,12 +1965,18 @@ profile_block() {
 # launched it returns 0: a start count that cannot be written does not undo the start. S7: with profiles, a role and the policy file, the
 # claimed profile is checked against the owner's file before the start is counted; a file not valid under it releases the claim, removes the
 # profile record and returns 1 the same way (pol_held says one line per change), so no start is used and no FAILED is written.
+# S32: with route_on the claim is the router's pick instead (route_start: route.json, the profile, lprof and lnote), the kind is the unit
+# folder's (route_kind) or <kind> when given (launch <wt> <dir> <prompt> <role> <kind>: a feedback start passes feedback), and the S7 check and
+# the give-back are the same. Without route_on the start is as above, with no route.json.
 launch() {
-	local mrole=${4:-} oldprof
-	lprof=''
+	local mrole=${4:-} oldprof pri=''
+	lprof='' lnote=''
 	oldprof=$(tail -n 1 "$2/profiles" 2>/dev/null | awk '{ print $2 }')   # S19-AC-4: the profile of the unit's last attempt, read before $2/profile is written
-	if [ -n "$cap_order" ]; then
-		local pri=''
+	rm -f "$2/route.json"   # S32: a start never keeps the route of an earlier one; a routed start writes its own (route_start) below
+	if [ "$route_on" = 1 ]; then
+		[ "$throttled" != 1 ] || pri=1
+		route_start "$2" "$mrole" "${5:-$(route_kind "$2")}" "$pri" || return 1   # S32: the router's pick, which takes the claim cap_sel takes below
+	elif [ -n "$cap_order" ]; then
 		[ "$throttled" != 1 ] || pri=priority
 		cap_sel "$2" $pri || {
 			unset "pol_unit_said[$2]"   # S7: no claim is made, so the next held check says its line again
@@ -1836,14 +1984,17 @@ launch() {
 			return 1
 		}
 		unset "cap_said[$2]"
-		lprof=$cap_prof
+		lprof=$cap_prof lnote="profile $lprof"
 		printf '%s\n' "$lprof" >"$2/profile"   # run-session.sh writes it too; the claim's end is settled on it even if that never ran
+	fi
+	if [ -n "$lprof" ]; then
 		# S7 (S23-AC-7, T06-AC-14): the owner's policy file under the profile just claimed, before the start is counted (run-session.sh checks its own
 		# copy under the same profile when the session starts). A file not valid under it releases the claim, removes the profile record and starts
-		# nothing: the unit waits with no start used and no FAILED, and one line names the profile and the role's tier
-		if [ -n "$mrole" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! timeout 10 python3 -I "$here/models.py" check "$HOME/.config/noodlebot/models.json" --profile "$lprof" >/dev/null 2>&1; then
-			rm -f "$2/profile"; cap_release "$2" "$lprof"
-			pol_held "$2" "$lprof" "$mrole" "${saw:+$saw; }$(task_name "$2"): not started"; lprof=''
+		# nothing: the unit waits with no start used and no FAILED, and one line names the profile and the role's tier. S32: a routed start is
+		# given back the same way (its route.json goes too), and the file is checked with the catalog
+		if [ -n "$mrole" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! mcheck "$HOME/.config/noodlebot/models.json" "$lprof" >/dev/null 2>&1; then
+			rm -f "$2/profile" "$2/route.json"; cap_release "$2" "$lprof"
+			pol_held "$2" "$lprof" "$mrole" "${saw:+$saw; }$(task_name "$2"): not started"; lprof='' lnote=''
 			return 1
 		fi
 		unset "pol_unit_said[$2]"
@@ -2021,7 +2172,7 @@ start_adopt() {
 		-e "s|@DIR@|$(sedesc "$d")|g" -e "s|@WT@|$(sedesc "$wt")|g" \
 		-e "s|@LOOP@|$here/loop.sh|g" -e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/unattended-adopt.md" >"$d/unattended.md"
 	launch "$wt" "$d" "$skill" orchestrator || return 1
-	say "$saw; started adopt/$key in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
+	say "$saw; started adopt/$key in $wt, pid $pid, start $(starts_of "$d") of 2${lnote:+, $lnote}${turn_note:+; $turn_note}"
 }
 
 # start_triage <N> <saw>: triage issue N (/noodlebot:triage) in a worktree of origin/main.
@@ -2038,7 +2189,7 @@ start_triage() {
 	sed "${ssed[@]}" -e "s|@CMD@|$(sedesc "$skill")|g" -e "s|@N@|$n|g" -e "s|@REPO@|$repo|g" -e "s|@DIR@|$d|g" -e "s|@WT@|$wt|g" \
 		-e "s|@LOOP@|$here/loop.sh|g" -e "s|@VERSION@|$vsub|g" -e "s|@SIGNATURE@|$ssub|g" "$here/unattended-triage.md" >"$d/unattended.md"
 	launch "$wt" "$d" "$skill" triage || return 1
-	say "$saw; started triage of #$n in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
+	say "$saw; started triage of #$n in $wt, pid $pid, start $(starts_of "$d") of 2${lnote:+, $lnote}${turn_note:+; $turn_note}"
 }
 
 # free_branch <branch> <worktree> <saw> <glob>: no other worktree of the loop (under $wtroot, named like <glob>) has
@@ -2174,7 +2325,7 @@ start_update() {
 	echo "$mainc $head" >"$d/from"
 	[ -z "$nid" ] || echo "$nid" >"$d/node"
 	launch "$wt" "$d" "$cmd" orchestrator || return 1
-	say "$saw; started update of PR #$n in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
+	say "$saw; started update of PR #$n in $wt, pid $pid, start $(starts_of "$d") of 2${lnote:+, $lnote}${turn_note:+; $turn_note}"
 }
 
 # fb_blocked <unit dir> <PR>: feedback for the unit's PR must wait: its own session runs, or a session of pr/<PR>/
@@ -2309,11 +2460,11 @@ start_feedback() {
 		{ rm -f "$blk"; fbsay "$name" "$saw; $name: rendering unattended-feedback.md failed; not started"; return 1; }
 	rm -f "$blk"
 	unset "fb_said[$name]"
-	launch "$wt" "$d" "$cmd" orchestrator || return 1
+	launch "$wt" "$d" "$cmd" orchestrator feedback || return 1
 	echo feedback >"$d/session.kind"
 	if [ "$t" = node ]; then live+=("$pid $key"); pn="feedback session of $name on PR #$n"
 	else live+=("$pid $n"); triaging=$n; pn="feedback session of $name"; fi
-	say "$saw; started $pn ($ni items) in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
+	say "$saw; started $pn ($ni items) in $wt, pid $pid, start $(starts_of "$d") of 2${lnote:+, $lnote}${turn_note:+; $turn_note}"
 }
 
 # graph_clash <branch>: origin/<branch>'s graph gives an ID of origin/main's graph to a node of another name.
@@ -2540,11 +2691,17 @@ pickup() {
 		pm=$state/pickup/models.json pmt=$state/pickup/models.json.$$.tmp
 		{ [ -f "$HOME/.config/noodlebot/models.json" ] && cp "$HOME/.config/noodlebot/models.json" "$pmt" && mv -f "$pmt" "$pm"; } 2>/dev/null; mrc=$?   # a regular file only: cp would block on a FIFO
 		if [ "$mrc" != 0 ]; then rm -f "$pmt"; echo "$(date -u +%FT%TZ) pickup: the model policy file cannot be copied to $pm (exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
-		python3 -I "$here/models.py" check "$pm" --profile "$sel_profile" >/dev/null 2>&1; mrc=$?
+		mcheck "$pm" "$sel_profile" >/dev/null 2>&1; mrc=$?   # S32: with the catalog when it exists
 		if [ "$mrc" != 0 ]; then echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
-		pmenv=(NOODLEBOT_MODELS="$pm" NOODLEBOT_MODEL_ROLE=pickup)
+		# S32: a version 2 copy is not given to the run (S24 reads the version 1 pairs of NOODLEBOT_MODELS; a routed run has its pick instead)
+		[ "$route_on" = 1 ] || pmenv=(NOODLEBOT_MODELS="$pm" NOODLEBOT_MODEL_ROLE=pickup)
 	fi
-	if [ -n "$cap_order" ]; then
+	rm -f "$key/route.json"   # S32: the run's route is this tick's pick, never an earlier one; pickup.py copies it into the run's folder
+	if [ "$route_on" = 1 ]; then
+		route_start "$key" pickup pickup priority || return 0   # S32: the router's pick for the run; its claim is the run's (settled below, as a profile's)
+		prof=$lprof
+		: >"$mark"
+	elif [ -n "$cap_order" ]; then
 		cap_sel "$key" priority held || {
 			[ "${cap_said[$key]:-}" = "$cap_why" ] || { cap_said[$key]=$cap_why; say "pickup: no run, no profile can take it: $cap_why"; }
 			return 0
@@ -2784,7 +2941,7 @@ start_node() {
 	rm -f "$d/stranded"   # S19, Change 6: the stranded node's session has started
 	[ "$resume" = 1 ] && rm -f "$d/leftover.pending"
 	live+=("$pid $id")
-	say "$saw; started $id ($name)${kind:+ as a follow-up on $br} in $wt, pid $pid, start $(starts_of "$d") of 2${lprof:+, profile $lprof}${turn_note:+; $turn_note}"
+	say "$saw; started $id ($name)${kind:+ as a follow-up on $br} in $wt, pid $pid, start $(starts_of "$d") of 2${lnote:+, $lnote}${turn_note:+; $turn_note}"
 }
 
 # node_size <ID> <name>: the Size in the header row of the node's spec on origin/main (S, M or L), else -.
@@ -3271,7 +3428,7 @@ pol_hold=0 pol_said=''
 policy_check() {
 	local pf=$HOME/.config/noodlebot/models.json out rc first
 	if [ ! -e "$pf" ]; then pol_hold=0 pol_said=''; return 0; fi
-	out=$(timeout 10 python3 -I "$here/models.py" check "$pf" --profile "$sel_profile" 2>&1); rc=$?
+	out=$(mcheck "$pf" "$sel_profile" 2>&1); rc=$?   # S32: with the catalog when it exists (a version 2 file is checked against it)
 	if [ "$rc" = 0 ]; then pol_hold=0 pol_said=''; return 0; fi
 	pol_hold=1
 	[ "$rc" != 124 ] || out="models.py check timed out"
@@ -3305,6 +3462,9 @@ tick_run() {
 	policy_check   # S23: before any start of this tick
 	catalog_check   # S30: after the policy check, which resets pol_hold; an invalid catalog holds the same starts
 	[ "$cat_hold" = 1 ] && pol_hold=1
+	# S32: the routed starts run when the policy is valid, is version 2 and the catalog exists (the checks above passed with the catalog)
+	route_on=0
+	if [ "$pol_hold" = 0 ] && [ -e "$HOME/.config/noodlebot/catalog.json" ] && policy_v2; then route_on=1; fi
 	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
 	# With the work scope they are taken after the fetch, on the fetched origin/main (a failed fetch leaves them).
 	rels=()
