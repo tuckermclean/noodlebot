@@ -293,6 +293,7 @@ TESTS = \
 	scheduler/readme-s26.test.sh \
 	scheduler/readme-s30.test.sh \
 	scheduler/readme-s31.test.sh \
+	scheduler/readme-s32.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
