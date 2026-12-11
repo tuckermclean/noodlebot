@@ -14,6 +14,12 @@
 # <state-dir>/tmp, emptied first and removed at the end. As soon as the first stage exits, what it left is ended: the scope
 # is stopped, else (or when that fails) its process group gets SIGTERM, SIGKILL after 3 s, except this script and the
 # record stage; the exit code is still the first stage's.
+# C03: after the record stage and before session.rc, a worktree with a role-run file (out/<kind>/<key>/role-runs.jsonl) gets the
+# fill: SCHED_FILL_CMD (default `python3 -I <scheduler>/role_runs.py fill`) with <worktree> <state-dir> --repo <owner/name>
+# (NOODLEBOT_FORGE_REPO) appended, under `timeout -k 1` for SCHED_FILL_TIMEOUT whole seconds (default 60; empty, non-numeric or
+# zero: the default). Its output is discarded; a failure or a timeout is one stderr line, and the exit code and session.rc stay
+# the session's.
+# S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
 here=$(cd "$(dirname "$0")" && pwd -P)   # before the cd: $0 may be relative
@@ -29,6 +35,9 @@ prof=$(python3 -I "$here/harness.py" profile) || { echo 2 >"$dir/session.rc"; ex
 # check's text is not printed (it can hold the file's values). A file that is not a regular file (a FIFO: cp would block on it) is
 # not copied, so it fails the start the same way. Without a role or without the file neither variable is set (never
 # inherited) and nothing else changes.
+# S32: a version 2 copy is checked against the catalog (models.py check --catalog, when the catalog file exists; a version 2 file with no
+# catalog fails the start like an invalid copy). The two variables name the copy only for a version 1 copy: a routed session's model is its
+# route.json's (the loop's pick, read by the backend), and S24's dispatch rules read a version 1 copy's pairs, which a version 2 copy has none of.
 role=${SCHED_MODEL_ROLE:-} pf=${HOME:-}/.config/noodlebot/models.json
 unset SCHED_MODEL_ROLE NOODLEBOT_MODELS NOODLEBOT_MODEL_ROLE
 if [ -n "$role" ] && [ -e "$pf" ]; then
@@ -40,12 +49,17 @@ if [ -n "$role" ] && [ -e "$pf" ]; then
 		echo "run-session.sh: the model policy file cannot be copied to $mcopy: no session starts" >&2
 		echo 2 >"$dir/session.rc"; exit 2
 	fi
-	python3 -I "$here/models.py" check "$mcopy" --profile "$prof" >/dev/null 2>&1; mrc=$?
+	ca=(); [ -e "${HOME:-}/.config/noodlebot/catalog.json" ] && ca=(--catalog "$HOME/.config/noodlebot/catalog.json")
+	python3 -I "$here/models.py" check "$mcopy" --profile "$prof" "${ca[@]}" >/dev/null 2>&1; mrc=$?
 	if [ "$mrc" != 0 ]; then
 		echo "run-session.sh: the model policy copy $mcopy is not valid (models.py check exit $mrc): no session starts" >&2
 		echo 2 >"$dir/session.rc"; exit 2
 	fi
-	export NOODLEBOT_MODELS=$mcopy NOODLEBOT_MODEL_ROLE=$role
+	if python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if type(d) is dict and type(d.get("version")) is int and d["version"] == 2 else 1)' "$mcopy" 2>/dev/null; then :   # S32: a version 2 copy names no pairs
+	else export NOODLEBOT_MODELS=$mcopy NOODLEBOT_MODEL_ROLE=$role
+	fi
 fi
 printf '%s\n' "$prof" >"$dir/profile"
 # S25 D6: the harness that runs this session (claude-code, codex or fake) is recorded in <state-dir>/harness before it
@@ -65,6 +79,11 @@ fi
 printf '%s %s\n' "$(date +%s)" "$prof" >>"$dir/profiles"
 rawsize=$(wc -c 2>/dev/null <"$dir/session.jsonl" | tr -dc '0-9')
 printf '%s\n' "${rawsize:-0}" >>"$dir/profiles.pos"
+# S19: stderr.pos holds session.stderr's size at each attempt's start, one line per attempt, parallel to profiles.pos: a resumed
+# attempt appends to session.stderr too, so its own stderr is the bytes from its line to the next attempt's (the provider_error
+# fallback reads an attempt's failure only). A missing or misaligned record makes the read take the log as one attempt.
+errsize=$(wc -c 2>/dev/null <"$dir/session.stderr" | tr -dc '0-9')
+printf '%s\n' "${errsize:-0}" >>"$dir/stderr.pos"
 cd "$wt" || { echo 2 >"$dir/session.rc"; exit 2; }
 unset ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN
 # the forge the session reaches (G04): the repository and the forge CLI wrapper, which alone sets the token script for its own
@@ -104,6 +123,13 @@ fi
 # the unit's settings are read once; neither stage (the agent CLI, the tests it runs) inherits them
 units=${SCHED_UNITS:-} mmax_in=${SCHED_MEMORY_MAX:-} smax_in=${SCHED_SWAP_MAX:-} mem=${SCHED_MEMINFO:-/proc/meminfo}
 unset SCHED_UNITS SCHED_MEMORY_MAX SCHED_SWAP_MAX SCHED_MEMINFO SCHED_OOM_ADJ
+# the fill's settings (C03-AC-6) are read once the same way: its command as words (the default when empty), its timeout in whole
+# seconds (empty, non-numeric or zero: 60)
+fcmd=${SCHED_FILL_CMD:-} ftmo=${SCHED_FILL_TIMEOUT:-}
+unset SCHED_FILL_CMD SCHED_FILL_TIMEOUT
+fill=($fcmd); [ ${#fill[@]} -gt 0 ] || fill=(python3 -I "$here/role_runs.py" fill)
+case $ftmo in '' | *[!0-9]*) ftmo=60 ;; esac
+case $ftmo in *[1-9]*) ;; *) ftmo=60 ;; esac
 
 # the unit: the first stage's scope when the units are on and systemd-run --user can make one
 unit= mmax= smax= nounit=
@@ -184,6 +210,19 @@ if [ -n "$unit" ]; then
 fi
 [ -n "$stopped" ] || group_kill
 wait "$recpid"
+# the role-run fill (C03-AC-6): once the record stage has ended and before session.rc, a worktree with a role-run file is filled
+# (out/*/*/role-runs.jsonl); the fill's output goes nowhere, and its failure or timeout is one stderr line about it
+fq=
+for f in "$wt"/out/*/*/role-runs.jsonl; do [ -f "$f" ] && fq=1 && break; done
+if [ -n "$fq" ]; then
+	timeout -k 1 "$ftmo" "${fill[@]}" "$wt" "$dir" --repo "${NOODLEBOT_FORGE_REPO:-}" </dev/null >/dev/null 2>&1
+	frc=$?
+	case $frc in
+	0) ;;
+	124 | 137) echo "run-session.sh: the role-run fill timed out after $ftmo s (exit $frc), the record is left as it was" >&2 ;;
+	*) echo "run-session.sh: the role-run fill failed (exit $frc), the record is left as it was" >&2 ;;
+	esac
+fi
 rm -f "$pf" "$fifo"
 [ -z "$tmpmade" ] || [ "$tmpd" != "$dir/tmp" ] || rm -rf "$tmpd"
 echo "$rc" >"$dir/session.rc.tmp" && mv "$dir/session.rc.tmp" "$dir/session.rc"

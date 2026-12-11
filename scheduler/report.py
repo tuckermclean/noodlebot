@@ -93,7 +93,7 @@ On the first run it does not replay old comments or events. Any failure (a faile
 after the other work is done) exits non-zero; the loop logs it and carries on, and the next run picks up
 where this one stopped.
 """
-import argparse, hashlib, json, math, os, re, subprocess, sys, time
+import argparse, hashlib, json, math, os, re, stat, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
 
 sys.dont_write_bytecode = True
@@ -448,13 +448,45 @@ def scope_held(a, task):
     return issues is not None and not in_scope(a, task, issues)
 
 
+def auth_hold(state, n):
+    """Whether the loop holds profile n for an auth error (S19-AC-14, Change 4): its record <root>/state/auth-hold/<n> stands. The loop
+    writes the record with the credential file's mtime and ends it once that changes (auth_held, which report() runs for each profile of
+    the order before report.py reads the holds). So the record's existence is the hold; the credential path is neither read nor printed."""
+    return re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*$", n) is not None and os.path.exists(os.path.join(os.path.dirname(state), "auth-hold", n))
+
+
+def no_profile(state):
+    """The refusal reasons of the profiles the loop selects from, as "a: auth hold; b: balance hold; ...", when every one of them refuses
+    a start now (S19-AC-6); else None. Those profiles are the loop's order, state/profile-order (one line, the comma list, written by
+    the loop at its start and removed with no order): no file, or no profile in it, is None, and so is a listed profile that neither the
+    record refuses nor an auth hold holds. The reasons are the record's (profile_list), never a reading by capacity.py; an auth hold
+    (auth_hold) is one more reason."""
+    try:
+        with open(os.path.join(state, "profile-order"), errors="replace") as f:
+            order = [n for n in f.readline().strip().split(",") if n]
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        print("report.py: cannot read the profile order, no inference profile clause: %s" % e, file=sys.stderr)
+        return None
+    reasons = {n: why for n, _, why in profile_list(state, now().timestamp())}
+    refused = {n: list(reasons.get(n) or []) + (["auth hold"] if auth_hold(state, n) else []) for n in order}
+    if not order or any(not refused[n] for n in order):
+        return None
+    return "; ".join("%s: %s" % (n, "; ".join(refused[n])) for n in order)
+
+
 def start_clause(a, key, node=None, queued=False, answered=False):
     """When the unit starts, from usage.json (the throttle) and disk.json (the disk hold), the repository's waiting.json
     and turn.py place: what it waits for, never a promise it cannot keep. node: an ID whose start ready.py must name;
     queued: a triage waiting for its start; answered: the unit's answer was just recorded (a node, or a triage #N). A unit
-    the work scope holds waits for that."""
+    the work scope holds waits for that; a unit that every profile the loop selects from refuses waits for an inference
+    profile (S19), checked before the answered return."""
     if scope_held(a, key):
         return "waits for the work scope"
+    waits = no_profile(a.state)  # S19-AC-6: every profile of the loop's order refuses a start: the unit waits for an inference profile
+    if waits:
+        return "waits for an inference profile: " + waits
     if key.startswith("adopt/"):  # an adoption unit resumes at its turn in the loop
         return "it resumes at its turn"
     hold, reason = throttle(a.state)
@@ -858,10 +890,85 @@ def profile_states(state, t=None):
     return [(n, text) for n, text, _ in profile_list(state, t)]
 
 
+def usd(x):
+    """x in USD to two decimals, with no minus sign on a zero (T08-AC-4)."""
+    return "%.2f" % (round(x, 2) + 0.0)
+
+
+def budget_text(state, t=None):
+    """The monthly budget's line (T08-AC-4), shared by the Usage section and status.sh: the UTC month of t, that month's
+    metered spend over every profile of the capacity record beside usage.json (settled, unknown and reserved, as
+    capacity.py counts it), the budget and what remains. None without the budget file, $HOME/.config/noodlebot/budget
+    (T06 as it is): that file is looked for here, before capacity.py is imported, so a run with no budget file imports
+    nothing and prints nothing. capacity.py is imported only once the file exists; when it cannot be imported the line is
+    logged on stderr and left out. A budget file that cannot be used is said on the line with no number; a capacity record
+    that cannot be read gives the budget, not the spend. Never raises: a failure is logged and the line is left out (the
+    scheduler never depends on the status issue)."""
+    path = os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "budget")   # capacity.budget_file()'s path
+    if not os.path.lexists(path):
+        return None
+    try:
+        import capacity   # the month's spend and the budget's reading (T08-AC-4); report.py's own folder is on sys.path
+    except Exception as e:
+        print("report.py: the monthly budget line is left out: %s" % e, file=sys.stderr)
+        return None
+    try:
+        t = now().timestamp() if t is None else t
+        bud, err = capacity.read_budget(path)   # MONTHLY_USD, or why the file cannot be used
+        if err is not None:
+            return "the monthly budget file is not usable; no metered profile starts until it is fixed"
+        if bud is None:
+            return None
+        led, status = capacity.load(os.path.dirname(state))
+        month = capacity.month_of(t)
+        if status in ("bad", "lost"):
+            return "%s metered spend not known, the capacity record cannot be read; budget %s" % (month, usd(bud))
+        _, settled, unknown, reserved, spend = capacity.monthly(led, t)
+        return "%s metered spend: settled %s, unknown %s, reserved %s; budget %s, remaining %s" % (
+            month, usd(settled), usd(unknown), usd(reserved), usd(bud), usd(bud - spend))
+    except Exception as e:
+        print("report.py: the monthly budget line is left out: %s" % e, file=sys.stderr)
+        return None
+
+
+def local_state():
+    """The local profile's state (S21-AC-7) from $HOME/.config/noodlebot/profiles/local: "qualified" when one of its lines is
+    exactly QUALIFIED=1 (surrounding whitespace stripped), else "unqualified"; None when there is no such file. A file that
+    cannot be read, or is not a regular file (open() on a FIFO waits for a writer), is unqualified. None of the file's text is
+    returned: its endpoint, token path and model stay in the owner's file (SPEC principle 4)."""
+    path = os.path.join(os.path.expanduser("~"), ".config", "noodlebot", "profiles", "local")
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return "unqualified"
+    if not stat.S_ISREG(st.st_mode):
+        return "unqualified"
+    try:
+        with open(path, "rb") as f:
+            lines = [raw.strip() for raw in f]
+    except OSError:
+        return "unqualified"
+    return "qualified" if b"QUALIFIED=1" in lines else "unqualified"
+
+
+def local_lines():
+    """The Local inference line of the Usage section (S21-AC-7) for local_state's state, or nothing without the local
+    profile's file. Each state says what it supports: unqualified is infrastructure support, not the independence baseline."""
+    s = local_state()
+    if s is None:
+        return []
+    what = ("a recorded real workload the owner accepted: the independence baseline" if s == "qualified"
+            else "infrastructure support, not the independence baseline")
+    return ["- **Local inference:** local: %s (%s)" % (s, what)]
+
+
 def usage_lines(state, a=None):
     """The plan's usage from usage.py's file (shared by every repository's loop), or nothing; then each profile's line of
-    the capacity record (T06-AC-8). With a capacity record the Throttle line is the profiles': open while one is eligible,
-    else holding with each profile's reasons. The Disk line (disk_line, M06) is in it too, also when there is no usage.json."""
+    the capacity record (T06-AC-8) and the local profile's line (S21-AC-7). With a capacity record the Throttle line is the
+    profiles': open while one is eligible, else holding with each profile's reasons. The Disk line (disk_line, M06) is in it
+    too, also when there is no usage.json."""
     scoped, issues = [], recorded_scope(state)
     if issues is not None:
         scoped = ["- **Work scope:** `SCHED_SCOPE_ISSUES` " + (
@@ -870,11 +977,14 @@ def usage_lines(state, a=None):
     t = now().timestamp()
     listed = profile_list(state, t)
     profiles = ["- **Profile %s:** %s" % (n, text) for n, text, _ in listed]
+    bud = budget_text(state, t)   # the monthly budget's line, above the profiles; none without the budget file (T08-AC-4)
+    mline = ["- **Monthly budget:** " + bud] if bud is not None else []
+    loc = local_lines()
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
         dl = disk_line(state)
-        extra = scoped + profiles + ([dl] if dl else [])
+        extra = scoped + mline + profiles + loc + ([dl] if dl else [])
         return ["## Usage", ""] + extra + [""] if extra else []
     w = u.get("windows") or {}
     out = ["## Usage", ""]
@@ -913,7 +1023,7 @@ def usage_lines(state, a=None):
                        % (lim.get("seven_day_margin", 0.10) * 100))
         else:
             out.append("- **Weekly pace hold:** off (`USAGE_7D_PACE=0`)")
-    return out + profiles + [""]
+    return out + mline + profiles + loc + [""]
 
 
 def mtime_key_of(a, task):
@@ -987,6 +1097,20 @@ def merge_state(a, rs, pr, node=None):
     return "is still being worked on: " + "; ".join(why)
 
 
+def stranded_clause(state, n):
+    """The clause of a node's open PR whose session ended on the usage limit or a provider error and has no Fresh review at its head (S19,
+    Change 6; the loop's stranded marker, with its end in the stopped file): it waits for an inference profile, naming each profile's reasons
+    (no_profile, as the start clause does), or starts again at its turn. The loop's records only; no capacity.py call."""
+    try:
+        with open(os.path.join(tdir(state, n), "stopped"), errors="replace") as fh:
+            why = (fh.readline().strip().split(" ", 1) + [""])[1]
+    except OSError:
+        why = ""
+    waits = no_profile(state)
+    return "has no Fresh review at its head: its session ended (%s); %s" % (
+        why or "stopped", "it waits for an inference profile: " + waits if waits else "it starts again at its turn")
+
+
 def waiting_items(a, sts, prs, rs):
     """The Markdown items for what waits on the owner (none when nothing does), each linking the unit's issue."""
     state = a.state
@@ -1014,7 +1138,8 @@ def waiting_items(a, sts, prs, rs):
     live = [t[0] for t in sts]
     for n, pr in sorted(prs.items()):
         if not has(state, n, "QUESTION.md") and not has(state, n, "WAITING-PR") and n not in live and "PR #%s" % pr not in live:
-            items.append("- %s's PR #%s %s.%s" % (n, pr, merge_state(a, rs, pr, n), unit_ref(a, n)))
+            clause = stranded_clause(state, n) if has(state, n, "stranded") else merge_state(a, rs, pr, n)   # S19-AC-5
+            items.append("- %s's PR #%s %s.%s" % (n, pr, clause, unit_ref(a, n)))
     return [link_nodes(a, i) for i in items]
 
 

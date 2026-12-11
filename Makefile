@@ -28,8 +28,11 @@ TESTS = \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
 	scheduler/models.test.sh \
+	scheduler/catalog.test.sh \
 	scheduler/loop-s23-none.test.sh \
 	scheduler/loop-s23-hold.test.sh \
+	scheduler/loop-s30.test.sh \
+	scheduler/loop-s32.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
@@ -46,6 +49,9 @@ TESTS = \
 	scheduler/models-s23-secret.test.sh \
 	scheduler/models-s23-echo.test.sh \
 	scheduler/models-s26.test.sh \
+	scheduler/models-s31.test.sh \
+	scheduler/router.test.sh \
+	scheduler/router-s32.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
@@ -59,6 +65,9 @@ TESTS = \
 	scheduler/report-t06.test.sh \
 	scheduler/status-t06.test.sh \
 	scheduler/readme-t06.test.sh \
+	scheduler/report-t08.test.sh \
+	scheduler/status-t08.test.sh \
+	scheduler/readme-t08.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \
@@ -66,6 +75,8 @@ TESTS = \
 	scheduler/usage.test.sh \
 	scheduler/usage-t06.test.sh \
 	scheduler/capacity.test.sh \
+	scheduler/capacity-t08.test.sh \
+	scheduler/capacity-t08-month.test.sh \
 	scheduler/loop-t06.test.sh \
 	scheduler/loop-t06-probe.test.sh \
 	scheduler/loop-t06-held.test.sh \
@@ -215,6 +226,7 @@ TESTS = \
 	scheduler/loop-d02.test.sh \
 	scheduler/loop-s04-unusual.test.sh \
 	scheduler/loop-g01-list.test.sh \
+	scheduler/loop-d29.test.sh \
 	scheduler/loop-g02.test.sh \
 	scheduler/loop-g02-end.test.sh \
 	scheduler/loop-g02-limit.test.sh \
@@ -264,17 +276,35 @@ TESTS = \
 	scheduler/api-p03.test.sh \
 	scheduler/harness.test.sh \
 	scheduler/harness-s18.test.sh \
+	scheduler/harness-s19.test.sh \
+	scheduler/readme-s19.test.sh \
+	scheduler/capacity-s19.test.sh \
+	scheduler/loop-s19-failover.test.sh \
+	scheduler/loop-s19-restart.test.sh \
+	scheduler/loop-s19-error.test.sh \
+	scheduler/loop-s19-error2.test.sh \
+	scheduler/loop-s19-wait.test.sh \
+	scheduler/loop-s19-stranded.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-s16.test.sh \
 	scheduler/harness-c02.test.sh \
+	scheduler/role_runs.test.sh \
 	scheduler/harness-s26.test.sh \
+	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
+	scheduler/harness-s32.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
+	scheduler/loop-s21.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
 	scheduler/readme-s26.test.sh \
+	scheduler/readme-s21.test.sh \
+	scheduler/report-s21.test.sh \
+	scheduler/readme-s30.test.sh \
+	scheduler/readme-s31.test.sh \
+	scheduler/readme-s32.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
@@ -328,6 +358,7 @@ TESTS = \
 	scheduler/scratch-guard.test.sh \
 	scheduler/kill-own.test.sh \
 	scheduler/run-session-s12.test.sh \
+	scheduler/run-session-c03.test.sh \
 	scheduler/loop-s12.test.sh \
 	scheduler/disk.test.sh \
 	scheduler/loop-m06-hold.test.sh \

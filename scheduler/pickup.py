@@ -473,6 +473,9 @@ def cmd_run(a):
         deny(a, items, why)
         return 0
     rundir = new_rundir(a)
+    route = os.path.join(pdir(a), "route.json")   # S32: the loop's pick for a routed run (under a version 2 policy); small-start reads the run's copy
+    if os.path.isfile(route):
+        shutil.copyfile(route, os.path.join(rundir, "route.json"))
     write_json(os.path.join(rundir, "items.json"), items)
     prompt = os.path.join(rundir, "prompt.md")
     with open(prompt, "w", encoding="utf-8") as f:

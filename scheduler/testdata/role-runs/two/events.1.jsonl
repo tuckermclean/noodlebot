@@ -1,0 +1,2 @@
+{"type":"start","session":"sess-old","t":"2026-12-09T09:59:00.000Z"}
+{"type":"dispatch","t":"2026-12-09T10:00:00.000Z","id":"od_1","label":"C03 s1 implementer a1","agent":"noodlebot-implementer","model_asked":"haiku","effort_asked":null,"model":"claude-haiku-5-5","models":["claude-haiku-5-5"],"input_tokens":100,"output_tokens":200,"cache_read_tokens":300,"cache_write_tokens":40,"cost_usd":0.5,"started":"2026-12-09T10:00:00Z","ended":"2026-12-09T10:01:00Z","wall_s":90}

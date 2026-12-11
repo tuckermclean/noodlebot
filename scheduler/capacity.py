@@ -27,7 +27,19 @@ seconds. A resumed session's log holds an attempt per start: settle takes the la
 others' reported cost (--earlier-cost) and number without one (--earlier-unknown, each charged SPEND_UNKNOWN_USD). The
 admission budget bounds admission only: a running session is never cut off. Status lines go to stderr, one per line, each
 naming its profile. A usage.py that cannot be used gives no readings for any profile: the stored windows stand, and a
-stored window that is rejected and not yet reset still holds its profile (no other usage hold).
+stored window that is rejected and not yet reset still holds its profile (no other usage hold). S19 amendments (AC-4,
+AC-2): a selection under KEY does not count KEY's own live session or claim (its unit folder is KEY: a resume replaces
+that session), in the pid scan or the claims, and every other key counts as before; a hold --kind cooldown never
+shortens a cooldown that runs longer (a limit end with no reading keeps it), and refresh still clears it.
+The monthly budget (T08): $HOME/.config/noodlebot/budget holds MONTHLY_USD=<a finite number, zero or more>, as a
+KEY=value line (a blank line and a # comment are skipped, a line without = is refused, the last MONTHLY_USD line
+counts). With it a metered selection is refused with "monthly budget" when the spend of its UTC month (the month of
+--now) plus its reserve passes MONTHLY_USD. The spend is, across every profile of the ledger, the settled and unknown
+charges dated in the month (each profile's "months", each charge dated by the --now of its settle) plus the reservations
+held now: the claims, the one being made excepted, and the ended ones dated in the month. No file: no monthly check. A
+file that is unreadable or invalid refuses every metered profile, with one status line per select, until it is fixed; a
+subscription profile is not affected. The budget bounds admissions only: a running session is never cut off, and its
+cost still counts.
 No line repeats a profile file's text: a refusal names the profile, its file and a line's number (SPEC principle 4).
 The output of select is the chosen profile's name, or "none: " and the reasons.
 """
@@ -60,6 +72,7 @@ KINDS = ("node", "issue", "pr", "adopt")   # the unit folders whose session.pid 
 GAP = 60.0   # SCHED_START_GAP when it is unset: the seconds a claim with no session stays pending
 TOL = 1e-9   # slack on the admission sum, so that an exact fit is admitted
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])\Z")   # a "months" key of a profile's ledger entry: YYYY-MM (T08-AC-2)
 _backend = []   # the backend's profile reader, loaded once
 
 
@@ -210,8 +223,13 @@ def values(en):
             raise ValueError("holder")
     ended = en.get("ended", [])
     if not isinstance(ended, list) or any(not isinstance(e, dict) or number(e.get("reserve")) is None
-                                          or e["reserve"] < 0 for e in ended):
+                                          or e["reserve"] < 0 or number(e.get("time")) is None for e in ended):
         raise ValueError("ended")
+    months = en.get("months", {})   # the charges by UTC month (T08-AC-2): {"YYYY-MM": {"settled_usd", "unknown_usd"}}
+    if not isinstance(months, dict) or any(not MONTH.match(k) or not isinstance(m, dict)
+                                           or number(m.get("settled_usd")) is None
+                                           or number(m.get("unknown_usd")) is None for k, m in months.items()):
+        raise ValueError("months")
     hold = en.get("balance_hold", False)
     if not isinstance(hold, bool):
         raise ValueError("balance_hold")
@@ -221,9 +239,70 @@ def values(en):
     return {"settled_usd": amt("settled_usd", 0.0), "unknown_usd": amt("unknown_usd", 0.0),
             "cooldown_until": amt("cooldown_until"), "provider_cap_usd": amt("provider_cap_usd"),
             "balance_usd": amt("balance_usd"), "balance_hold": hold, "windows": wins, "claims": claims,
-            "ended": ended,
+            "ended": ended, "months": months,
             "samples": [s for s in samples if isinstance(s, list) and len(s) >= 3
                         and all(number(x) is not None for x in s[:3])]}
+
+
+def month_of(now):
+    """The UTC month of epoch time now as "YYYY-MM": the month a charge or a reservation is dated in (T08-AC-2)."""
+    return time.strftime("%Y-%m", time.gmtime(now))
+
+
+def budget_file():
+    """The monthly budget file, $HOME/.config/noodlebot/budget: beside the profiles, read at each command (T08-AC-1)."""
+    return os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "budget")
+
+
+def read_budget(path):
+    """(MONTHLY_USD, None) from the budget file at path: a finite number, zero or more. (None, None) when there is no
+    file (T06 as it is). Otherwise (None, why): why names the file and repeats none of its text (SPEC principle 4). The
+    lines are KEY=value as a profile's are: a blank line and a # comment are skipped, a line without = is refused, and
+    the last MONTHLY_USD line counts."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError:
+        return None, "the monthly budget file %s cannot be read" % path
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, ValueError):
+        return None, "the monthly budget file %s cannot be read" % path
+    value = None
+    for n, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, val = line.partition("=")
+        if not sep:
+            return None, "line %d of the monthly budget file %s is not a KEY=value line" % (n, path)
+        if key.strip() == "MONTHLY_USD":
+            value = val.strip()
+    if value is None:
+        return None, "the monthly budget file %s has no MONTHLY_USD line" % path
+    x = finite(value)
+    if x is None or x < 0:
+        return None, "MONTHLY_USD in the monthly budget file %s must be a finite number, zero or more" % path
+    return x, None
+
+
+def monthly(led, now, key=None):
+    """(the month of now, "YYYY-MM"; the settled, unknown and reserved USD of that month across every profile of the
+    ledger; their sum, the spend). The settled and unknown are the profiles' "months" entries for the month. The reserved
+    are the claims' reservations held now, key's own excepted (the claim being made), and the ended reservations dated in
+    the month. The admission check and the report both read it (T08-AC-2)."""
+    month = month_of(now)
+    settled = unknown = reserved = 0.0
+    for en in led["profiles"].values():
+        v = values(en)
+        mon = v["months"].get(month, {})
+        settled += mon.get("settled_usd", 0.0)
+        unknown += mon.get("unknown_usd", 0.0)
+        reserved += sum(cl["reserve"] for k, cl in v["claims"].items() if k != key)
+        reserved += sum(e["reserve"] for e in v["ended"] if month_of(e["time"]) == month)
+    return month, settled, unknown, reserved, settled + unknown + reserved
 
 
 def load(state):
@@ -348,14 +427,18 @@ def profile_of(d):
 def live_count(state, name, claims, key=None):
     """The live sessions of a profile, each counted once: a unit folder's live session.pid whose profile file names it,
     and each claim whose session has started or whose holder runs (a probe's or a pickup run's folder is none of the unit
-    kinds: the loop that runs it holds its claim). key: the claim being made, which replaces a held claim of its own key."""
+    kinds: the loop that runs it holds its claim). key: the claim being made; its unit folder's live session (in the
+    pid scan) and its claim are not counted (S19-AC-4: a resume replaces that session, a launch under it has none).
+    None skips nothing."""
+    skip = folder(key) if key else None   # an empty key is no folder: folder("") would be the cwd
     found = set()
     for kind in KINDS:
         for pidf in glob.glob(os.path.join(glob.escape(state), "*", kind, "*", "session.pid")):
-            if profile_of(os.path.dirname(pidf)) == name and live_pid(pidf):
-                found.add(folder(os.path.dirname(pidf)))
+            d = folder(os.path.dirname(pidf))
+            if d != skip and profile_of(d) == name and live_pid(pidf):
+                found.add(d)
     found.update(folder(k) for k, cl in claims.items()
-                 if live_pid(os.path.join(k, "session.pid")) or (k != key and held(cl)))
+                 if folder(k) != skip and (live_pid(os.path.join(k, "session.pid")) or held(cl)))
     return len(found)
 
 
@@ -424,6 +507,13 @@ def view(name, c, key=None, priority=False):
                     refuse.append("%s %.2f is below the admission budget %.2f" % (what, cap, limit))
             if expo + s["reserve"] > limit + TOL:
                 refuse.append("admission budget %.2f: exposure %.2f plus reserve %.2f" % (limit, expo, s["reserve"]))
+        if c.budget_err is not None:   # an unusable budget file refuses every metered profile (T08-AC-1)
+            refuse.append(c.budget_err)
+        elif c.budget is not None:     # the month's spend with this reserve, whatever the profile's own limit allows
+            month, _, _, _, spend = monthly(c.led, c.now, key)
+            if spend + s["reserve"] > c.budget + TOL:
+                refuse.append("monthly budget %.2f for %s: spend %.2f plus reserve %.2f"
+                              % (c.budget, month, spend, s["reserve"]))
     fields = {"windows": wins, "samples5h": samples, "hard": bool(hard), "soft": soft,
               "available": cred and not hard and not cool_on, "cooldown_until": cool, "running": running,
               "max_sessions": s["max"] if s else None, "metered": metered, "settled_usd": v["settled_usd"],
@@ -445,11 +535,13 @@ def select(a, c, writable, state):
     names = [n for n in a.profiles.split(",") if n]
     if usage is None and names:   # said once for the selection, naming every profile it tries (T06-AC-4)
         say("capacity: %s: no usage window is read (usage.py: %s)" % (",".join(names), USAGE_ERR))
-    refused, chosen = [], None
+    refused, chosen, budget_refused = [], None, []
     for name in names:
         fields, why, reserve = view(name, c, a.claim, a.priority)
         if fields["metered"] and c.acct is not None:
             say("capacity: %s: not eligible, capacities.json %s; it starts nothing until it is readable" % (name, c.acct))
+        if fields["metered"] and c.budget_err is not None:
+            budget_refused.append(name)   # said once for the whole selection, below (T08-AC-1)
         if why:
             refused.append("%s: %s" % (name, "; ".join(why)))
             continue
@@ -474,6 +566,9 @@ def select(a, c, writable, state):
                 continue
         chosen = name
         break
+    if budget_refused:
+        say("capacity: %s: %s; no metered profile is selected until it is fixed"
+            % (",".join(budget_refused), c.budget_err))
     if chosen is None and writable:
         refresh(c, names)
         try:
@@ -508,17 +603,24 @@ def settle(en, a, c):
         return
     v = values(en)
     unit = s["unknown"] if s else 1.0
-    settled, unknown = v["settled_usd"] + a.earlier_cost, v["unknown_usd"] + unit * a.earlier_unknown
+    spent, unk = a.earlier_cost, unit * a.earlier_unknown   # the charges this settle adds, dated now (T08-AC-2)
+    settled, unknown = v["settled_usd"] + spent, v["unknown_usd"] + unk
     cost = finite(a.cost) if a.basis == "reported" else None
     if a.basis == "none":
         if claim is not None:
             en.setdefault("ended", []).append({"claim": a.claim, "time": c.now, "reserve": claim["reserve"]})
         unknown += unit
+        unk += unit
     elif cost is not None and cost >= 0:
         settled += cost
+        spent += cost
     else:
         unknown += unit
+        unk += unit
     en["settled_usd"], en["unknown_usd"] = settled, unknown
+    mon = en.setdefault("months", {}).setdefault(month_of(c.now), {"settled_usd": 0.0, "unknown_usd": 0.0})
+    mon["settled_usd"] += spent
+    mon["unknown_usd"] += unk
 
 
 def change(a, c, writable, state):
@@ -535,8 +637,9 @@ def change(a, c, writable, state):
     elif a.command == "hold":
         if a.kind == "balance":
             en["balance_hold"] = True
-        else:
-            en["cooldown_until"] = a.until if a.until is not None else c.now + cooldown_of(a.profile)
+        else:   # never shortens a longer cooldown (S19-AC-2: a limit end with no reading keeps it)
+            u = a.until if a.until is not None else c.now + cooldown_of(a.profile)
+            en["cooldown_until"] = max(u, en.get("cooldown_until") or 0)
     elif a.command == "provider":
         if a.cap is not None:
             en["provider_cap_usd"] = a.cap
@@ -565,6 +668,7 @@ def run(a, now, state):
     except OSError:
         pass   # a state folder that cannot be made: nothing is locked or written, and a metered profile starts nothing
     readings = usage.readings(state, now) if usage is not None else {}
+    bud, bud_err = read_budget(budget_file())   # MONTHLY_USD, or why the file cannot be used (T08-AC-1)
     fd = lock(state)
     try:
         led, writable, acct = accounting(state, fd)
@@ -572,7 +676,7 @@ def run(a, now, state):
             now=now, state=state, led=led, acct=acct, readings=readings, gap=start_gap(),
             lim5=float(os.environ.get("USAGE_5H_LIMIT", "0.90")),
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
-            pace7=os.environ.get("USAGE_7D_PACE") == "1")
+            pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err)
         if a.command == "select":
             return select(a, c, writable, state), 0
         return None, change(a, c, writable, state)

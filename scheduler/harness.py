@@ -28,6 +28,16 @@ name that is no backend is claude-code) is not the selected profile's backend (S
 never refused): a conversation is never resumed under another harness. exec-resume keeps the folder's backend (S25 D6).
 Codex (S26 Changes 8): with NOODLEBOT_MODELS and NOODLEBOT_MODEL_ROLE set, its start, resume and exec forms get the role's
 effort and, as model, the profile's MODEL_<TIER> key for its tier (models.role_pair); a bad key or copy exits 2 before codex.
+S32 (routed sessions): a state folder with route.json (the router's pick, which the loop writes for a start under a version 2
+policy: name, pool, harness, model = the catalog's model id, tier, effort, rung) starts and resumes on that route. The backend
+gets the route's model and effort as the keyword arguments model and effort, when it takes them: Claude Code runs with
+--model <id> --effort <effort> in place of the S23 role pair, Codex with its --model and model_reasoning_effort, and the fake
+harness logs them. A route.json with no model or effort exits 2 before anything runs. start copies route.json to
+<state-dir>/route.start.json before the agent runs (written under a temporary name and renamed over the old file; a start
+with no route.json removes an older copy). A resume, by the CLI op or by exec-resume (the form run-session.sh runs), whose
+route.json differs from route.start.json in model, pool or effort, or has no readable route.json to compare with, writes one
+line on stderr, runs no command and exits 2 (S19's fresh restart then runs). With no route.start.json, a resume takes
+route.json's route when there is one, else the S23 argv.
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
   harness.py start --read-only <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>   (S16: read-only)
@@ -44,6 +54,8 @@ effort and, as model, the profile's MODEL_<TIER> key for its tier (models.role_p
   harness.py match-pattern <unit>                      (matches as a grep -E pattern; exit 1: the backend has none)
   harness.py preflight                                 (exit 2 when the selected profile cannot run, else 1)
   harness.py profile                                   (the resolved inference profile name, exit 2 when it cannot run)
+  harness.py credential-path <profile>                 (S19: the claude-code reader's credential file of a profile: its path,
+                                                       the file not read; exit 1 when none or unreadable)
   harness.py events [--no-write] <state-dir>           (the state folder's backend; --no-write: translate in memory, no file)
   harness.py capabilities
   harness.py log-stat <state-dir>                      (the state folder's backend: the raw log as one JSON object)
@@ -232,14 +244,99 @@ def _scrub_env():
                 os.environ.pop(var, None)
 
 
-def _session_kwargs(be):
+# S32: a route file names the session's model id, pool and effort. route.json is the pick for the session's current start (the
+# loop writes it under a version 2 policy); route.start.json is a copy of it made when the conversation started.
+def _route_key(path):
+    """(model, pool, effort) of the route file at path, or None when it is missing or is no JSON object with a non-empty model
+    and effort (the pool is read as it is: None when absent). No value is printed."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            route = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(route, dict) or not all(isinstance(route.get(k), str) and route.get(k) for k in ("model", "effort")):
+        return None
+    return route["model"], route.get("pool"), route["effort"]
+
+
+def _takes_route(be):
+    """Whether the backend takes a route's model and effort as keyword arguments (S32): its start, its resume and, when it has
+    one, its command (the exec forms) name both."""
+    for op in ("start", "resume", "command"):
+        fn = getattr(be, op, None)
+        if fn is not None:
+            code = fn.__code__
+            params = code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
+            if "model" not in params or "effort" not in params:
+                return False
+    return True
+
+
+def _route_kwargs(be, state_dir):
+    """S32: {"model": <id>, "effort": <effort>} of the state folder's route.json, the keyword arguments of the session's start
+    or resume. A route.json that names no model and effort, or a backend that takes no route, exits 2 (_refuse): a routed
+    session runs on its route or not at all."""
+    route = _route_key(os.path.join(state_dir, "route.json"))
+    if route is None:
+        _refuse("the session's route.json names no model and effort")
+    if not _takes_route(be):
+        _refuse("harness %s takes no route (its start, resume or command takes no model and effort)" % be.NAME)
+    return {"model": route[0], "effort": route[2]}
+
+
+def route_refusal(state_dir):
+    """S32: the message when a resume must not run on this route: the route.json in the state folder differs from
+    route.start.json (the route the conversation started on) in model, pool or effort. A route.start.json that cannot be
+    read, or a route.json that is missing or unreadable, differs from it. None when the resume may run: no route.start.json
+    (a conversation with no recorded route), or the same route. The message names no value."""
+    if not state_dir or not os.path.exists(os.path.join(state_dir, "route.start.json")):
+        return None
+    recorded = _route_key(os.path.join(state_dir, "route.start.json"))
+    if recorded is not None and recorded == _route_key(os.path.join(state_dir, "route.json")):
+        return None
+    return ("harness.py: resume refused: the session's route differs from the route it started on (model, pool or effort); "
+            "no command was run")
+
+
+def _copy_route(state_dir):
+    """S32: <state-dir>/route.start.json becomes a copy of route.json, written under a temporary name and renamed over the old
+    file. With no route.json the old copy is removed: the conversation that starts now has the route it starts on, and none when
+    it has none. A failure is said on stderr and survived."""
+    if not state_dir:
+        return
+    src, dst = os.path.join(state_dir, "route.json"), os.path.join(state_dir, "route.start.json")
+    try:
+        if not os.path.exists(src):
+            if os.path.lexists(dst):
+                os.remove(dst)
+            return
+        with open(src, "rb") as f:
+            data = f.read()
+        tmp = "%s.%d.tmp" % (dst, os.getpid())
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, dst)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except OSError as e:
+        sys.stderr.write("harness.py: cannot record the route in %s: %s\n" % (state_dir, e.strerror or e))
+
+
+def _session_kwargs(be, state_dir=None):
     """S26 Changes 8: the keyword arguments that give a Codex session its role's model and effort; {} for any other case.
+    S32: a state folder with a route.json gives the route's model and effort instead, for any backend (_route_kwargs).
     With the codex backend and both NOODLEBOT_MODELS (the session's policy copy) and NOODLEBOT_MODEL_ROLE set, the role's
     pair comes from models.role_pair, and the model is the selected profile's MODEL_<TIER> key. The profile's name and file
     are read here, before _codex_profile names codex. A missing or empty key, a copy that cannot be used, a role without a
     pair, and a key that holds a tier alias or a claude- id, exit 2 through _refuse: the message names the kind of problem,
     never a value, and codex does not run. A profile that is not a codex one maps no GPT model, so its file is not read; a
     codex backend that refuses the profile name is left to refuse it."""
+    if state_dir and os.path.exists(os.path.join(state_dir, "route.json")):
+        return _route_kwargs(be, state_dir)
     if be.NAME != "codex":
         return {}
     path, role = os.environ.get("NOODLEBOT_MODELS"), os.environ.get("NOODLEBOT_MODEL_ROLE")
@@ -341,19 +438,25 @@ def start(worktree, state_dir, prompt, system_prompt, plugin, read_only=False):
     be = backend(check=True)
     if read_only and not _has_read_only_start(be):
         return _refuse_read_only(be)
-    kw = _session_kwargs(be)   # S26 Changes 8, before _codex_profile names codex for the profile's name and file
+    kw = _session_kwargs(be, state_dir)   # S26 Changes 8, before _codex_profile names codex for the profile's name and file
     if read_only:
         kw["read_only"] = True
+    _copy_route(state_dir)   # S32: the conversation that starts now is on this start's route (none when it has none)
     with _codex_profile(_names_codex(be)):
         return be.start(worktree, state_dir, prompt, system_prompt, plugin, **kw)
 
 
 def resume(worktree, state_dir, session_id, prompt):
     """The state folder's backend resumes (S25 D6). The CLI op refuses a folder that records another harness
-    (resume_refusal); the exec form that run-session.sh runs does not."""
+    (resume_refusal); the exec form that run-session.sh runs does not. A resume on a route other than the conversation's runs
+    no command and exits 2 (S32, route_refusal), in both forms."""
+    msg = route_refusal(state_dir)
+    if msg:
+        sys.stderr.write(msg + "\n")
+        return 2
     _scrub_env()
     be = state_backend(state_dir)
-    kw = _session_kwargs(be)   # S26 Changes 8, as start() does
+    kw = _session_kwargs(be, state_dir)   # S26 Changes 8, as start() does; S32: the route's model and effort
     with _codex_profile(_names_codex(be)):
         return be.resume(worktree, state_dir, session_id, prompt, **kw)
 
@@ -405,6 +508,13 @@ def roles_capable():
     roles_capable() has them. Not a line of capabilities(): the S08 tests pin those lists."""
     be = backend()
     return bool(be.roles_capable()) if hasattr(be, "roles_capable") else True
+
+
+def credential_path(name):
+    """S19: the credential file of profile <name> through the claude-code reader, whatever the selected backend (the loop
+    asks it with SCHED_HARNESS=claude-code, as its profile check does): the path, None for AUTH=none. The reader's
+    ProfileError propagates."""
+    return _load("claude-code").credential_path(name)
 
 
 def events(state_dir, write=True, types=None):
@@ -479,12 +589,19 @@ def main(argv):
         if read_only and not _has_read_only_start(be):
             return _refuse_read_only(be)
         if not hasattr(be, "command"):
-            if real == "resume" and len(a) == 4:   # the folder's backend resumes here: the refusal is the CLI op's
+            if real == "resume" and len(a) == 4:   # the folder's backend resumes here (its refusals are resume()'s)
                 return int(resume(*a))
             return main([real] + (["--read-only"] if read_only else []) + a)
+        state = a[1] if len(a) > 1 else ""   # the state folder (S32: its route); a malformed call reaches the backend as before
+        if real == "resume":   # S32: a resume on another route than the conversation's runs no command
+            msg = route_refusal(state)
+            if msg:
+                sys.stderr.write(msg + "\n")
+                return 2
+        sdir = os.path.abspath(state) if real == "start" and state else ""   # S32: named before the chdir below
         _scrub_env()
         on = _names_codex(be)
-        kw = _session_kwargs(be)   # S26 Changes 8: the session's model and effort, read before _codex_profile names codex
+        kw = _session_kwargs(be, state)   # S26 Changes 8 (S32: the route first): the session's model and effort, before codex
         if read_only:
             kw["read_only"] = True   # S16-AC-3
         with _codex_profile(on) as saved:
@@ -502,6 +619,8 @@ def main(argv):
             os.chdir(cwd)
             fd = os.open(os.devnull, os.O_RDONLY)
             os.dup2(fd, 0)
+            if sdir:
+                _copy_route(sdir)   # S32: the conversation starts on its route, as the agent replaces this process
             os.execvpe(argv[0], argv, env)
         except OSError as e:
             sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e))
@@ -574,6 +693,16 @@ def main(argv):
         return 0 if roles_capable() else 1
     if op == "name" and not a:
         print(backend().NAME)
+        return 0
+    if op == "credential-path" and len(a) == 1:
+        try:
+            path = credential_path(a[0])
+        except Exception as e:   # the reader's reason: it names the profile file, never a credential's text
+            sys.stderr.write("%s\n" % e)
+            return 1
+        if path is None:
+            return 1
+        print(path)
         return 0
     if op == "log-stat" and len(a) == 1:
         print(json.dumps(log_stat(a[0])))
