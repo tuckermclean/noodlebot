@@ -417,6 +417,7 @@ lnote=''   # launch: the start's status-line text (the profile, or the model and
 rt_out=''   # router_call: the stdout of the last router.py call
 declare -A route_said=()   # S32: the wait line, and the router's failure, said last per unit dir (unset when the unit starts)
 declare -A role_said=()   # S33: the wait reason said last per request folder (role_wait; unset when the request starts)
+declare -A role_survived=()   # S33: the time a role session's group last survived SIGKILL (role_stop tries it again 30 s later)
 declare -A cap_said=()
 # cap_said_t holds one entry per distinct line: a small set per profile and reason, so it has no prune (an unset of a line's text would evaluate it as a subscript)
 declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
@@ -2332,9 +2333,10 @@ role_end() {
 }
 # role_refused <request dir>: S33-AC-5: the request's role session ended on its route's model refusal (role_end asked). router.py refused holds that
 # model for its pool's COOLDOWN and writes the refusal at the route's rung to the request's refused file, which role_serve excludes at that rung. The
-# route goes into routes.json with outcome refused, its claim is settled, and route.json and profile go: the request has no route, so the next tick's
-# role_serve picks another model of the same rung for a fresh session. Its rung never changes, no result is written and no start of the unit is used.
-# Returns 1 when the route cannot be read or the refusal cannot be recorded: the end is then a failed one, as before.
+# route goes into routes.json with outcome refused, route.json and profile go (no route is live once it is recorded, before its claim is settled), and
+# the claim is settled: the request has no route, so the next tick's role_serve picks another model of the same rung for a fresh session. Its rung
+# never changes, no result is written and no start of the unit is used. Returns 1 when the route cannot be read or the refusal cannot be recorded:
+# the end is then a failed one, as before.
 role_refused() {
 	local q=$1 d n nm pl
 	d=${1%/roles/*} n=${1##*/}
@@ -2344,39 +2346,45 @@ print("\t".join((str(r["name"]), str(r["pool"]))))' "$q/route.json" 2>/dev/null)
 	[ -n "$nm" ] && [ -n "$pl" ] || return 1
 	router_call refused --state "$q" --catalog "$HOME/.config/noodlebot/catalog.json" >/dev/null || return 1
 	role_finish "$q" '' refused || return 1
+	rm -f "$q/route.json" "$q/profile"   # the route is gone before its claim is settled: a crash after this leaves the claim unsettled; one between the record above and this line repeats it (a few ms)
 	cap_end "$q" "$pl" "$q"
-	rm -f "$q/route.json" "$q/profile"
 	role_put "$q/status" "waiting: restarting after a refusal"
 	say "${saw:+$saw; }$(task_name "$d"): role request $n: model $nm on pool $pl refused, it restarts on another model of its rung"
 }
-# role_stop <request dir>: S33-AC-5: the unit's session has ended, so the request is stopped. A running role session (session.pid names a live
-# run-session.sh) is stopped as a unit's session is (stop_group: its process group, TERM and then KILL), and the route it runs on (route.json) is
-# recorded with outcome stopped. A request that waits has no route of its own; its routes.json (the refused routes) stays in its result. result.json
-# says stopped (role_finish, written last of the files), and the claim of the route is settled after it (cap_end, as role_end does). A group that
-# survives SIGKILL is left for the next tick, which stops it again.
+# role_stop <request dir>: S33-AC-5: the unit's session has ended, so the request is stopped. Its stopping file goes first: role_tick stops a request with
+# one at each tick until its result is written, so a stop that did not finish (its kill, or its result) is finished at the next tick, never taken for a
+# role session's end. A running role session (session.pid names a live run-session.sh) is stopped as a unit's session is (stop_group: its process group,
+# TERM and then KILL), and the route it runs on (route.json) is recorded with outcome stopped. A request that waits has no route of its own; its
+# routes.json (the refused routes) stays in its result. result.json says stopped (role_finish, written last of the files), then session.pid goes, the
+# claim of the route is settled (cap_end, as role_end does), and the stopping file goes. A group that survives SIGKILL is tried again 30 s later, and its line is
+# said once per 10 minutes (note, as a unit's survivor's is).
 role_stop() {
 	local q=$1 d n p ro='' pool
 	d=${1%/roles/*} n=${1##*/}
+	role_put "$q/stopping" "its unit's session has ended" || { say "${saw:+$saw; }$(task_name "$d"): role request $n: its stop cannot be written, it is tried again at the next tick"; return 1; }
 	p=$(cat "$q/session.pid" 2>/dev/null)
 	if [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && role_live "$q"; then
-		stop_group "$p" || { say "${saw:+$saw; }$(task_name "$d"): role request $n: its role session (pid $p) survived SIGKILL, it is stopped again at the next tick"; return 1; }
+		[ $(( $(date +%s) - ${role_survived[$q]:-0} )) -ge 30 ] || return 1
+		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session (pid $p) survived SIGKILL, it is stopped again at the next tick"; return 1; }
 	fi
-	rm -f "$q/session.pid"
 	[ -e "$q/route.json" ] && ro=stopped
 	pool=$(cat "$q/profile" 2>/dev/null)
 	if ! role_finish "$q" stopped "$ro"; then
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is stopped again at the next tick"
 		return 1
 	fi
+	rm -f "$q/session.pid"
 	[ -z "$ro" ] || cap_end "$q" "${pool:-anthropic}" "$q"
-	unset "role_said[$q]"
+	rm -f "$q/stopping"
+	unset "role_said[$q]" "role_survived[$q]"
 	say "${saw:+$saw; }$(task_name "$d"): role request $n stopped: its unit's session has ended"
 }
 # role_tick: S33's pass of each tick. It is not held by the start hold for its stops and ends: a request whose role session runs while its unit's
 # session has ended is stopped (role_stop); a request whose role session is gone is ended (role_end: its result, or the restart after a refusal,
 # which the next tick serves); a request with no route and no session of a unit whose session has ended is stopped (role_stop). A unit's liveness is
-# read from its folder (session.pid), never from memory, so a restarted loop stops them too. A request with no route of a live unit is served
-# (role_serve) unless the start hold stands (the throttle, the disk hold) or the routed starts are off (route_on). A request that has a result is done.
+# read from its folder (session.pid), never from memory, so a restarted loop stops them too. A request with a stopping file is stopped again, under
+# any unit state, until its result is written. A request with no route of a live unit is served (role_serve) unless the start hold stands (the
+# throttle, the disk hold) or the routed starts are off (route_on). A request that has a result is done.
 role_tick() {
 	local rf q d id p live
 	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json; do
@@ -2385,6 +2393,7 @@ role_tick() {
 		[ -e "$q/result.json" ] && continue
 		live=0 p=$(cat "$d/session.pid" 2>/dev/null)
 		[ -n "$p" ] && alive "$p" "$id" && live=1
+		[ -e "$q/stopping" ] && { role_stop "$q"; continue; }   # a stop that did not finish (its kill or its result) is finished, whatever the unit's state
 		if [ -s "$q/session.pid" ] && role_live "$q"; then
 			[ "$live" = 1 ] || role_stop "$q"
 			continue
