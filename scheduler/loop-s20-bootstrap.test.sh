@@ -96,7 +96,9 @@ world ctl
 ok "S20-AC-10: setup: the persisted Claude window is rejected and holds a run with no profile" grep -q '^hold: five-hour window rejected' "$S20/boot/claude-usage.out"
 run boot SCHED_SCOPE_ISSUES=319
 run ctl SCHED_RAMP=0   # the control only shows the world is live: no start queue, so it takes seconds
-DL=$(($(date +%s) + 20))
+# One deadline for B01's and B02's starts and the control's. B02 starts one start gap (SCHED_RAMP=1) after B01, 15-16 s
+# after the loop start under load, so 60 s leaves room for a late B01. A wait ends once its recorded call exists: only a late start reaches the bound; a missing start still fails its check at the bound.
+DL=$(($(date +%s) + 60))
 dl() { local left=$((DL - $(date +%s))); [ "$left" -ge 0 ] || left=0; wait_until "$left" "$@"; }
 
 for n in B01 B02; do

@@ -212,6 +212,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `MONTHLY_USD` | none | Not a profile key: the owner's monthly budget for every metered profile together, in the file `~/.config/noodlebot/budget` (`MONTHLY_USD=<amount>`); see the paragraph below the table. Only the owner sets or raises it. |
 | `MAX_SESSIONS` | none | Profile key: the most sessions running under the profile at once, across every repository. |
 | `COOLDOWN` | `300` | Profile key: seconds the profile stays out of use after a `rate`, `network`, `server` or `timeout` provider error that gives no `Retry-After`, after a start timeout or a hang, and after a hard limit whose reset is unknown ([Failover and recovery](#failover-and-recovery)). |
+| `QUALIFIED` | unset (unqualified) | Profile key, for the [local profile](#local-inference): `1` marks it qualified, which is set only after the owner accepts its recorded real workload. Any other value, or none, leaves it unqualified: infrastructure support, not the independence baseline. |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
 | label `noodlebot-priority` | none | Not a variable: the owner's label on an issue orders that issue's units (triage, nodes, feedback, updates) ahead of the others, and they respect the throttle: while it holds for any reason (the 5-hour projection, the 7-day pace, or a rejected window) they wait, with one status line per wait. The API mark does the same. With `SCHED_RAMP=0` priority changes nothing. |
 | label `noodlebot-priority-no-throttle` | none | Not a variable: the owner's override. It lets that issue's units start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace), ahead of the `noodlebot-priority` ones. It passes the soft holds only, never a hard hold (a rejected window, the 5-hour `allowed_warning` hold, or an unknown reading), `SCHED_MAX` or the machine budget. Create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`. |
@@ -316,6 +317,43 @@ a session already running is never cut off, though it may spend more than its re
 is a different number, recorded beside the budget with `scheduler/capacity.py provider --profile <name> --cap <usd>` (or
 `--balance <usd>` for the balance); a cap or balance below the admission budget makes the profile ineligible. The provider's
 own limit is the only hard one, and the report and `scheduler/status.sh` label which of the two numbers is which.
+
+## Local inference
+
+A local Anthropic-compatible inference server, on this machine or one the owner runs, can be a profile like the ones in
+[Inference profiles](#inference-profiles). Its sessions go through the existing Claude Code backend, with no commercial
+quota behind them. The profile stays off until the owner enables it: it is not in `SCHED_PROFILES` by default. The owner
+adds `local` to that comma-separated list to enable it; failover tries the listed profiles in order, so the position of
+`local` is the owner's choice.
+
+Its file is `~/.config/noodlebot/profiles/local` (mode 0600), with the keys of the profile table above:
+
+    # ~/.config/noodlebot/profiles/local (mode 0600)
+    BASE_URL=http://127.0.0.1:<port>
+    AUTH=none
+    MODEL=<the server's model>
+    MODEL_HAIKU=<the server's model>
+    MODEL_SONNET=<the server's model>
+    MODEL_OPUS=<the server's model>
+    METERED=0
+
+`BASE_URL` is the endpoint: an Anthropic-compatible one, reachable on this machine. `AUTH=none` sends no credential, for a
+server that checks none. `AUTH=api-key` with a `TOKEN_FILE` sends a local key from a file outside any repository instead.
+`MODEL`, `MODEL_HAIKU`, `MODEL_SONNET` and `MODEL_OPUS` name the server's models; a missing tier alias falls back to
+`MODEL`. `METERED=0` says the profile bills nothing, so no admission budget holds it. Leave `HARNESS` unset, so its sessions
+use the existing `claude-code` harness; no separate backend exists for the profile.
+
+`AUTH=none` means that any process that can reach the endpoint can use it, with no login. Bind `BASE_URL` to this machine
+(the loopback address `127.0.0.1`), not to a network address, unless the owner means to share the server.
+
+`QUALIFIED` says whether the profile counts as the independence baseline. Leave it unset until a recorded real workload has
+run on the local endpoint: one real node on a scratch repository, built test-first with tools and ending in its PR.
+`QUALIFIED=1` is set only after the owner accepts that record. Until then the profile is unqualified.
+
+An unqualified profile is infrastructure support: it may be configured for manual use, but it is not the independence
+baseline, and the operational definition of inference independence is not met by it. The status issue's Usage section and
+`scheduler/status.sh` show `local: qualified` or `local: unqualified`, and show no local line while the profile file does
+not exist.
 
 ## Failover and recovery
 
@@ -428,6 +466,146 @@ and once they are used the unit is `FAILED`.
 To check the file by hand, run `python3 -I scheduler/models.py check ~/.config/noodlebot/models.json` (add
 `--profile NAME` to check the tiers against a profile). It prints `OK` and exits 0, or one line per problem and exits 1; it
 exits 2 when the file cannot be read.
+
+Version 2 lets the owner name tiers instead of models. A file says `"version": 2`, and each role holds a ladder of
+rungs, `{"ladder": [...]}`: the roles `orchestrator`, `triage`, `pickup`, `tester`, `slice_reviewer`,
+`final_reviewer` and `implementer` as in version 1, and the role `difficult`, for a problem that a role's own ladder
+did not resolve. Each role is required, and no other key is allowed at any level, as in version 1. Version 1 files
+are unchanged: they are checked as described above.
+
+Each rung is `{"tiers": [LO, HI], "effort": E}`. The tiers are a range of the catalog's tiers: integers with
+0 <= LO <= HI <= 6, a range within 0 to 6. `E` is one of `low`, `medium`, `high`, `xhigh` or `max`. A ladder is a
+non-empty list of rungs, and each rung's LO and HI are at least the previous rung's. A rung names no model, since the
+models are the catalog's: a rung with a `model` key is refused.
+
+The role `difficult` has exactly one rung: in the example below its one rung is tiers 5 to 6 with effort `high`.
+
+Here is a version 2 file. Each rung needs a catalog model that qualifies for it, so this one is valid against a
+catalog whose models include one at tier 2 with `medium` among its efforts, one at tier 4 with `high` among its
+efforts and one at tier 5 with `high` among its efforts:
+
+    {
+      "version": 2,
+      "orchestrator": {"ladder": [{"tiers": [4, 5], "effort": "high"}]},
+      "triage": {"ladder": [{"tiers": [2, 2], "effort": "medium"}]},
+      "pickup": {"ladder": [{"tiers": [2, 2], "effort": "medium"}]},
+      "tester": {"ladder": [{"tiers": [4, 5], "effort": "high"}]},
+      "slice_reviewer": {"ladder": [{"tiers": [4, 5], "effort": "high"}]},
+      "final_reviewer": {"ladder": [{"tiers": [5, 5], "effort": "high"}]},
+      "implementer": {"ladder": [{"tiers": [2, 2], "effort": "medium"}, {"tiers": [4, 4], "effort": "high"},
+                                 {"tiers": [5, 6], "effort": "high"}]},
+      "difficult": {"ladder": [{"tiers": [5, 6], "effort": "high"}]}
+    }
+
+`python3 -I scheduler/models.py check FILE --catalog CATALOG` checks a version 2 file against the catalog (see
+[Model catalog](#model-catalog)). Each rung needs at least one catalog model whose tier is in the rung's range and
+whose efforts include the rung's effort; a problem line names the role and the rung. `--profile` plays no part in a
+version 2 file, whose pools are the catalog's, so it is ignored.
+
+Without `--catalog` a version 2 file is refused: `check` exits 1, and its first line is
+`version: version 2 needs the catalog`. The loop checks the file without a catalog, so it holds a version 2 file as it
+holds an invalid one: no new session starts while the file says version 2, and the status log names that first line.
+Until S32 routes the loop's sessions, a version 2 file stops every new session.
+
+`python3 -I scheduler/models.py rung FILE --role ROLE --rung K` prints rung K of the role's ladder, counted from 0, as
+`LO HI EFFORT LENGTH`: its tiers, its effort and the number of rungs in the ladder. Past the ladder's end it exits 1
+with nothing on stdout. It checks the file's shape and needs no catalog.
+
+`python3 -I scheduler/router.py pick --policy FILE --catalog CATALOG --role ROLE --rung K` picks a model for a rung.
+Its candidates are the catalog's models that qualify: the tier is in the rung's range, the efforts include the rung's
+effort, neither the model nor its pool is excluded (`--exclude-model`, `--exclude-pool`), the pool is in `--pools` when
+that is given, and the pool's harness has each `--needs` capability.
+
+The candidates are put in order before any is asked. A subscription model comes before every metered model. Among the
+subscription models, the one whose pool's most used window is least used comes first, so the allowance with the most
+room is spent first; a pool with no reading counts as 0, and so does every pool when there is no readable capacity
+record. Metered models follow, cheapest first by blended price: the input price times the input share of `token_mix`
+plus the output price times the output share, the two shares summing to 1. A tie keeps the catalog's order.
+
+The router asks T06's selection (`capacity.py select`, with `--priority` when given, which lets a soft hold through)
+for each candidate's pool, once per pool and in that order. The first pool selected keeps T06's claim and reservation,
+and its candidate is the pick; no other pool is asked, so the chosen pool alone holds the claim. A pool the selection
+refuses is passed over: its other candidates are refused with the same reason, and the router asks the next candidate.
+The reasons are `capacity.py`'s, such as a soft hold, `MAX_SESSIONS`, the admission budget or a cooldown.
+
+The pick prints one JSON object with `name`, `pool`, `harness`, `model`, `tier`, `effort` and `rung`, and exits 0.
+With no pool selected it prints `none`, then one line per qualified candidate with its outcome, takes no claim and
+exits 1. A bad argument or file exits 2 with a message. Each decision, a pick or `none`, appends one line to
+`$NOODLEBOT_DATA/state/routes.jsonl`: the time, the unit (from `--unit`, as `KIND/ID`), the role, the rung, its tiers
+and effort, each candidate's order key and outcome, and the pick. Nothing starts on the pick yet: S32 has the loop's
+sessions use it.
+
+## Model catalog
+
+The owner lists the models the machine may run in one file, `~/.config/noodlebot/catalog.json`: for each model its pool,
+its model id, the reasoning efforts it supports, its tier and its cost. Without that file nothing changes: every session
+starts with the argv and environment it had before.
+
+A valid file has one subscription model on the built-in `anthropic` pool and one metered model on the pool `deepseek`, a
+profile file (see [Inference profiles](#inference-profiles)) with `METERED=1` added to the one shown there. The prices are
+examples:
+
+    {
+      "version": 1,
+      "models": [
+        {"name": "opus", "pool": "anthropic", "model": "claude-opus-5-5",
+         "efforts": ["high", "max"], "tier": 3, "cost": "subscription"},
+        {"name": "flash", "pool": "deepseek", "model": "deepseek-flash[1m]",
+         "efforts": ["medium", "high"], "tier": 1,
+         "cost": {"input_usd_per_mtok": 0.5, "output_usd_per_mtok": 2}}
+      ],
+      "token_mix": {"input": 3, "output": 1}
+    }
+
+Each model is an object with exactly six keys, all required, and the file allows no other key at any level. The keys:
+
+| Key | What it is |
+|---|---|
+| `version` | must be the number `1` |
+| `models` | a non-empty list of model objects |
+| `name` | a label of one printable word with no spaces, unique in the file |
+| `pool` | the name of an inference profile: `anthropic`, `codex`, or a profile file under `~/.config/noodlebot/profiles/` |
+| `model` | the model id, one printable word with no spaces, that the pool's harness is given |
+| `efforts` | a non-empty list of distinct reasoning efforts, each `low`, `medium`, `high`, `xhigh` or `max` |
+| `tier` | an integer from 0 to 6 |
+| `cost` | `"subscription"`, or an object with `input_usd_per_mtok` and `output_usd_per_mtok` (see below) |
+| `token_mix` | `{"input": n, "output": n}`, required when any model's cost is metered (see below) |
+| `input_usd_per_mtok`, `output_usd_per_mtok` | the two prices of a metered cost: non-negative numbers, in USD per million tokens |
+| `input`, `output` | the two numbers of `token_mix`: non-negative, not both 0 |
+
+`cost` is either the string `"subscription"`, for a model under a subscription, or an object with the two prices of a
+metered model, `input_usd_per_mtok` and `output_usd_per_mtok`, in USD per million tokens of input and output. A metered
+cost is allowed only on a pool whose profile sets `METERED=1` (the pool bills each call), and a subscription only on one
+that does not. The check's problem line names the model and its pool when either is wrong.
+
+`token_mix` is the share of input and output tokens that a metered price is weighed by: two non-negative numbers, not both
+0, read as a ratio, so `3` and `1` weigh input three parts to one part output. It is required when any model's cost is
+metered.
+
+The tiers 0 to 6 are the owner's provisional ranking of the models, and the owner may change any model's tier. Nothing in
+the code names a model's tier.
+
+A `pool` is an inference profile (see [Inference profiles](#inference-profiles)): the built-in `anthropic` or `codex`, or a
+profile file. Several models may share one pool. A model's harness is its pool's: the profile's `HARNESS` key, else
+`SCHED_HARNESS` (`claude-code` by default), and `codex` for the built-in `codex` pool. It is never a key of the catalog, so
+it cannot disagree with its pool.
+
+`python3 -I scheduler/catalog.py check ~/.config/noodlebot/catalog.json` prints `OK` and exits 0, or one line per problem,
+each starting with its key path (such as `models[1].tier`), and exits 1; it exits 2 when the file cannot be read.
+`python3 -I scheduler/catalog.py list ~/.config/noodlebot/catalog.json` prints one line per model with its name, pool,
+harness, model id, tier, efforts and cost; `--json` prints the same fields as one JSON list. A list of an invalid file
+prints the check's problem lines and exits 1.
+
+The loop checks the file at the start of every tick, right after the model policy check and before any start. While the
+file is invalid, or cannot be read (a folder, a FIFO, no permission), no new session starts, of any kind the model policy
+holds back (a node, follow-up, triage, update, feedback, adopt, resume or pickup run). Running sessions go on. A check that
+does not finish within 10 seconds holds the tick the same way.
+
+The status log gets one line that names the file and its first problem, said once for each change of that problem. Once the
+owner fixes the file, the next tick starts the waiting work.
+
+Nothing reads the catalog to choose a model yet: the router that S31 adds will do that. Until then a valid catalog changes
+no session.
 
 ## Work scope
 
