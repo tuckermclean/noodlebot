@@ -368,6 +368,10 @@ TESTS = \
 	scheduler/loop-m06-resume.test.sh \
 	scheduler/loop-m06-prio.test.sh \
 	scheduler/loop-m06-housekeep.test.sh \
+	scheduler/loop-independence-failover.test.sh \
+	scheduler/loop-independence-state.test.sh \
+	scheduler/loop-independence-scope.test.sh \
+	scheduler/loop-independence-preserve.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 
