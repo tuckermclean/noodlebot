@@ -309,6 +309,7 @@ TESTS = \
 	scheduler/loop-s28.test.sh \
 	scheduler/loop-s28b.test.sh \
 	scheduler/loop-s28c.test.sh \
+	scheduler/loop-s28d.test.sh \
 	scheduler/loop-s21.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
