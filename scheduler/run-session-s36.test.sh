@@ -87,3 +87,28 @@ echo "== S36-AC-5: a normal git worktree is checked"
 [ ! -e "$c/wt/src/app.c" ] && [ -z "$(git -C "$c/wt" status --porcelain --ignored 2>/dev/null)" ] && pass "S36-AC-5 (c): the written file src/app.c is gone, the worktree is clean" \
 	|| fail "S36-AC-5 (c): the written file src/app.c is gone, the worktree is clean"
 [ "$fails" = 0 ] || exit 1
+
+# ---- S36 slice 5 (the whole-node review, finding 6)
+#   d  a role session whose worktree is a plain folder INSIDE a parent git repository (the repository's top folder is not the worktree) is treated
+#      as non-git, like b: the session runs (the harness started, exit 0, session.rc 0), one stderr line says `no git repository`, and the parent
+#      repository is untouched: HEAD, the index and its files as they were, and no `snapshot` folder anywhere (the state folder's included)
+mk dp/role plain
+dp=$tmp/dp
+git init -q -b main "$dp" && printf 'parent\n' >"$dp/p.txt" && git -C "$dp" add p.txt && $G -C "$dp" commit -q -m init || exit 1
+d_head=$(git -C "$dp" rev-parse HEAD) d_idx=$(git -C "$dp" write-tree)
+rs dp/role
+d=$dp/role
+
+echo "== S36-AC-5 (slice 5): a plain folder inside a parent repository is no git worktree"
+[ "$(git -C "$d/wt" rev-parse --show-toplevel 2>/dev/null)" = "$dp" ] && [ ! -e "$d/wt/.git" ] && pass "S36-AC-5 (d): setup: the worktree is a plain folder inside the parent repository" \
+	|| fail "S36-AC-5 (d): setup: the worktree is a plain folder inside the parent repository"
+[ "$(cat "$d/exit" 2>/dev/null)" = 0 ] && [ "$(cat "$d/st/session.rc" 2>/dev/null)" = 0 ] && [ -s "$d/harness.log" ] && pass "S36-AC-5 (d): the session runs to its end (exit 0, session.rc 0, the harness started)" \
+	|| fail "S36-AC-5 (d): the session runs to its end (exit 0, session.rc 0, the harness started) (exit $(cat "$d/exit" 2>/dev/null), rc $(cat "$d/st/session.rc" 2>/dev/null))"
+[ "$(grep -c 'no git repository' "$d/err" 2>/dev/null)" = 1 ] && pass "S36-AC-5 (d): one stderr line says 'no git repository'" \
+	|| fail "S36-AC-5 (d): one stderr line says 'no git repository' ($(grep -c 'no git repository' "$d/err" 2>/dev/null): $(head -n 3 "$d/err" 2>/dev/null | tr '\n' '|'))"
+[ -z "$(find "$tmp/dp" -name snapshot 2>/dev/null)" ] && [ ! -e "$d/st/violation" ] && pass "S36-AC-5 (d): no snapshot folder is made and no violation is recorded" \
+	|| fail "S36-AC-5 (d): no snapshot folder is made and no violation is recorded ($(find "$tmp/dp" -name snapshot 2>/dev/null))"
+[ "$(git -C "$dp" rev-parse HEAD)" = "$d_head" ] && [ "$(git -C "$dp" write-tree)" = "$d_idx" ] && [ "$(cat "$dp/p.txt")" = parent ] && git -C "$dp" diff --quiet && git -C "$dp" diff --cached --quiet \
+	&& pass "S36-AC-5 (d): the parent repository is untouched (HEAD, index and its file as they were)" \
+	|| fail "S36-AC-5 (d): the parent repository is untouched (HEAD, index and its file as they were)"
+[ "$fails" = 0 ] || exit 1
