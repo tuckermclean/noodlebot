@@ -7,7 +7,7 @@
 **Owns:** in `scheduler/capacity.py`, the `--kind` option of `select` (a profile whose harness lacks `roles` is not
 eligible for a role-dispatching session kind) and its reason; in `scheduler/loop.sh`, the session kind each selection
 passes and the wait of a unit no profile runs (no turn, no start, one status line per streak); in `scheduler/unattended-triage.md`, the profile-switch block of its resume section (as `scheduler/unattended.md` has
-one, S19-AC-4), so that a triage restarted on another profile is told so; `scheduler/capacity-s28.test.sh` (new), `scheduler/loop-s28.test.sh` (new) and their lines in the `Makefile`'s
+one, S19-AC-4), so that a triage restarted on another profile is told so; `scheduler/capacity-s28.test.sh` (new), `scheduler/loop-s28.test.sh` (new), `scheduler/loop-s28b.test.sh` (new) and their lines in the `Makefile`'s
 `TESTS`.
 **Resolves:** #344
 
@@ -27,6 +27,9 @@ resume across providers.
   has not passed is restarted fresh on `codex` (`codex exec`, no resume of either harness) in the same state folder, and
   its rendered resume section names both profiles; a ready node meanwhile does not start (no start used, no turn, no
   FAILED) and one status-log line per streak says no eligible profile runs it.
+- `scheduler/loop-s28b.test.sh` (new), the same fixtures, kept apart so that `loop-s28.test.sh` stays within its time budget: an idle
+  node session on a profile at its session cap is resumed with `SCHED_PROFILES=work,codex` as it is without `codex`, and a
+  ready node takes no turn and starts nothing while the only free profile lacks `roles` and the other is held softly.
 
 ## Changes
 1. **The kind in the selection.** The loop passes each start's session kind (node, follow-up, update, feedback, triage,
@@ -39,7 +42,7 @@ resume across providers.
 
 ## Gate
 - **S28-AC-1** — `capacity.py select --profiles codex,anthropic --kind node` prints `anthropic` with the reason that harness codex lacks roles, `--kind triage` prints `codex`, a profile whose harness has `roles` is selected for every kind, and without `--kind` the selection is unchanged. *Verify:* `sh scheduler/capacity-s28.test.sh`.
-- **S28-AC-2** — With `SCHED_PROFILES=anthropic,codex` and `anthropic` held, an idle issue triage is restarted fresh on `codex` in the same state folder with no resume of either harness and a resume section naming both profiles, while a ready node starts nothing (no start, no turn, no FAILED) and the status log says once per streak why. *Verify:* `sh scheduler/loop-s28.test.sh`.
+- **S28-AC-2** — With `SCHED_PROFILES=anthropic,codex` and `anthropic` held, an idle issue triage is restarted fresh on `codex` in the same state folder with no resume of either harness and a resume section naming both profiles, while a ready node starts nothing (no start, no turn, no FAILED) and the status log says once per streak why. *Verify:* `sh scheduler/loop-s28.test.sh` and `sh scheduler/loop-s28b.test.sh`.
 
 ## Risks
 - With `roles` off for Codex, a failover to `codex` keeps issue triage and adoption mapping moving while node builds
