@@ -112,3 +112,34 @@ echo "== S36-AC-5 (slice 5): a plain folder inside a parent repository is no git
 	&& pass "S36-AC-5 (d): the parent repository is untouched (HEAD, index and its file as they were)" \
 	|| fail "S36-AC-5 (d): the parent repository is untouched (HEAD, index and its file as they were)"
 [ "$fails" = 0 ] || exit 1
+
+# ---- S36 slice 7 (the second whole-node review, finding 3)
+#   e  a role session (its state folder holds request.json) runs its harness with PYTHONDONTWRITEBYTECODE=1: a python test it runs leaves no
+#      ignored __pycache__ folder that the result check would take for a violation
+#   f  a session with no request.json: run-session.sh does not set the variable (it is as the caller exported it: unset here)
+# The probe is a python3 shim, first on PATH, that records the variable (UNSET when absent) when its arguments name exec-start: the harness stage.
+unset PYTHONDONTWRITEBYTECODE
+mkdir -p "$tmp/pshim" || exit 1
+cat >"$tmp/pshim/python3" <<SHIM
+#!/bin/sh
+for a in "\$@"; do case \$a in exec-start) printf '%s\n' "\${PYTHONDONTWRITEBYTECODE-UNSET}" >"\$PWD/../pyvar"; break ;; esac; done
+exec "$realpy" "\$@"
+SHIM
+chmod +x "$tmp/pshim/python3"
+mk e git
+mk f git
+rm -f "$tmp/f/st/request.json"
+rs e "$tmp/pshim" &
+rs f "$tmp/pshim" &
+wait
+
+echo "== S36-AC-5 (slice 7): a role session's harness runs with PYTHONDONTWRITEBYTECODE=1"
+[ "$(cat "$tmp/e/exit" 2>/dev/null)" = 0 ] && [ -s "$tmp/e/harness.log" ] && pass "S36-AC-5 (e): setup: the role session ran (exit 0, the harness started)" \
+	|| fail "S36-AC-5 (e): setup: the role session ran (exit 0, the harness started) (exit $(cat "$tmp/e/exit" 2>/dev/null))"
+[ "$(cat "$tmp/e/pyvar" 2>/dev/null)" = 1 ] && pass "S36-AC-5 (e): the role session's harness stage sees PYTHONDONTWRITEBYTECODE=1" \
+	|| fail "S36-AC-5 (e): the role session's harness stage sees PYTHONDONTWRITEBYTECODE=1 (is: $(cat "$tmp/e/pyvar" 2>/dev/null || echo 'not recorded'))"
+[ "$(cat "$tmp/f/exit" 2>/dev/null)" = 0 ] && [ -s "$tmp/f/harness.log" ] && pass "S36-AC-5 (f): setup: the session without request.json ran (exit 0, the harness started)" \
+	|| fail "S36-AC-5 (f): setup: the session without request.json ran (exit 0, the harness started) (exit $(cat "$tmp/f/exit" 2>/dev/null))"
+[ "$(cat "$tmp/f/pyvar" 2>/dev/null)" = UNSET ] && pass "S36-AC-5 (f): a session with no request.json: PYTHONDONTWRITEBYTECODE is not set" \
+	|| fail "S36-AC-5 (f): a session with no request.json: PYTHONDONTWRITEBYTECODE is not set (is: $(cat "$tmp/f/pyvar" 2>/dev/null || echo 'not recorded'))"
+[ "$fails" = 0 ] || exit 1
