@@ -2241,7 +2241,7 @@ role_end() {
 	outcome=failed; [ "$rc" = 0 ] && outcome=ended
 	t=$(hev report "$q" 2>/dev/null) || t=''
 	if [ -n "$t" ] && printf '%s\n' "$t" >"$q/report.md.tmp" && mv -f "$q/report.md.tmp" "$q/report.md"; then rep=$q/report.md; fi
-	python3 -I -c 'import json, os, sys
+	if ! python3 -I -c 'import json, os, sys
 q, outcome, rep = sys.argv[1:4]
 try:
     with open(os.path.join(q, "route.json"), encoding="utf-8") as f:
@@ -2258,14 +2258,25 @@ except (OSError, ValueError):
 if not isinstance(routes, list):
     routes = []
 routes.append(route)
-def put(path, value):
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(json.dumps(value) + "\n")
-    os.replace(tmp, path)
-put(os.path.join(q, "routes.json"), routes)
-put(os.path.join(q, "result.json"), {"outcome": outcome, "report": rep, "routes": routes})' "$q" "$outcome" "$rep" ||
-		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written"
+files = [(os.path.join(q, "routes.json"), routes), (os.path.join(q, "result.json"), {"outcome": outcome, "report": rep, "routes": routes})]
+tmps = []
+try:
+    for path, value in files:   # both are written to temporary files first: a failed write renames nothing, so a retry adds no route
+        tmps.append(path + ".%d.tmp" % os.getpid())
+        with open(tmps[-1], "w", encoding="utf-8") as f:
+            f.write(json.dumps(value) + "\n")
+    for (path, value), tmp in zip(files, tmps):   # result.json is renamed last
+        os.replace(tmp, path)
+except OSError:
+    for tmp in tmps:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    sys.exit(1)' "$q" "$outcome" "$rep"; then
+		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, its end is tried again at the next tick"
+		return 1
+	fi
 	pool=$(cat "$q/profile" 2>/dev/null)
 	cap_end "$q" "${pool:-anthropic}" "$q"
 	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n ended (rc $rc): $outcome"
