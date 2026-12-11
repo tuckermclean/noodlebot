@@ -32,7 +32,8 @@
 # allows writes outside the repository, so a Claude implementer can rewrite the snapshot there: it is not protected there. Under Codex the
 # sandbox's writable roots keep it out of reach. The check also compares the git configuration and hooks (config, config.worktree, hooks and info
 # of the common git directory and of the worktree's own): a change is a violation, and restore puts back those that changed. The worktree's .git file (a linked
-# worktree's pointer to its git directory) is neither copied nor put back.
+# worktree's pointer to its git directory) is saved by snapshot, compared by check before any other git command, and put back by
+# restore before any other git command.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
