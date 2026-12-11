@@ -48,6 +48,8 @@ TESTS = \
 	scheduler/models-s23-secret.test.sh \
 	scheduler/models-s23-echo.test.sh \
 	scheduler/models-s26.test.sh \
+	scheduler/models-s31.test.sh \
+	scheduler/router.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
@@ -217,6 +219,7 @@ TESTS = \
 	scheduler/loop-d02.test.sh \
 	scheduler/loop-s04-unusual.test.sh \
 	scheduler/loop-g01-list.test.sh \
+	scheduler/loop-d29.test.sh \
 	scheduler/loop-g02.test.sh \
 	scheduler/loop-g02-end.test.sh \
 	scheduler/loop-g02-limit.test.sh \
@@ -277,6 +280,7 @@ TESTS = \
 	scheduler/loop-s19-stranded.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-c02.test.sh \
+	scheduler/role_runs.test.sh \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s29.test.sh \
 	scheduler/loop-s25.test.sh \
@@ -286,6 +290,7 @@ TESTS = \
 	scheduler/readme-s18.test.sh \
 	scheduler/readme-s26.test.sh \
 	scheduler/readme-s30.test.sh \
+	scheduler/readme-s31.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
@@ -330,6 +335,7 @@ TESTS = \
 	scheduler/scratch-guard.test.sh \
 	scheduler/kill-own.test.sh \
 	scheduler/run-session-s12.test.sh \
+	scheduler/run-session-c03.test.sh \
 	scheduler/loop-s12.test.sh \
 	scheduler/disk.test.sh \
 	scheduler/loop-m06-hold.test.sh \

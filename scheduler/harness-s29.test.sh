@@ -159,12 +159,13 @@ ck "S29-AC-2: scheduler/harnesses/README.md's roles paragraph no longer says rol
 	sh -c '! grep -qF "until S29'"'"'s real run shows otherwise" "$1"' sh "$hr"
 
 echo "--- S29-AC-4: the node changes no skill, agent definition or hook"
-if git -C "$root" rev-parse --git-dir >/dev/null 2>&1 && git -C "$root" rev-parse --verify -q origin/main >/dev/null 2>&1 \
-	&& git -C "$root" diff --name-only origin/main...HEAD >"$tmp/diff.out" 2>/dev/null; then
-	ck "S29-AC-4: git diff origin/main...HEAD lists nothing under plugin/skills/, plugin/agents/, plugin/hooks/, .claude/agents/" \
+s29=2867e085a0d4d0fcbdcf93405d7648f4026e4387   # S29's squash merge on main (#363)
+if git -C "$root" rev-parse --git-dir >/dev/null 2>&1 && git -C "$root" rev-parse --verify -q "$s29^{commit}" >/dev/null 2>&1 \
+	&& git -C "$root" diff --name-only "$s29^" "$s29" >"$tmp/diff.out" 2>/dev/null; then
+	ck "S29-AC-4: S29's merged commit 2867e08 lists nothing under plugin/skills/, plugin/agents/, plugin/hooks/, .claude/agents/" \
 		sh -c '! grep -E "^(plugin/skills/|plugin/agents/|plugin/hooks/|\.claude/agents/)" "$1"' sh "$tmp/diff.out"
 else
-	echo "SKIP: S29-AC-4: no git repository or no origin/main to diff against"
+	echo "SKIP: S29-AC-4: no git repository or S29's commit 2867e08 is not in its history"
 fi
 
 echo "--- S29-AC-5: the argv keeps the sandbox and a Codex session commits, merges and fetches in a loop-made linked worktree"

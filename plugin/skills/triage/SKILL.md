@@ -141,7 +141,7 @@ merges `origin/main` first.
    the intent of both sides, that the test blocks of
    different nodes share no names or state, and that no frozen test line was changed, removed or
    renamed. Its verdict is posted on the PR as `Resolution review (<verdict>)`: a comment, never an approval
-   (with `--dry-run` it goes into `result.md`, step 5, and is not posted). Nothing is pushed until the
+   (with `--dry-run` it goes into `result.md`, step 5, and is not posted). Once its verdict is judged, the session (not the reviewer) appends the resolution review's line to `out/triage/pr-<N>/role-runs.jsonl`, with `node` `null`, `pr` the PR's number and `label` the dispatch's description `pr-<N> resolution review <n>`, as the node skill's role-run record has it (`/node`, step 1). Nothing is pushed until the
    review approves. On `request_changes`, fix the findings as new commits and run one more new
    reviewer on the result. A second rejection pushes nothing: comment on the PR with the findings
    (with `--dry-run`, write them to `result.md`), run `git reset --hard origin/<branch>` (no merge commit left) and end. An
