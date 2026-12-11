@@ -90,6 +90,11 @@ From a terminal:
     watch -n 10 scheduler/nbctl.py status <owner/name>
     scheduler/nbctl.py events                # follow the events as they happen
 
+`scheduler/attempt_stats.py [--repo <owner/name>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]` prints the
+attempt figures of each model from the role-run ledgers for a date range (the last 7 days by default): the first-attempt
+pass rate, the fail rate by reason, the slices that reach attempt 4 or stop, the cost per completed slice and the
+reviewers' request-changes rate.
+
 ## Answering a question
 
 A session that needs a decision stops, and the loop posts the question as a comment on the unit's **home issue**. For
