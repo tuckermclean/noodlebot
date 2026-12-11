@@ -101,7 +101,7 @@
 # "<unit>: no-throttle start despite <reason>". With hard true or unknown it does not start and waits with the line above, until the reading is not
 # hard. With the throttle open, the priority units go ahead of the others, in priority.json's order (ready nodes are taken in that order, and the
 # queue is asked for the first priority unit alone). Only with the start queue on (SCHED_RAMP=1).
-# Pause (T09): a no-throttle unit that would start, but that SCHED_MAX or the machine budget (turn.py took exits 3) holds, pauses the loop's youngest
+# Pause (T09): a no-throttle node that would start, but that SCHED_MAX or the machine budget (turn.py took exits 3) holds, pauses the loop's youngest
 # running session that is not a no-throttle unit's (preempt.py pick; one a tick; its claude stopped as an idle session's is, its state kept): the status
 # log says "session <name> paused for no-throttle <unit> (<what was full>)". A paused unit holds its folder for every other start, and its session is
 # resumed in its own conversation (pause-resume.md; "resuming session <name> (pid <p>) paused for <unit>; start not counted") once the throttle is open
@@ -3071,10 +3071,11 @@ prio_ready() {
 
 # prio_round <saw> [place]: the throttle holds: each waiting priority unit that is not a ready node (those are the ready loop's) waits, one line
 # per streak (prio_hold), unless its home issue is at the no-throttle level under a soft hold (pstart): that one takes its start with turn.py
-# took, in priority.json's order; SCHED_MAX counts, the machine budget's exit 3 makes it wait.
+# took, in priority.json's order; SCHED_MAX counts, the machine budget's exit 3 makes it wait. A non-node unit (triage, update, adopt, fbspec,
+# fbnode, resume) that waits this way pauses no session: only a no-throttle node pauses one (the node start loop, T09).
 # With a place, only the units of issues marked before it (the ready loop calls so before a priority node); each unit once a tick.
 prio_round() {
-	local saw=$1 lim=${2:-999999} k i t a b c d e name out trc slot pz
+	local saw=$1 lim=${2:-999999} k i t a b c d e name out trc slot
 	local -a order=()
 	for k in "${!pwant[@]}"; do order+=("$(printf '%06d' "${pwant[$k]}") $k"); done
 	[ "${#order[@]}" -gt 0 ] || return 0
@@ -3090,13 +3091,11 @@ prio_round() {
 		slot=0
 		case $t in triage|adopt|fbspec) slot=1 ;; update) [ -n "$e" ] || slot=1 ;; esac
 		[ "$slot" = 0 ] || [ -z "$triaging" ] || continue
+		# T09: a non-node unit waits here and pauses no session: nt_took is asked with pausable 0 (only the node start loop pauses one)
 		if [ "$t" != resume ] && [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; then
-			# T09: the unit takes the slot of a session that is not a no-throttle unit's (nt_pause), else it waits
-			nt_pause "$k" "SCHED_MAX ($cap) sessions are running" ||
-				{ prio_wait "$k" "$name" "SCHED_MAX ($cap) sessions are running"; continue; }
+			prio_wait "$k" "$name" "SCHED_MAX ($cap) sessions are running"; continue
 		fi
-		pz=1; [ "$t" != resume ] || pz=0   # a resumed unit's session is counted already: it pauses nothing
-		nt_took "$k" "$pz"; trc=$?; out=$ntout
+		nt_took "$k" 0; trc=$?; out=$ntout
 		if [ "$trc" = 3 ]; then
 			prio_wait "$k" "$name" "$(echo "$out" | tr '\n' ' ' | sed 's/ *$//') (machine budget)"; continue
 		elif [ "$trc" != 0 ]; then
@@ -3112,7 +3111,7 @@ prio_round() {
 	return 0
 }
 
-# T09 (priority-preempt): a no-throttle unit that would start, but for SCHED_MAX or the machine budget, pauses the loop's youngest running session
+# T09 (priority-preempt): a no-throttle node that would start, but for SCHED_MAX or the machine budget, pauses the loop's youngest running session
 # that is not a no-throttle unit's, and takes its slot. nt_cands lists the candidates (the loop's own sessions, not idle by the usage limit, with a
 # session id, a profile resume_idle could resume, and a command line and worktree to resume in; never a no-throttle unit's); nt_pick chooses one
 # (preempt.py pick: the no-thrash window); nt_pause stops it as resume_idle stops an idle session, with no ended step: its records are the pause;
