@@ -199,3 +199,32 @@ ind_snap() {
 	cksum <"$w/tests/red.test.sh"
 	( cd "$w/out/node/$3" 2>/dev/null && find . -type f | sort | xargs cksum )
 }
+# ---- slice 2 (loop-independence-state.test.sh)
+#   ind_profset HOME PROFILE KEY=VALUE...   set (replace or add) those lines of a profile file of the HOME made by ind_home/ind_profiles
+#   ind_field ROOT PROFILE FIELD            the profile's FIELD of the capacity record (state/capacities.json), as sorted JSON
+#   ind_win ROOT PROFILE                    the profile's windows of the record, "<window> <status> <resetsAt>" a line (what a restart must keep)
+ind_profset() {
+	local f=$1/.config/noodlebot/profiles/$2 kv
+	shift 2
+	for kv in "$@"; do
+		grep -v "^${kv%%=*}=" "$f" >"$f.n"
+		printf '%s\n' "$kv" >>"$f.n"
+		mv "$f.n" "$f"
+	done
+}
+ind_field() {
+	python3 -I -c 'import json, sys
+try:
+    print(json.dumps(json.load(open(sys.argv[1]))["profiles"][sys.argv[2]][sys.argv[3]], sort_keys=True))
+except Exception:
+    sys.exit(1)' "$1/state/capacities.json" "$2" "$3"
+}
+ind_win() {
+	python3 -I -c 'import json, sys
+try:
+    w = json.load(open(sys.argv[1]))["profiles"][sys.argv[2]]["windows"]
+except Exception:
+    sys.exit(1)
+for k in sorted(w):
+    print(k, w[k].get("status"), w[k].get("resetsAt"))' "$1/state/capacities.json" "$2"
+}
