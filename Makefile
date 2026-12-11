@@ -217,6 +217,7 @@ TESTS = \
 	scheduler/loop-d02.test.sh \
 	scheduler/loop-s04-unusual.test.sh \
 	scheduler/loop-g01-list.test.sh \
+	scheduler/loop-d29.test.sh \
 	scheduler/loop-g02.test.sh \
 	scheduler/loop-g02-end.test.sh \
 	scheduler/loop-g02-limit.test.sh \
