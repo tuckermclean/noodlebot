@@ -38,7 +38,8 @@ never satisfies the operational definition.
     sessions through it, by S26's per-profile selection.
 - `scheduler/loop-s21.test.sh` (new), end to end with the fake harness: with the two remote profiles ineligible (one
   rejected, one in cooldown), a ready unit starts on the local profile, the start's status line names it, and the
-  capacity record counts it as running; with the local profile absent or its endpoint unreadable the unit waits.
+  capacity record counts it as running; with `local` listed in `SCHED_PROFILES` and no profile file the loop refuses to start
+  (S19: exit 2, no unit starts), and with the file unreadable the unit waits.
 - The qualification: the recorded real test-first workload in the PR (see change 2), or the owner's answer when no
   endpoint is configured.
 - `scheduler/readme-s21.test.sh` (new): the local profile section, the qualification record and rows, including the
@@ -86,7 +87,7 @@ never satisfies the operational definition.
 
 ## Gate
 - **S21-AC-1** — A `local` profile with `AUTH=none` or a local `api-key`, a `BASE_URL` on the machine, model aliases and `METERED=0` starts a session through the existing backend (the fake records the endpoint, the aliases and only the local credential, if any), the preflight accepts it with no OAuth token, and T06's selection does not hold it for spending. *Verify:* `sh scheduler/harness-s21.test.sh`.
-- **S21-AC-2** — With the remote profiles ineligible, the loop starts a ready unit on the local profile, names it in the start's status line, and counts it as running; with the local profile absent or unreadable the unit waits. *Verify:* `sh scheduler/loop-s21.test.sh`.
+- **S21-AC-2** — With the remote profiles ineligible, the loop starts a ready unit on the local profile, names it in the start's status line, and counts it as running; with the local profile absent (listed in `SCHED_PROFILES`, no profile file) the loop refuses to start (S19: exit 2, no unit starts); unreadable, the unit waits. *Verify:* `sh scheduler/loop-s21.test.sh`.
 - **S21-AC-3** — The PR carries a recorded run of one real node on a scratch repository with the local profile, completing a RED then GREEN test-first workload with tools and ending with its PR, and naming the node, endpoint, model, wall time, tokens and cost or unknown, the session log, the RED and GREEN commits, the PR and the CI result; or, with no endpoint configured, the owner's answer in `QUESTION.md`/`ANSWER.md` is the record, the profile stays off, is unqualified, and the PR says the operational definition is unmet. *Verify:* the record in the PR.
 - **S21-AC-4** — The record says whether the existing backend completed the workload; if it did not, the node adds `scheduler/harnesses/local.py`, selected by the profile's `HARNESS=local` (S26's key), the new backend passes `scheduler/harness.test.sh`'s conformance cases and the existing loop tests, and the local profile's sessions run through it; if it did, no new backend exists. *Verify:* `sh scheduler/harness-s21.test.sh` and `sh scheduler/harness.test.sh`, and the record.
 - **S21-AC-5** — The README's "Local inference" section and its Tuning rows name the endpoint, the profile, the auth, the aliases, `METERED=0`, `SCHED_PROFILES` and (when the adapter is added) `HARNESS=local`, and say the profile stays off until the owner enables it. *Verify:* `sh scheduler/readme-s21.test.sh`.
