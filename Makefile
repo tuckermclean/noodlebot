@@ -286,6 +286,7 @@ TESTS = \
 	scheduler/loop-s19-wait.test.sh \
 	scheduler/loop-s19-stranded.test.sh \
 	scheduler/harness-s25.test.sh \
+	scheduler/harness-s16.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
 	scheduler/harness-s26.test.sh \
@@ -333,6 +334,16 @@ TESTS = \
 	scheduler/forge-g11.test.sh \
 	scheduler/forge-g09.test.sh \
 	scheduler/forge-g12.test.sh \
+	scheduler/forge-s16.test.sh \
+	scheduler/reviewer.test.sh \
+	scheduler/reviewer-draft.test.sh \
+	scheduler/reviewer-prepare.test.sh \
+	scheduler/reviewer-prior.test.sh \
+	scheduler/reviewer-frozen.test.sh \
+	scheduler/reviewer-checks.test.sh \
+	scheduler/reviewer-post.test.sh \
+	scheduler/reviewer-threads.test.sh \
+	scheduler/unattended-review.test.sh \
 	scheduler/readme-g12.test.sh \
 	scheduler/quick-gate.test.sh \
 	scheduler/quiet-reads.test.sh \

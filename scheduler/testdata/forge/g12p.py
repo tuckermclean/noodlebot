@@ -59,12 +59,13 @@ SCRIPTS = {}
 READS = ("repo visibility", "repo default-branch", "repo clone-url", "repo url", "repo identities", "repo permissions",
          "pr list", "pr view", "pr comments", "pr reviews", "pr line-comments", "pr head-ref",
          "issue list", "issue view", "issue comments", "issue events", "label list",
-         "commit checks", "ci runs", "ci logs", "ci artifact")
+         "commit checks", "ci runs", "ci logs", "ci artifact", "pr threads", "ci jobs")
 ALLOW = ("pr review", "pr reply", "pr resolve-thread", "pr dismiss-review")
 RK = {"repo default-branch": {}, "repo url": {"kind": "repo"}, "repo clone-url": {}, "pr list": {}, "pr view": {"number": 5},
       "pr reviews": {"number": 5}, "pr line-comments": {"number": 5}, "pr comments": {"number": 5}, "issue list": {},
       "issue view": {"number": 1}, "issue events": {"number": 1}, "label list": {}, "commit checks": {"sha": "5" * 40},
-      "ci runs": {"branch": "main"}, "pr head-ref": {"number": 6}}
+      "ci runs": {"branch": "main"}, "pr head-ref": {"number": 6},
+      "pr threads": {"number": 5}, "ci jobs": {"run": 9001}}
 WK = {  # a valid call of each write (the arguments of forge._CHECKS accepted)
     "pr create": {"head": "feat/x", "base": "main", "title": "t", "body": "b"}, "pr edit": {"number": 5, "title": "t2"},
     "pr close": {"number": 5}, "pr comment": {"number": 5, "body": "b"}, "issue create": {"title": "t", "body": "b"},

@@ -915,4 +915,53 @@ def route(w, method, path, qs, body):  # noqa: F811
     return got
 
 
+# --- S16 (slice G): the review threads of a PR, read by GraphQL, and a thread's comments past its first page (added; the forms
+# above are unchanged) ---
+# POST graphql with a query that selects reviewThreads and is no mutation, with variables {"owner", "name", "number", "after"},
+# answers {"data": {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage", "endCursor"}, "nodes": [thread]}}}}}:
+# the threads of that PR in threads.json (none for a number with no entry), forge.json "graphql_page" N of them per page (100 when
+# absent), `after` the index of the page's first thread as a string. A thread is {"id", "isResolved", "resolvedBy": {"__typename",
+# "login"} or null, "comments": {"pageInfo", "nodes": [{"databaseId"}]}}: a resolved_by ending in [bot] is a Bot with the suffix
+# stripped (as GitHub's Actor gives it), any other a User; a thread's comments come 100 per page, and a no-mutation query with the
+# variables {"id": "PRRT_...", "after"} answers the next page of that thread's comments: {"data": {"node": {"id", "comments": {...}}}}.
+_route_before_s16 = route
+
+
+def _s16_comments(ids, start):
+    """A comments connection of the comment ids from index `start`, 100 per page."""
+    return {"pageInfo": {"hasNextPage": start + 100 < len(ids), "endCursor": str(start + 100)},
+            "nodes": [{"databaseId": i} for i in ids[start:start + 100]]}
+
+
+def _s16_index(after):
+    return int(after) if isinstance(after, str) and after.isdigit() else 0
+
+
+def _s16_actor(login):
+    if login is None:
+        return None
+    return {"__typename": "Bot", "login": login[:-5]} if login.endswith("[bot]") else {"__typename": "User", "login": login}
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    doc = body if isinstance(body, dict) else {}
+    q = str(doc.get("query") or "")
+    v = doc.get("variables") if isinstance(doc.get("variables"), dict) else {}
+    if path == "graphql" and "mutation" not in q and "reviewThreads" in q:
+        if not isinstance(v.get("number"), int):
+            raise Fail(422, "Validation Failed", {"message": "Validation Failed"})
+        lst, size, start = w.threads.get(str(v["number"]), []), w.forge.get("graphql_page") or 100, _s16_index(v.get("after"))
+        nodes = [{"id": t["id"], "isResolved": bool(t.get("resolved")), "resolvedBy": _s16_actor(t.get("resolved_by")),
+                  "comments": _s16_comments(t["comments"], 0)} for t in lst[start:start + size]]
+        return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": start + size < len(lst), "endCursor": str(start + size)}, "nodes": nodes}}}}}
+    if path == "graphql" and "mutation" not in q and "after" in v and isinstance(v.get("id"), str) and v["id"].startswith("PRRT_"):
+        for lst in w.threads.values():
+            for t in lst:
+                if t["id"] == v["id"]:
+                    return {"data": {"node": {"id": t["id"], "comments": _s16_comments(t["comments"], _s16_index(v["after"]))}}}
+        raise Fail(404, "Not Found", {"message": "thread %s not found" % v["id"]})
+    return _route_before_s16(w, method, path, qs, body)
+
+
 main()
