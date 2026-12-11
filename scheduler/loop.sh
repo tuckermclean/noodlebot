@@ -2742,7 +2742,7 @@ pickup() {
 			if [ "$mrc" != 0 ]; then cap_release "$key" "$prof"; rm -f "$mark"; echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
 		fi
 	fi
-	if [ "$route_on" = 1 ] && [ -n "$pm" ] && [ -n "$prof" ] && [ "$prof" != "$sel_profile" ]; then   # S32: the copy is checked under the pool its pick takes, as the S23 branch does
+	if [ "$route_on" = 1 ] && [ -n "${pm:-}" ] && [ -n "$prof" ] && [ "$prof" != "$sel_profile" ]; then   # S32: the copy is checked under the pool its pick takes, as the S23 branch does
 		mcheck "$pm" "$prof" >/dev/null 2>&1; mrc=$?
 		if [ "$mrc" != 0 ]; then cap_release "$key" "$prof"; rm -f "$mark" "$key/route.json"; echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
 	fi
