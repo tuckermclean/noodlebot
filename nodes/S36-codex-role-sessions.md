@@ -60,7 +60,7 @@ Codex cannot hold, stays off for Codex.
     restarted.
   - For the Codex role, the session that breaks its rule is a fake `codex` one; for the other two it is a fake-harness
     one.
-- The existing suite passes with its expectations unchanged.
+- The existing suite passes; the four exact-capability assertions in `scheduler/harness.test.sh` are updated to expect the added `role_session:<role>` capabilities, and every other test's expectations are unchanged.
 
 ## Changes
 1. **What holds each rule.** The harness README gains "Codex role sessions", a table with one row per rule of
@@ -113,7 +113,7 @@ Codex cannot hold, stays off for Codex.
 - **S36-AC-3** — With `codex-roles` naming `tester`, a tester request is picked on the Codex pool through `--needs role_sessions --needs role_session:tester`, and a reviewer request is passed over there for the missing capability and picked on the Claude pool. *Verify:* `sh scheduler/loop-s36.test.sh`.
 - **S36-AC-4** — `role_check.py check` fails, with `guard.py`'s reason, a tester's non-test write, an implementer's test or spec write and any reviewer write, commit or staged change, whether it was committed, staged, untracked, deleted, renamed or ignored. It passes each role's allowed writes, judges by the snapshot's `.noodlebot/roles.yaml`, and checks a sideways restart against the first snapshot. *Verify:* `sh scheduler/role-check.test.sh`.
 - **S36-AC-5** — For each of the three roles, a role session that breaks its rule (a fake `codex` one for the qualified role, a fake-harness one for the others) ends its request `failed` with `role violation: <reason>` in `wait`, no report path, no restart, one status-log line and the worktree as before the request. *Verify:* `sh scheduler/loop-s36.test.sh` and `sh scheduler/role-check.test.sh` for the restore.
-- **S36-AC-6** — The existing suite passes with its expectations unchanged. *Verify:* the PR's CI run of `make test`.
+- **S36-AC-6** — The existing suite passes; the four exact-capability assertions in `scheduler/harness.test.sh` (S08-AC-2 lines 90-91, S09-AC-2 lines 364 and 381) are updated to expect the added `role_session:<role>` capabilities, and every other test's expectations are unchanged. *Verify:* the PR's CI run of `make test`.
 
 ## Risks
 - Codex's sandbox options are taken from its documentation at the version S25's fixtures name. If the installed version
