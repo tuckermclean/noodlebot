@@ -15,7 +15,8 @@ fake harness, the `role_sessions` capability and the start of a session as a nam
 `scheduler/harnesses/README.md`; in `scheduler/capacity.py`, the rule that a session waiting on a role request is not
 counted against its own pool's `MAX_SESSIONS`; in `plugin/hooks/claude_code.py`, the role taken from `NOODLEBOT_ROLE`
 when the hook input names no role agent; `scheduler/roles.test.sh` (new), `scheduler/harness-s33.test.sh` (new),
-`scheduler/capacity-s33.test.sh` (new), `scheduler/loop-s33.test.sh` (new), `plugin/hooks/guard-s33.test.sh` (new) and
+`scheduler/capacity-s33.test.sh` (new), `scheduler/loop-s33.test.sh` (new), `scheduler/loop-s33-end.test.sh` (new), `scheduler/loop-s33-limits.test.sh` (new), `scheduler/loop-s33-resume.test.sh` (new),
+`scheduler/run-session-s33.test.sh` (new), `plugin/hooks/guard-s33.test.sh` (new) and
 their lines in the `Makefile`'s `TESTS`.
 **Resolves:** #345
 
@@ -47,9 +48,15 @@ Version 1 and no file are unchanged.
 - `scheduler/loop-s33.test.sh` (new): the one end-to-end case, with the fake harness scripted to make one role request
   from a node session: the loop starts a role session on the router's pick within one tick, in the unit's worktree,
   with `NOODLEBOT_ROLE` and the named agent; it takes no start and no `SCHED_MAX` slot; the role session's result
-  reaches `wait`; a second request whose first model is refused is restarted on the other model of the same rung, with
-  both routes in its result; when the node session ends, a running role session is stopped and its request marked
-  `stopped`.
+  reaches `wait`.
+- `scheduler/loop-s33-end.test.sh`, `scheduler/loop-s33-limits.test.sh` (new): a request whose first model is refused,
+  or whose role session ends by a hard limit or a provider error, is restarted on another model of the same rung, with
+  both routes in its result; the request is served within one tick and takes no queue turn; when the node session ends,
+  a running role session is stopped and its request marked `stopped`, a waiting one too. `scheduler/loop-s33-resume.test.sh`
+  (new): a resumed node session keeps `NOODLEBOT_STATE` and `NOODLEBOT_ROLES`. `scheduler/run-session-s33.test.sh` (new): a
+  role session's end runs no role-run fill, and `run-session.sh` leaves the forge variables, `NOODLEBOT_ROLES` and
+  `NOODLEBOT_MODELS` out of its environment. They are separate files because the loop files cost 10 to 25 s a case against
+  a 30 s budget for each file.
 - The existing `plugin/hooks/guard.test.sh` and `scheduler/capacity.test.sh`, unchanged, at the node's base and head:
   every `PASS:` line the same.
 
@@ -87,10 +94,10 @@ Version 1 and no file are unchanged.
 
 ## Gate
 - **S33-AC-1** — `roles.py start` writes the request and the prompt by write and rename and prints its id, refusing an unknown role, a rung below 1, an unreadable prompt or a missing state folder; `wait` prints `running`, `waiting: <reason>` or the result and exits 3 or 0, returning by its timeout; `ladder` prints a role's ladder length. *Verify:* `sh scheduler/roles.test.sh`.
-- **S33-AC-2** — A node session's request is started within one tick on the router's pick with `--needs role_sessions`, takes no start, queue turn or `SCHED_MAX` slot, and with nothing eligible waits with its reason in `wait` and one status-log line. *Verify:* `sh scheduler/loop-s33.test.sh`.
-- **S33-AC-3** — A role session runs in the unit's worktree as the named agent with `NOODLEBOT_ROLE` and its route's model and effort, its environment holds no forge variable, `NOODLEBOT_ROLES` or `NOODLEBOT_MODELS`, and the Claude Code and fake backends report `role_sessions`. *Verify:* `sh scheduler/harness-s33.test.sh` and `sh scheduler/loop-s33.test.sh`.
+- **S33-AC-2** — A node session's request is started within one tick on the router's pick with `--needs role_sessions`, takes no start, queue turn or `SCHED_MAX` slot, and with nothing eligible waits with its reason in `wait` and one status-log line. *Verify:* `sh scheduler/loop-s33.test.sh`, `sh scheduler/loop-s33-limits.test.sh` and `sh scheduler/loop-s33-resume.test.sh`.
+- **S33-AC-3** — A role session runs in the unit's worktree as the named agent with `NOODLEBOT_ROLE` and its route's model and effort, its environment holds no forge variable, `NOODLEBOT_ROLES` or `NOODLEBOT_MODELS`, and the Claude Code and fake backends report `role_sessions`. *Verify:* `sh scheduler/harness-s33.test.sh`, `sh scheduler/loop-s33.test.sh` and `sh scheduler/run-session-s33.test.sh`.
 - **S33-AC-4** — With no role agent in the hook input and `NOODLEBOT_ROLE` set, the hook blocks what `guard.py` blocks for that role; with neither, it allows as before; every existing guard case passes unchanged. *Verify:* `sh plugin/hooks/guard-s33.test.sh` and the unchanged `PASS:` lines of `sh plugin/hooks/guard.test.sh`.
-- **S33-AC-5** — A role session ended by a model refusal is restarted on another model of the same rung with both routes in its result, and a unit's session that ends stops its running role sessions and marks their requests `stopped`. *Verify:* `sh scheduler/loop-s33.test.sh`.
+- **S33-AC-5** — A role session ended by a model refusal is restarted on another model of the same rung with both routes in its result, and a unit's session that ends stops its running role sessions and marks their requests `stopped`. *Verify:* `sh scheduler/loop-s33-end.test.sh` and `sh scheduler/loop-s33-limits.test.sh`.
 - **S33-AC-6** — With `MAX_SESSIONS=1`, a session with an unfinished role request does not count against its own pool's cap, and counts again once the request has a result. *Verify:* `sh scheduler/capacity-s33.test.sh`.
 
 ## Risks
