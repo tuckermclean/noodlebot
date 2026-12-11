@@ -65,6 +65,10 @@ TESTS = \
 	scheduler/report-t06.test.sh \
 	scheduler/status-t06.test.sh \
 	scheduler/readme-t06.test.sh \
+	scheduler/readme-t09.test.sh \
+	scheduler/report-t08.test.sh \
+	scheduler/status-t08.test.sh \
+	scheduler/readme-t08.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \
@@ -73,6 +77,8 @@ TESTS = \
 	scheduler/usage-t06.test.sh \
 	scheduler/capacity.test.sh \
 	scheduler/capacity-s27.test.sh \
+	scheduler/capacity-t08.test.sh \
+	scheduler/capacity-t08-month.test.sh \
 	scheduler/loop-t06.test.sh \
 	scheduler/loop-t06-probe.test.sh \
 	scheduler/loop-t06-held.test.sh \
@@ -86,6 +92,14 @@ TESTS = \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t07.test.sh \
 	scheduler/loop-t07-order.test.sh \
+	scheduler/loop-t09.test.sh \
+	scheduler/loop-t09-budget.test.sh \
+	scheduler/loop-t09-claim.test.sh \
+	scheduler/loop-t09-kinds.test.sh \
+	scheduler/loop-t09-kinds2.test.sh \
+	scheduler/loop-t09-over.test.sh \
+	scheduler/loop-t09-s32.test.sh \
+	scheduler/preempt.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
 	scheduler/loop-t05-adopt.test.sh \
