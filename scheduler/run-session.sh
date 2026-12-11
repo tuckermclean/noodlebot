@@ -30,10 +30,11 @@
 # role_stop), from the snapshot, with session.rc absent; a leftover process that left the session's process group is outside the check.
 # S36 scope (documented residuals): the snapshot folder is the request's folder, outside the repository. Under Claude Code a role session's guard
 # allows writes outside the repository, so a Claude implementer can rewrite the snapshot there: it is not protected there. Under Codex the
-# sandbox's writable roots keep it out of reach. The check also compares the git configuration and hooks (config, config.worktree, hooks and info
-# of the common git directory and of the worktree's own): a change is a violation, and restore puts back those that changed. The worktree's .git file (a linked
+# sandbox's writable roots keep it out of reach. The check also compares the git configuration and hooks (config, config.worktree, hooks, info, commondir
+# and gitdir of the common git directory and of the worktree's own): a change is a violation, and restore puts back those that changed. The worktree's .git file (a linked
 # worktree's pointer to its git directory) is saved by snapshot, compared by check before any other git command, and put back by
 # restore before any other git command.
+# S36: a role session's harness runs with PYTHONDONTWRITEBYTECODE=1, so a python test it runs leaves no __pycache__ for the check to judge.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
@@ -131,6 +132,8 @@ export NOODLEBOT_FORGE="$here/forge-cli.sh"
 # S33-AC-3: a role session (its state folder holds request.json) gets no forge variable and no NOODLEBOT_ROLES: the harness process it starts
 # holds neither (the backend's own scrub, claude_code.py's _role_env, is a second layer). Its fill is skipped below, so FORGE_REPO goes too.
 if [ -e "$dir/request.json" ]; then unset NOODLEBOT_FORGE NOODLEBOT_FORGE_REPO NOODLEBOT_ROLES; fi
+# S36: a role session's harness (and the tests it runs) writes no bytecode: a __pycache__ folder would be a change the result check judges
+if [ -e "$dir/request.json" ]; then export PYTHONDONTWRITEBYTECODE=1; fi
 [ -z "${NOODLEBOT_VERSION:-}" ] || export NOODLEBOT_VERSION
 # the harness backend (harness.py, SCHED_HARNESS) runs the session, keeps its credential and writes events.jsonl: its
 # first stage becomes the agent CLI (a direct child of this script, the process the loop signals), the second one

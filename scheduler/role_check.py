@@ -9,16 +9,17 @@ Standard library only; the repository is read and written through git, every com
                                   a temporary index seeded from the index's tree, so the session's index is untouched),
                                   the untracked ignored files with their sizes and mtimes, the folders, a copy of
                                   .noodlebot/roles.yaml when there is one, and the git configuration and hooks (config,
-                                  config.worktree, hooks and info of the common git directory and of the worktree's own
-                                  one, when that is another folder): a copy of each in SNAP and a digest of each. `complete`
-                                  is written last. A SNAP that already holds `complete` is kept as it is, so a sideways
-                                  restart is checked against the first snapshot; exit 0.
+                                  config.worktree, hooks, info, commondir and gitdir of the common git directory and of
+                                  the worktree's own one, when that is another folder): a copy of each in SNAP and a digest
+                                  of each. `complete` is written last. A SNAP that already holds `complete` is kept as it
+                                  is, so a sideways restart is checked against the first snapshot; exit 0.
   role_check.py check --worktree WT --dir SNAP --role ROLE [--guard FILE]
-                                  ROLE is tester, implementer or reviewer. The git configuration and hooks are compared
-                                  before any other git command runs: a change is a violation (the reviewer's own reason
-                                  for the reviewer). Every path changed since the snapshot (in the commits since the
-                                  snapshot's HEAD, the working files, the index or the ignored files: committed, staged,
-                                  untracked, deleted, renamed or ignored) is judged by guard.py's write check for ROLE, with
+                                  ROLE is tester, implementer or reviewer. The git configuration, hooks, commondir and gitdir
+                                  are compared before any git command runs, in the snapshot's git directories (no git command
+                                  names them first): a change is a violation (the reviewer's own reason for the reviewer).
+                                  Every path changed since the snapshot (in the commits since the snapshot's HEAD, the working
+                                  files, the index or the ignored files: committed, staged, untracked, deleted, renamed or
+                                  ignored) is judged by guard.py's write check for ROLE, with
                                   the globs of the snapshot's .noodlebot/roles.yaml, never the session's copy. For the
                                   reviewer any change fails, and so does a moved HEAD, a changed branch or a changed index.
                                   Exit 0 passes; exit 2 fails with the reason on stderr, one line, for the first offending
@@ -27,15 +28,16 @@ Standard library only; the repository is read and written through git, every com
                                   only when there is a change to judge: with none (for the reviewer, HEAD, the branch and
                                   the index as they were too) the check passes without it.
   role_check.py restore --worktree WT --dir SNAP
-                                  puts back the git configuration and hooks that changed, from the copies and before any git
-                                  command, then HEAD and the branch, the working files and the index. The files the session created
-                                  (ignored ones too), the nested repositories and the symbolic links it made are removed,
-                                  with the folders they leave empty; a path that cannot be removed does not stop the rest.
-                                  A changed untracked ignored file that existed is not restored (only its size and mtime
-                                  are kept). Exit 0, or 1 with every failure named on stderr.
+                                  puts back the git configuration, hooks, commondir and gitdir that changed, from the copies
+                                  and before any git command, then HEAD and the branch, the working files and the index. The
+                                  files the session created (ignored ones too), the nested repositories and the symbolic links
+                                  it made are removed, with the folders they leave empty; a path that cannot be removed does
+                                  not stop the rest. A changed untracked ignored file that existed is not restored (only its
+                                  size and mtime are kept). Exit 0, or 1 with every failure named on stderr.
 
 A linked worktree's `.git` file (its pointer to its own git directory) is saved by snapshot, compared by check before any
-other git command, and put back by restore before any other git command.
+other git command, and put back by restore before any other git command. Every git command ignores replace objects
+(GIT_NO_REPLACE_OBJECTS), so a replace ref that a session made hides no change from the check.
 
 Any other failure exits 1 with one line on stderr (a SNAP that is not complete, a git call that fails, a guard that
 cannot be loaded). A usage error exits 2 (argparse). A caller takes every exit but 0 as a failed check.
@@ -61,8 +63,9 @@ GIT_LOCATION = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFI
                 "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_WORK_TREE")
 # every git command runs with these: no fsmonitor script, no hook, the file modes as the index records them
 GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fileMode=true")
-# what each git directory holds of its configuration and hooks: compared, copied and put back
-GIT_PARTS = ("config", "config.worktree", "hooks", "info")
+# what each git directory holds of its configuration and hooks, and the two files that name the common directory (commondir)
+# and the worktree (gitdir) of a git directory: compared, copied and put back
+GIT_PARTS = ("config", "config.worktree", "hooks", "info", "commondir", "gitdir")
 TIMEOUT = 300
 
 
@@ -73,8 +76,10 @@ class Failure(Exception):
 def git(wt, *args, index=None, codes=(0,)):
     """Standard output of git in wt (bytes). The caller's repository location variables are not passed on, and GIT_SAFE
     comes before the command; index is the index file to use instead of the worktree's; a return code outside codes is a
-    Failure."""
+    Failure. Replace objects are never read (GIT_NO_REPLACE_OBJECTS): the objects the check and the restore see are the
+    repository's own."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     if index is not None:
         env["GIT_INDEX_FILE"] = index
     try:
@@ -180,7 +185,8 @@ def remove_entry(path):
 
 
 def save_git(gdirs, d):
-    """Copies the git configuration and hooks (the parts that exist) of each git directory into d/git/<its number>."""
+    """Copies the git configuration, hooks, commondir and gitdir (the parts that exist) of each git directory into d/git/<its
+    number>."""
     root = os.path.join(d, "git")
     if os.path.lexists(root):
         shutil.rmtree(root)
@@ -205,9 +211,9 @@ def save_dotgit(wt, d):
 
 
 def restore_git(rec, d):
-    """Puts back, from the copies in d, the git configuration and hooks of the snapshot's git directories that changed, before
-    any git command runs (a part that is as it was is not written: the common directory is shared with other worktrees).
-    Returns the failures, each named by its path."""
+    """Puts back, from the copies in d, the git configuration, hooks, commondir and gitdir of the snapshot's git directories that
+    changed, before any git command runs (a part that is as it was is not written: the common directory is shared with other
+    worktrees). Returns the failures, each named by its path."""
     failed = []
     for n, gdir in enumerate(rec["gitdirs"]):
         for part in GIT_PARTS:
@@ -367,15 +373,16 @@ def reviewer_refusal(guard, root, changed):
 
 def check(wt, d, role, guard_file):
     """None when the session's changes are the role's to make, else the reason for the first path it may not write. The .git
-    file, then the git configuration and hooks, are compared first, before any other git command: a change is the reason
-    (the reviewer's own reason for the reviewer). The guard is read only for a change to judge: a worktree that did not change
-    since the snapshot passes without it (for the reviewer, HEAD, the branch and the index as they were too), so a guard that
-    cannot be loaded fails only a check with a change."""
+    file, then the git configuration, hooks, commondir and gitdir, are compared first, before any other git command: a change
+    is the reason (the reviewer's own reason for the reviewer). The git directories are the snapshot's (rec["gitdirs"]), not
+    named by git: a commondir that was redirected is never followed. The guard is read only for a change to judge: a worktree
+    that did not change since the snapshot passes without it (for the reviewer, HEAD, the branch and the index as they were
+    too), so a guard that cannot be loaded fails only a check with a change."""
     rec = load(d)
     if dotgit_entry(wt) != rec["dotgit"]:  # first: git would read another repository through a changed pointer
         cfg = [os.path.join(wt, ".git")]
     else:
-        cfg = differing(git_manifest(git_dirs(wt)), rec["gitcfg"])
+        cfg = differing(git_manifest(rec["gitdirs"]), rec["gitcfg"])
     if cfg and role != "reviewer":
         return f"git configuration or hooks changed ({cfg[0]}): no role may change them"
     with tempfile.TemporaryDirectory(dir=d) as tmp:

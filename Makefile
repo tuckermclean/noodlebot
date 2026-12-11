@@ -40,9 +40,11 @@ TESTS = \
 	scheduler/loop-s36.test.sh \
 	scheduler/loop-s36-end.test.sh \
 	scheduler/loop-s36-kill.test.sh \
+	scheduler/loop-s36-orphan.test.sh \
 	scheduler/run-session-s36.test.sh \
 	scheduler/role-check-s36b.test.sh \
 	scheduler/role-check-s36c.test.sh \
+	scheduler/role-check-s36d.test.sh \
 	scheduler/loop-s36-limit.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \

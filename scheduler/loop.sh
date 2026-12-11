@@ -2359,7 +2359,7 @@ except OSError:
 # request's snapshot, by the guard role of request.json (role_check.py check, with the guard of this checkout's plugin). A change the rule forbids, or a
 # check that cannot run, is the one line in <request dir>/violation (renamed into place), and the worktree is put back to the snapshot (role_check.py
 # restore; a failed restore is appended to the reason). The caller runs it only once the session's process group is gone, never while it lives (role_end:
-# run-session.sh is gone; role_stop: stop_group has returned). Nothing is checked, and nothing said, when the request has no route (no session ran for
+# stop_group has ended the group of a killed run-session.sh; role_stop: stop_group has returned). Nothing is checked, and nothing said, when the request has no route (no session ran for
 # it), no complete snapshot (run-session.sh took none: the worktree is no git repository), a session.rc or a violation (run-session.sh's own check was
 # made) or no worktree. A leftover process that left the session's process group is outside the check, as it is outside run-session.sh's.
 role_recheck() {
@@ -2381,8 +2381,9 @@ print(g if g in ("tester", "implementer", "reviewer") else "")' "$q/request.json
 	python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$q/snapshot" >/dev/null ||
 		role_put "$q/violation" "$reason; the worktree could not be restored"
 }
-# role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). Its pid goes. A session that left
-# no session.rc was not ended by run-session.sh, and its result is checked here (role_recheck). A violation (the violation
+# role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
+# was not ended by run-session.sh: its process group is ended first (stop_group, so a role call still alive writes nothing after the check), then its
+# pid goes and its result is checked here (role_recheck). A violation (the violation
 # file: run-session.sh's result check found a change its guard role forbids, S36-AC-5) is the end whatever the rc: role_finish writes it failed, with
 # the reason `role violation: <the file's first line>` and no report; its claim is settled (cap_end); one status line names the unit, the request, the
 # guard role, the route and the reason. No refusal, limit or provider error restarts it. Otherwise a model refusal (rc not 0, and the last result says
@@ -2395,6 +2396,10 @@ role_end() {
 	p=$(cat "$q/session.pid" 2>/dev/null)
 	[ -z "$p" ] || wait "$p" 2>/dev/null
 	rc=$(cat "$q/session.rc" 2>/dev/null || echo '?')
+	# S36 (second review, finding 4): run-session.sh was killed, so the group it led (its role call) may still run: the group is ended before the check
+	if [ ! -e "$q/session.rc" ] && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 -- "-$p" 2>/dev/null; then
+		stop_group "$p" || { note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session's group (pid $p) survived SIGKILL, its end is tried again at the next tick"; return 1; }
+	fi
 	rm -f "$q/session.pid"
 	role_recheck "$q" "$wt"
 	outcome=failed; [ "$rc" = 0 ] && outcome=ended
