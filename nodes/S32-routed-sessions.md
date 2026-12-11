@@ -11,8 +11,9 @@ profile selection for that start), the no-route wait line and the start's status
 their lines in the header comment; in `scheduler/run-session.sh`, the session's `route.json`, the route given to the
 backend and `NOODLEBOT_MODELS` set only for a version 1 copy; in `scheduler/harness.py`, `scheduler/harnesses/claude_code.py` and the fake harness, the model id and effort
 taken from a session's route, and the refusal of a resume whose route differs; `scheduler/router-s32.test.sh` (new),
-`scheduler/harness-s32.test.sh` (new), `scheduler/loop-s32.test.sh` (new), `scheduler/readme-s32.test.sh` (new) and
-their lines in the `Makefile`'s `TESTS`; in `README.md`, the routed starts in the model policy section.
+`scheduler/harness-s32.test.sh` (new), `scheduler/loop-s32.test.sh` (new), `scheduler/readme-s32.test.sh` (new), their fixture `scheduler/testdata/lib/loop-s32.sh` (new) and the fake
+harness's record of a route's model and effort (`scheduler/testdata/harness/fake.py`), in `scheduler/pickup.py` the copy of the
+pickup's route into the run folder it starts, and their lines in the `Makefile`'s `TESTS`; in `README.md`, the routed starts in the model policy section.
 **Resolves:** #345
 
 ## Purpose

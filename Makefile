@@ -32,6 +32,7 @@ TESTS = \
 	scheduler/loop-s23-none.test.sh \
 	scheduler/loop-s23-hold.test.sh \
 	scheduler/loop-s30.test.sh \
+	scheduler/loop-s32.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
@@ -50,6 +51,7 @@ TESTS = \
 	scheduler/models-s26.test.sh \
 	scheduler/models-s31.test.sh \
 	scheduler/router.test.sh \
+	scheduler/router-s32.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
@@ -284,6 +286,7 @@ TESTS = \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
+	scheduler/harness-s32.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
 	scheduler/loop-s21.test.sh \
@@ -295,6 +298,7 @@ TESTS = \
 	scheduler/report-s21.test.sh \
 	scheduler/readme-s30.test.sh \
 	scheduler/readme-s31.test.sh \
+	scheduler/readme-s32.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
