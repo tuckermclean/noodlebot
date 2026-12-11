@@ -30,7 +30,10 @@ naming its profile. A usage.py that cannot be used gives no readings for any pro
 stored window that is rejected and not yet reset still holds its profile (no other usage hold). S19 amendments (AC-4,
 AC-2): a selection under KEY does not count KEY's own live session or claim (its unit folder is KEY: a resume replaces
 that session), in the pid scan or the claims, and every other key counts as before; a hold --kind cooldown never
-shortens a cooldown that runs longer (a limit end with no reading keeps it), and refresh still clears it.
+shortens a cooldown that runs longer (a limit end with no reading keeps it), and refresh still clears it. S33 amendment
+(AC-6): live_count does not count a unit folder with an unfinished role request (roles/<n>/request.json with no
+result.json beside it), in the pid scan or the claims, so that its session does not hold its pool's MAX_SESSIONS slot
+while a role session runs; the claim's spend reservation still counts.
 No line repeats a profile file's text: a refusal names the profile, its file and a line's number (SPEC principle 4).
 The output of select is the chosen profile's name, or "none: " and the reasons.
 """
@@ -348,21 +351,30 @@ def profile_of(d):
         return "anthropic"
 
 
+def unfinished_role(unit):
+    """True when the unit folder holds a role request with no result yet: roles/<n>/request.json with no result.json
+    beside it (S33-AC-6). The loop writes result.json when the role session ends; until then the unit's session is not
+    counted against its pool's MAX_SESSIONS (live_count)."""
+    return any(not os.path.exists(os.path.join(os.path.dirname(r), "result.json"))
+               for r in glob.glob(os.path.join(glob.escape(unit), "roles", "*", "request.json")))
+
+
 def live_count(state, name, claims, key=None):
     """The live sessions of a profile, each counted once: a unit folder's live session.pid whose profile file names it,
     and each claim whose session has started or whose holder runs (a probe's or a pickup run's folder is none of the unit
     kinds: the loop that runs it holds its claim). key: the claim being made; its unit folder's live session (in the
     pid scan) and its claim are not counted (S19-AC-4: a resume replaces that session, a launch under it has none).
-    None skips nothing."""
+    A unit folder with an unfinished role request is not counted in either place (S33-AC-6). None skips nothing."""
     skip = folder(key) if key else None   # an empty key is no folder: folder("") would be the cwd
     found = set()
     for kind in KINDS:
         for pidf in glob.glob(os.path.join(glob.escape(state), "*", kind, "*", "session.pid")):
             d = folder(os.path.dirname(pidf))
-            if d != skip and profile_of(d) == name and live_pid(pidf):
+            if d != skip and profile_of(d) == name and live_pid(pidf) and not unfinished_role(d):
                 found.add(d)
     found.update(folder(k) for k, cl in claims.items()
-                 if folder(k) != skip and (live_pid(os.path.join(k, "session.pid")) or held(cl)))
+                 if folder(k) != skip and (live_pid(os.path.join(k, "session.pid")) or held(cl))
+                 and not unfinished_role(folder(k)))
     return len(found)
 
 
