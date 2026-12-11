@@ -16,7 +16,7 @@ check of a role session's result against its guard role's rules, and putting the
 comment; in `scheduler/roles.py`, the reason a `failed` result carries in what `wait` prints; the "Codex role sessions"
 section of `scheduler/harnesses/README.md` (new: the table of each guard rule and what enforces it) and the Codex role
 line of the README's harness part; `scheduler/harness-s36.test.sh` (new), `scheduler/role-check.test.sh` (new),
-`scheduler/loop-s36.test.sh` (new) and their lines in the `Makefile`'s `TESTS`.
+`scheduler/loop-s36.test.sh` (new), `scheduler/loop-s36-end.test.sh` (new) and their lines in the `Makefile`'s `TESTS`.
 **Resolves:** #345
 
 ## Purpose
@@ -51,8 +51,9 @@ Codex cannot hold, stays off for Codex.
     roles in `scheduler/harnesses/codex-roles`, and nothing for an empty file. That file names only roles that both S29's
     "Roles and session kinds under Codex" section marks "runs under Codex" and this node's README table marks enforced.
   - The Claude Code backend and the fake harness name all three role capabilities.
-- `scheduler/loop-s36.test.sh` (new), the node's one end-to-end case. It runs with the fake forge, a catalog fixture
-  holding a Codex pool and a Claude pool, and a scratch copy of the scheduler whose `codex-roles` names `tester`:
+- `scheduler/loop-s36.test.sh` and `scheduler/loop-s36-end.test.sh` (new), the node's end-to-end cases, in two files to keep each
+  under the file time budget (the first holds the pick, the second the violations). They run with the fake forge, a catalog
+  fixture holding a Codex pool and a Claude pool, and a scratch copy of the scheduler whose `codex-roles` names `tester`:
   - A tester request is picked on the Codex pool through `--needs role_sessions --needs role_session:tester`.
   - A reviewer request is not picked there, and is picked on the Claude pool with the reason in its routes.
   - For each of the three roles, a role session scripted to break its rule ends `failed` with
@@ -112,7 +113,7 @@ Codex cannot hold, stays off for Codex.
 - **S36-AC-2** — A Codex role start's argv carries a read-only sandbox for the reviewer and, for the tester and the implementer, `workspace-write` limited to the worktree, its git directories and the request's scratch folder, with `/tmp` and `$TMPDIR` excluded and the network off. The Codex backend reports `role_sessions` and `role_session:<role>` exactly for the roles in `codex-roles` (none for an empty file), each of which S29's section marks as running under Codex and the table marks enforced. Claude Code and the fake harness report all three. *Verify:* `sh scheduler/harness-s36.test.sh`.
 - **S36-AC-3** — With `codex-roles` naming `tester`, a tester request is picked on the Codex pool through `--needs role_sessions --needs role_session:tester`, and a reviewer request is passed over there for the missing capability and picked on the Claude pool. *Verify:* `sh scheduler/loop-s36.test.sh`.
 - **S36-AC-4** — `role_check.py check` fails, with `guard.py`'s reason, a tester's non-test write, an implementer's test or spec write and any reviewer write, commit or staged change, whether it was committed, staged, untracked, deleted, renamed or ignored. It passes each role's allowed writes, judges by the snapshot's `.noodlebot/roles.yaml`, and checks a sideways restart against the first snapshot. *Verify:* `sh scheduler/role-check.test.sh`.
-- **S36-AC-5** — For each of the three roles, a role session that breaks its rule (a fake `codex` one for the qualified role, a fake-harness one for the others) ends its request `failed` with `role violation: <reason>` in `wait`, no report path, no restart, one status-log line and the worktree as before the request. *Verify:* `sh scheduler/loop-s36.test.sh` and `sh scheduler/role-check.test.sh` for the restore.
+- **S36-AC-5** — For each of the three roles, a role session that breaks its rule (a fake `codex` one for the qualified role, a fake-harness one for the others) ends its request `failed` with `role violation: <reason>` in `wait`, no report path, no restart, one status-log line and the worktree as before the request. *Verify:* `sh scheduler/loop-s36-end.test.sh` and `sh scheduler/role-check.test.sh` for the restore.
 - **S36-AC-6** — The existing suite passes; the four exact-capability assertions in `scheduler/harness.test.sh` (S08-AC-2 lines 90-91, S09-AC-2 lines 364 and 381) are updated to expect the added `role_session:<role>` capabilities, and every other test's expectations are unchanged. *Verify:* the PR's CI run of `make test`.
 
 ## Risks
