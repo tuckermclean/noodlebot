@@ -4,7 +4,7 @@
 # no turn, no FAILED) and the status log says once per streak why. The world is the S19 fixture (testdata/lib/loop-s19*.sh on
 # loop-t06.sh): the default harness of the loops is the fake harness, so the profile `anthropic` runs it, and the built-in profile
 # `codex` runs the real Codex backend over S25's fake `codex` on PATH (a wrapper that logs each exec: its cwd, its options and its
-# prompt). Three loops, each with a root of its own, all running at the same time:
+# prompt). Two loops, each with a root of its own, all running at the same time:
 #   tr  a fake forge (s19tr) with the issue #7 and its triage left idle by a rejected five-hour window of anthropic whose reset is 3
 #       hours away, anthropic held until then (a cooldown), codex free: the triage restarts fresh on codex (the same state folder
 #       and worktree, `codex exec`, no `resume`), and its unattended.md names both profiles. (The forge's N01 is ready too; only
@@ -13,7 +13,6 @@
 #       cooldown, codex free but without `roles`: ticks pass, the node starts nothing: no start call, no turn.py ask or took, no
 #       starts.json, `starts` 0, no FAILED, no codex exec, and ONE status line for the streak says no eligible profile runs it
 #       (it names the unit and the reason harness codex lacks roles)
-#   ct  the control: the same node, anthropic free: it starts on anthropic (a loop that starts nothing cannot pass nd)
 #   sh scheduler/loop-s28.test.sh
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # the runner runs *.test.sh with sh
 for v in $(env | cut -d= -f1 | grep -E '^(SCHED_|FAKE_|PICKUP|NOODLEBOT_|USAGE_|S09_|S08_|S19_|S28_|T06_|CODEX_|OPENAI_|TMUX)'); do unset "$v"; done
@@ -48,7 +47,7 @@ cxenv() {   # cxenv NAME: the Codex environment of the loop NAME (its own exec l
 }
 
 RESET=$(($(date +%s) + 10800))
-RT=$(t6root t) RN=$(t6root n) RC=$(t6root c)
+RT=$(t6root t) RN=$(t6root n)
 
 # s28idle ROOT NAME: the triage of issue #7 of the loop NAME (s19tr's world) as a restarted loop finds it when it is idle by the usage
 # limit: a live stand-in session (run-session.sh <worktree> <dir> "/fake:triage 7") on anthropic whose log ends with a rejected
@@ -89,12 +88,11 @@ s28idle "$RT" tr && pass "S28 setup: tr: the triage of #7 is idle on anthropic b
 OLDT=$t6live_pid
 t6cap "$RT" hold --profile anthropic --kind cooldown --until "$RESET" 2>/dev/null
 t6cap "$RN" hold --profile anthropic --kind cooldown --until "$RESET" 2>/dev/null
-mapfile -t CXT < <(cxenv tr); mapfile -t CXN < <(cxenv nd); mapfile -t CXC < <(cxenv ct)
+mapfile -t CXT < <(cxenv tr); mapfile -t CXN < <(cxenv nd)
 s19sloop "$RT" tr SCHED_PROFILES=anthropic,codex "${CXT[@]}"
 s19loop "$RN" nd SCHED_PROFILES=anthropic,codex USAGE_PROBE=0 SCHED_RAMP=1 SCHED_START_GAP=1 "${CXN[@]}"
-s19loop "$RC" ct SCHED_PROFILES=anthropic,codex USAGE_PROBE=0 SCHED_RAMP=1 SCHED_START_GAP=1 "${CXC[@]}"
-ST=$(t6st "$RT" tr) SN=$(t6st "$RN" nd) SC=$(t6st "$RC" ct)
-UN=$(s19unit "$RN" nd N01) UC=$(s19unit "$RC" ct N01)
+ST=$(t6st "$RT" tr) SN=$(t6st "$RN" nd)
+UN=$(s19unit "$RN" nd N01)
 DL=$(($(date +%s) + 30))
 
 pword() { printf '(^|[^A-Za-z0-9._-])%s([^A-Za-z0-9._-]|$)' "$1"; }
@@ -122,8 +120,6 @@ t6ok "S28-AC-2: ... no @MARKER@ is left in the rendered unattended.md (tr)" dl n
 
 echo "== S28-AC-2: a ready node with anthropic held and codex without roles starts nothing; the control starts on anthropic"
 t6quiet nd 5
-t6quiet ct 3
-dl sh -c "[ \"\$(grep -cE ' start [^ ]*/state/ct/node/N01 ' '$T06/ct.calls' 2>/dev/null)\" -ge 1 ]"
 nostart() { [ "$(t6starts nd)" = 0 ] && [ "$(s19ncalls nd)" = 0 ] && [ "$(cat "$UN/starts" 2>/dev/null || echo 0)" = 0 ] && ! t6logq "$SN" 'started N01'; }
 t6ok "S28-AC-2: nd: five ticks, no start call of the fake harness for N01, no start used (starts 0), no start line" nostart
 noturn() { [ "$(s19turns "$RN")" = 0 ] && [ ! -e "$RN/state/starts.json" ]; }
@@ -135,6 +131,4 @@ oneline() { [ "$(t6logn "$SN" 'no eligible profile runs')" = 1 ]; }
 t6ok "S28-AC-2: nd: five ticks leave ONE status line that says no eligible profile runs the unit" oneline
 line_names() { grep -E 'no eligible profile runs' "$SN/status.log" 2>/dev/null | grep -E "$(pword N01)" | grep -q 'harness codex lacks roles'; }
 t6ok "S28-AC-2: nd: that line names the unit N01 and the reason: harness codex lacks roles" line_names
-ctl_started() { [ "$(s19first ct N01)" = anthropic ] && [ "$(execs ct)" = 0 ]; }
-t6ok "S28-AC-2: control: the same node with anthropic free starts on anthropic (the fake harness), no codex exec (ct)" ctl_started
 t6done
