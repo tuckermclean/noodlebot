@@ -890,6 +890,47 @@ def profile_states(state, t=None):
     return [(n, text) for n, text, _ in profile_list(state, t)]
 
 
+def usd(x):
+    """x in USD to two decimals, with no minus sign on a zero (T08-AC-4)."""
+    return "%.2f" % (round(x, 2) + 0.0)
+
+
+def budget_text(state, t=None):
+    """The monthly budget's line (T08-AC-4), shared by the Usage section and status.sh: the UTC month of t, that month's
+    metered spend over every profile of the capacity record beside usage.json (settled, unknown and reserved, as
+    capacity.py counts it), the budget and what remains. None without the budget file, $HOME/.config/noodlebot/budget
+    (T06 as it is): that file is looked for here, before capacity.py is imported, so a run with no budget file imports
+    nothing and prints nothing. capacity.py is imported only once the file exists; when it cannot be imported the line is
+    logged on stderr and left out. A budget file that cannot be used is said on the line with no number; a capacity record
+    that cannot be read gives the budget, not the spend. Never raises: a failure is logged and the line is left out (the
+    scheduler never depends on the status issue)."""
+    path = os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "budget")   # capacity.budget_file()'s path
+    if not os.path.lexists(path):
+        return None
+    try:
+        import capacity   # the month's spend and the budget's reading (T08-AC-4); report.py's own folder is on sys.path
+    except Exception as e:
+        print("report.py: the monthly budget line is left out: %s" % e, file=sys.stderr)
+        return None
+    try:
+        t = now().timestamp() if t is None else t
+        bud, err = capacity.read_budget(path)   # MONTHLY_USD, or why the file cannot be used
+        if err is not None:
+            return "the monthly budget file is not usable; no metered profile starts until it is fixed"
+        if bud is None:
+            return None
+        led, status = capacity.load(os.path.dirname(state))
+        month = capacity.month_of(t)
+        if status in ("bad", "lost"):
+            return "%s metered spend not known, the capacity record cannot be read; budget %s" % (month, usd(bud))
+        _, settled, unknown, reserved, spend = capacity.monthly(led, t)
+        return "%s metered spend: settled %s, unknown %s, reserved %s; budget %s, remaining %s" % (
+            month, usd(settled), usd(unknown), usd(reserved), usd(bud), usd(bud - spend))
+    except Exception as e:
+        print("report.py: the monthly budget line is left out: %s" % e, file=sys.stderr)
+        return None
+
+
 def local_state():
     """The local profile's state (S21-AC-7) from $HOME/.config/noodlebot/profiles/local: "qualified" when one of its lines is
     exactly QUALIFIED=1 (surrounding whitespace stripped), else "unqualified"; None when there is no such file. A file that
@@ -936,12 +977,14 @@ def usage_lines(state, a=None):
     t = now().timestamp()
     listed = profile_list(state, t)
     profiles = ["- **Profile %s:** %s" % (n, text) for n, text, _ in listed]
+    bud = budget_text(state, t)   # the monthly budget's line, above the profiles; none without the budget file (T08-AC-4)
+    mline = ["- **Monthly budget:** " + bud] if bud is not None else []
     loc = local_lines()
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
         dl = disk_line(state)
-        extra = scoped + profiles + loc + ([dl] if dl else [])
+        extra = scoped + mline + profiles + loc + ([dl] if dl else [])
         return ["## Usage", ""] + extra + [""] if extra else []
     w = u.get("windows") or {}
     out = ["## Usage", ""]
@@ -980,7 +1023,7 @@ def usage_lines(state, a=None):
                        % (lim.get("seven_day_margin", 0.10) * 100))
         else:
             out.append("- **Weekly pace hold:** off (`USAGE_7D_PACE=0`)")
-    return out + profiles + loc + [""]
+    return out + mline + profiles + loc + [""]
 
 
 def mtime_key_of(a, task):

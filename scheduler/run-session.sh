@@ -35,6 +35,9 @@ prof=$(python3 -I "$here/harness.py" profile) || { echo 2 >"$dir/session.rc"; ex
 # check's text is not printed (it can hold the file's values). A file that is not a regular file (a FIFO: cp would block on it) is
 # not copied, so it fails the start the same way. Without a role or without the file neither variable is set (never
 # inherited) and nothing else changes.
+# S32: a version 2 copy is checked against the catalog (models.py check --catalog, when the catalog file exists; a version 2 file with no
+# catalog fails the start like an invalid copy). The two variables name the copy only for a version 1 copy: a routed session's model is its
+# route.json's (the loop's pick, read by the backend), and S24's dispatch rules read a version 1 copy's pairs, which a version 2 copy has none of.
 role=${SCHED_MODEL_ROLE:-} pf=${HOME:-}/.config/noodlebot/models.json
 unset SCHED_MODEL_ROLE NOODLEBOT_MODELS NOODLEBOT_MODEL_ROLE
 if [ -n "$role" ] && [ -e "$pf" ]; then
@@ -46,12 +49,17 @@ if [ -n "$role" ] && [ -e "$pf" ]; then
 		echo "run-session.sh: the model policy file cannot be copied to $mcopy: no session starts" >&2
 		echo 2 >"$dir/session.rc"; exit 2
 	fi
-	python3 -I "$here/models.py" check "$mcopy" --profile "$prof" >/dev/null 2>&1; mrc=$?
+	ca=(); [ -e "${HOME:-}/.config/noodlebot/catalog.json" ] && ca=(--catalog "$HOME/.config/noodlebot/catalog.json")
+	python3 -I "$here/models.py" check "$mcopy" --profile "$prof" "${ca[@]}" >/dev/null 2>&1; mrc=$?
 	if [ "$mrc" != 0 ]; then
 		echo "run-session.sh: the model policy copy $mcopy is not valid (models.py check exit $mrc): no session starts" >&2
 		echo 2 >"$dir/session.rc"; exit 2
 	fi
-	export NOODLEBOT_MODELS=$mcopy NOODLEBOT_MODEL_ROLE=$role
+	if python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if type(d) is dict and type(d.get("version")) is int and d["version"] == 2 else 1)' "$mcopy" 2>/dev/null; then :   # S32: a version 2 copy names no pairs
+	else export NOODLEBOT_MODELS=$mcopy NOODLEBOT_MODEL_ROLE=$role
+	fi
 fi
 printf '%s\n' "$prof" >"$dir/profile"
 # S25 D6: the harness that runs this session (claude-code, codex or fake) is recorded in <state-dir>/harness before it

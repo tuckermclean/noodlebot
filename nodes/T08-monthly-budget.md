@@ -7,7 +7,7 @@
 **Owns:** in `scheduler/capacity.py`, the monthly budget (reading `~/.config/noodlebot/budget`, the month's spend kept
 per calendar month in UTC in `capacities.json`, and the admission check across every metered profile); in
 `scheduler/report.py`, the monthly budget line of the Usage section; in `scheduler/status.sh`, the same line; in
-`README.md`, the budget file and its key in the Tuning table; `scheduler/capacity-t08.test.sh` (new),
+`README.md`, the budget file and its key in the Tuning table; `scheduler/capacity-t08.test.sh` (new), `scheduler/capacity-t08-month.test.sh` (new),
 `scheduler/report-t08.test.sh` (new), `scheduler/status-t08.test.sh` (new), `scheduler/readme-t08.test.sh` (new) and
 their lines in the `Makefile`'s `TESTS`.
 **Resolves:** #345
@@ -53,7 +53,7 @@ raising the budget is the owner's edit alone. Without the file nothing changes.
 
 ## Gate
 - **T08-AC-1** — With `MONTHLY_USD` set, a metered selection whose reservation would take the month's spend across every metered profile past it is refused with `monthly budget`, even under its own `SPEND_LIMIT_USD`, and a subscription profile is still selected; no file admits as T06 does; an unreadable or invalid file refuses every metered selection with one status-log line. *Verify:* `sh scheduler/capacity-t08.test.sh`.
-- **T08-AC-2** — The month's spend counts settled and unknown charges by their UTC month plus the current reservations, and at the first second of the next UTC month it is 0 and the selection succeeds with no owner action. *Verify:* `sh scheduler/capacity-t08.test.sh`.
+- **T08-AC-2** — The month's spend counts settled and unknown charges by their UTC month plus the current reservations, and at the first second of the next UTC month it is 0 and the selection succeeds with no owner action. *Verify:* `sh scheduler/capacity-t08.test.sh` and `sh scheduler/capacity-t08-month.test.sh`.
 - **T08-AC-3** — A session already running when the budget is reached is not stopped and its actual cost is settled into the month. *Verify:* `sh scheduler/capacity-t08.test.sh`.
 - **T08-AC-4** — The status issue's Usage section and `status.sh` show the month, its metered spend, the budget and what remains with the file, and no such line without it. *Verify:* `sh scheduler/report-t08.test.sh` and `sh scheduler/status-t08.test.sh`.
 - **T08-AC-5** — The README's Tuning table has `MONTHLY_USD` and says only the owner sets or raises it. *Verify:* `sh scheduler/readme-t08.test.sh`.

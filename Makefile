@@ -32,6 +32,7 @@ TESTS = \
 	scheduler/loop-s23-none.test.sh \
 	scheduler/loop-s23-hold.test.sh \
 	scheduler/loop-s30.test.sh \
+	scheduler/loop-s32.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
@@ -50,6 +51,7 @@ TESTS = \
 	scheduler/models-s26.test.sh \
 	scheduler/models-s31.test.sh \
 	scheduler/router.test.sh \
+	scheduler/router-s32.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
 	scheduler/loop-s20.test.sh \
@@ -63,6 +65,10 @@ TESTS = \
 	scheduler/report-t06.test.sh \
 	scheduler/status-t06.test.sh \
 	scheduler/readme-t06.test.sh \
+	scheduler/readme-t09.test.sh \
+	scheduler/report-t08.test.sh \
+	scheduler/status-t08.test.sh \
+	scheduler/readme-t08.test.sh \
 	scheduler/labels.test.sh \
 	scheduler/labels-t07.test.sh \
 	scheduler/priority.test.sh \
@@ -70,6 +76,9 @@ TESTS = \
 	scheduler/usage.test.sh \
 	scheduler/usage-t06.test.sh \
 	scheduler/capacity.test.sh \
+	scheduler/capacity-s27.test.sh \
+	scheduler/capacity-t08.test.sh \
+	scheduler/capacity-t08-month.test.sh \
 	scheduler/loop-t06.test.sh \
 	scheduler/loop-t06-probe.test.sh \
 	scheduler/loop-t06-held.test.sh \
@@ -83,6 +92,14 @@ TESTS = \
 	scheduler/loop-t04.test.sh \
 	scheduler/loop-t07.test.sh \
 	scheduler/loop-t07-order.test.sh \
+	scheduler/loop-t09.test.sh \
+	scheduler/loop-t09-budget.test.sh \
+	scheduler/loop-t09-claim.test.sh \
+	scheduler/loop-t09-kinds.test.sh \
+	scheduler/loop-t09-kinds2.test.sh \
+	scheduler/loop-t09-over.test.sh \
+	scheduler/loop-t09-s32.test.sh \
+	scheduler/preempt.test.sh \
 	scheduler/loop-t05.test.sh \
 	scheduler/loop-t05-triage.test.sh \
 	scheduler/loop-t05-adopt.test.sh \
@@ -284,8 +301,10 @@ TESTS = \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
+	scheduler/harness-s32.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
+	scheduler/loop-s27.test.sh \
 	scheduler/loop-s21.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
@@ -295,6 +314,7 @@ TESTS = \
 	scheduler/report-s21.test.sh \
 	scheduler/readme-s30.test.sh \
 	scheduler/readme-s31.test.sh \
+	scheduler/readme-s32.test.sh \
 	scheduler/agnostic.test.sh \
 	scheduler/move-runtime.test.sh \
 	plugin/skills/adopt/adopt.test.sh \
