@@ -18,6 +18,8 @@ exec)
 	for l in .agents/skills/*; do
 		if [ -L "$l" ] && [ -f "$l/SKILL.md" ]; then echo "$l" >>"$log/skills"; fi
 	done
+	[ -z "${FAKE_CODEX_COUNT:-}" ] || echo exec >>"$FAKE_CODEX_COUNT"
+	if [ -n "${FAKE_CODEX_WRITE:-}" ]; then mkdir -p "$(dirname "$FAKE_CODEX_WRITE")" && printf 'x\n' >"$FAKE_CODEX_WRITE"; fi
 	cat "${FAKE_CODEX_OUTPUT:?FAKE_CODEX_OUTPUT is not set}"
 	exit "${FAKE_CODEX_RC:-0}"
 	;;
