@@ -6,8 +6,9 @@
 #     cooldown; `local` has a profile file (AUTH=none, a BASE_URL on the machine, METERED=0, no SPEND_LIMIT_USD). The ready unit
 #     starts on local: the start's status line names the unit and "profile local", the unit's profile file says local, capacity.py's
 #     record counts the profile local as running while the session lives, and neither remote profile was started on.
-#   Case 2 (same order, no `local` profile file) and case 3 (the file exists and is unreadable): the unit waits: no start call, no
-#     start line, and the throttle line says no new sessions start and names local.
+#   Case 2 (same order, no `local` profile file): S19's refusal: loop.sh exits 2 with one stderr line naming local, before any tick;
+#     no unit starts. Case 3 (the file exists and is unreadable): the unit waits: no start call, no start line, and the throttle
+#     line says no new sessions start and names local.
 #   sh scheduler/loop-s21.test.sh   (make test; the runner runs *.test.sh with sh, this file with bash)
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # the runner runs *.test.sh with sh, except loop.test.sh
 for v in $(env | cut -d= -f1 | grep -E '^(SCHED_|FAKE_|PICKUP|NOODLEBOT_|USAGE_|S09_|S08_|T06_|TMUX)'); do unset "$v"; done
@@ -42,6 +43,7 @@ RC=$(t6root c)
 t6reading "$RC" zu/node/S2 remote1 1.0 "$R5" rejected 3600
 t6cap "$RC" hold --profile remote2 --kind cooldown --until $((NOW + 7200)) 2>/dev/null
 t6loop "$RB" nolocal HOME="$tmp/home2" SCHED_PROFILES=remote1,remote2,local SCHED_MAX=1 USAGE_PROBE=0 T06_HOLD_START="$HOLD"
+NLPID=$t6pid
 t6loop "$RC" unreadable HOME="$tmp/home3" SCHED_PROFILES=remote1,remote2,local SCHED_MAX=1 USAGE_PROBE=0 T06_HOLD_START="$HOLD"
 DL=$(($(date +%s) + 40))
 
@@ -65,7 +67,17 @@ waits() {   # waits <root> <name>: no start call, no start line, and today's hol
 	nstarts_is "$2" 0 && ! t6logq "$(t6st "$1" "$2")" 'started N0' && t6logq "$(t6st "$1" "$2")" 'no new sessions.*local'
 }
 quiet_waits() { t6quiet "$2" 4 && waits "$1" "$2"; }   # four ticks of the loop, then it still waits
-t6ok "S21-AC-2: no local profile file: the loop ticks and the unit does not start (nolocal)" quiet_waits "$RB" nolocal
+nl_gone() { ! kill -0 "$NLPID" 2>/dev/null; }
+refuses_rc2() {   # the loop of nolocal has exited (it never ticks) and its exit status is 2
+	dl nl_gone || return 1
+	wait "$NLPID"
+	[ "$?" -eq 2 ]
+}
+refusal_line() { [ "$(cat "$T06/nolocal.out" 2>/dev/null)" = 'loop.sh: SCHED_PROFILES names local, which has no profile file in ~/.config/noodlebot/profiles' ]; }
+t6ok "S21-AC-2: no local profile file: loop.sh exits 2 and starts no unit (nolocal)" refuses_rc2
+t6ok "S21-AC-2: ... with the stderr line \"SCHED_PROFILES names local, which has no profile file in ~/.config/noodlebot/profiles\"" refusal_line
+no_start_at_all() { nstarts_is nolocal 0 && ! t6logq "$(t6st "$RB" nolocal)" 'started N0'; }
+t6ok "S21-AC-2: ... no start call and no start line" no_start_at_all
 t6ok "S21-AC-2: ... and it has no session (no session.pid)" test ! -e "$RB/state/nolocal/node/N01/session.pid"
 t6ok "S21-AC-2: an unreadable local profile file: the unit does not start (unreadable)" quiet_waits "$RC" unreadable
 t6ok "S21-AC-2: ... and it has no session (no session.pid)" test ! -e "$RC/state/unreadable/node/N01/session.pid"
