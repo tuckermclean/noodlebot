@@ -11,6 +11,9 @@ triage issue #@N@ of @REPO@: the owner labelled it `noodlebot`. No human is watc
   oldest first (<ts>-QUESTION.md is what it asked, <ts>-ANSWER.md is the owner's answer, which is the
   owner's decision), check whether a spec/triage-@N@-* branch or PR already exists, and carry on.
   "As recommended" means the recommendation in the matching question.
+@PROFILE-BEGIN@
+  - Profile switch: this session continues on @NEWPROFILE@; the conversation of the earlier session on @OLDPROFILE@ is not available on this provider; carry on from the issue, the files in @DIR@ and the spec branch or PR the earlier session made.
+@PROFILE-END@
 - Forge: every forge operation (a PR, an issue, a comment, a label, a CI run, a push) goes through the forge CLI,
   "$NOODLEBOT_FORGE" <family> <op> --opt value, which fetches credentials itself and prints JSON (a failed call
   exits non-zero). The skill's nodes.py needs no credentials of its own. Examples: "$NOODLEBOT_FORGE" pr create
