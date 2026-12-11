@@ -226,3 +226,25 @@ def dispatches(state_dir):
     except OSError:
         return []
     return out
+
+
+# S32 (additive): start and resume take the route's model id and effort (a pool's route.json, from harness.py); the log line gains
+# " model=<id> effort=<effort>" only when a model was given, so every earlier call logs as before. These definitions replace the
+# two above; with neither argument they run those unchanged.
+_start_plain, _resume_plain = start, resume
+
+
+def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort=None):
+    if model is None:
+        return _start_plain(worktree, state_dir, prompt, system_prompt, plugin)
+    _log("start", state_dir, prompt, "model=%s" % model, "effort=%s" % effort)
+    return _replay(state_dir, os.environ.get("FAKE_HARNESS_SCRIPT"), os.environ.get("FAKE_HARNESS_RC", "0"))
+
+
+def resume(worktree, state_dir, session_id, prompt, model=None, effort=None):
+    if model is None:
+        return _resume_plain(worktree, state_dir, session_id, prompt)
+    _log("resume", state_dir, session_id, prompt, "model=%s" % model, "effort=%s" % effort)
+    script = os.environ.get("FAKE_HARNESS_RESUME_SCRIPT") or os.environ.get("FAKE_HARNESS_SCRIPT")
+    rc = os.environ.get("FAKE_HARNESS_RESUME_RC", os.environ.get("FAKE_HARNESS_RC", "0"))
+    return _replay(state_dir, script, rc)

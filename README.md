@@ -447,7 +447,7 @@ id; a version or an effort value is never quoted. Once the owner fixes the file,
 check that does not finish within 10 seconds holds the tick the same way.
 
 Each session start copies the file into the session's state folder (a `models.json` there, checked before the start; the
-pickup run's copy is `pickup/models.json`) and gives the session `NOODLEBOT_MODELS`, the copy's path, and
+pickup run's copy is `pickup/models.json`) and, under version 1, gives the session `NOODLEBOT_MODELS`, the copy's path, and
 `NOODLEBOT_MODEL_ROLE`, its role. The session reads only its copy, so an edit of `~/.config/noodlebot/models.json` after the
 start changes nothing that runs. Under `claude-code` the backend passes the role's pair as
 `--model <tier> --effort <effort>` and sets no `CLAUDE_CODE_SUBAGENT_MODEL`, so the Agent tool's own model parameter
@@ -456,9 +456,9 @@ profile's GPT model for the role's tier as `--model` and the effort as `-c model
 `xhigh`). A tier the profile leaves unmapped, or whose `MODEL_<TIER>` value is a tier alias or a `claude-` id, fails the
 start (exit 2) instead of running another model.
 
-A tier the harness refuses (the CLI reports the model as unavailable) ends that session with the refusal in its record. No
-session starts with another model in its place. That end is a failed start like any other: it uses one of the unit's starts,
-and once they are used the unit is `FAILED`.
+Under version 1, a tier the harness refuses (the CLI reports the model as unavailable) ends that session with the refusal
+in its record. No session starts with another model in its place. That end is a failed start like any other: it uses one
+of the unit's starts, and once they are used the unit is `FAILED`.
 
 To check the file by hand, run `python3 -I scheduler/models.py check ~/.config/noodlebot/models.json` (add
 `--profile NAME` to check the tiers against a profile). It prints `OK` and exits 0, or one line per problem and exits 1; it
@@ -500,9 +500,10 @@ whose efforts include the rung's effort; a problem line names the role and the r
 version 2 file, whose pools are the catalog's, so it is ignored.
 
 Without `--catalog` a version 2 file is refused: `check` exits 1, and its first line is
-`version: version 2 needs the catalog`. The loop checks the file without a catalog, so it holds a version 2 file as it
-holds an invalid one: no new session starts while the file says version 2, and the status log names that first line.
-Until S32 routes the loop's sessions, a version 2 file stops every new session.
+`version: version 2 needs the catalog`. The loop passes `--catalog` when `~/.config/noodlebot/catalog.json` exists, so a
+valid version 2 file starts sessions ([Routed starts](#routed-starts) below). With no catalog file the loop checks the file
+without one, so it holds a version 2 file as it holds an invalid one: no new session starts while the file says version 2,
+and the status log names that first line.
 
 `python3 -I scheduler/models.py rung FILE --role ROLE --rung K` prints rung K of the role's ladder, counted from 0, as
 `LO HI EFFORT LENGTH`: its tiers, its effort and the number of rungs in the ladder. Past the ladder's end it exits 1
@@ -529,8 +530,42 @@ The pick prints one JSON object with `name`, `pool`, `harness`, `model`, `tier`,
 With no pool selected it prints `none`, then one line per qualified candidate with its outcome, takes no claim and
 exits 1. A bad argument or file exits 2 with a message. Each decision, a pick or `none`, appends one line to
 `$NOODLEBOT_DATA/state/routes.jsonl`: the time, the unit (from `--unit`, as `KIND/ID`), the role, the rung, its tiers
-and effort, each candidate's order key and outcome, and the pick. Nothing starts on the pick yet: S32 has the loop's
-sessions use it.
+and effort, each candidate's order key and outcome, and the pick. Under a version 2 policy and a valid catalog the
+loop's sessions start on the pick (see [Routed starts](#routed-starts) below).
+
+### Routed starts
+
+**The routed start.** Under a version 2 policy and a valid catalog ([Model catalog](#model-catalog)), `router.py start`
+decides the model and pool of every session the loop routes. Today the loop routes the node build, follow-up, update,
+feedback, adopt, triage and pickup starts: it asks the router before each one. A session given a role key (the reviewer
+App's review session, S17) will be routed the same way once S17 lands; nothing routes it until then. The pool of the pick
+becomes the session's profile, the session runs on the pick's model id and effort, and the start's status line names the
+model and the pool.
+
+**The rung.** A unit's start k uses rung k of its role's ladder: k is one more than the unit's failed starts, capped at
+the ladder's length. So the first start uses rung 1, a start after one failed start uses rung 2, and every start past the
+last rung uses the last one. Rungs count from 1 here, where `--rung` counts from 0. Only failed starts count: a start that
+ends on a hard limit, a provider error or a model's refusal does not advance the rung.
+
+**The sideways move.** A hard limit, a provider error or a model's refusal uses no start, so the next start goes sideways:
+to another model of the same rung, never up. A refused model is held for its pool's `COOLDOWN` (the profile's key, 300 s
+by default) in `$NOODLEBOT_DATA/state/model-holds.json`, and no start takes a held model until its hold ends. This is the
+version 2 rule: under version 1 a refusal is a failed start, as above.
+
+**The wait.** When nothing is eligible the unit waits: no start is made, and the unit keeps its place. The status log gets
+one line, written once for each change of the reasons, that names the role, the rung and each candidate's reason: "held
+until" a time, "refused by this unit at this rung", or the reason the pool's selection gave (a soft hold, `MAX_SESSIONS`,
+the admission budget or a cooldown). A unit whose candidates were all refused for it at its rung keeps waiting until the
+owner fixes the catalog and clears the record. When a unit's session is refused by a model, the model's name is recorded
+in the unit's state folder, in the file `refused`, as one line `<rung> <model name>` per refusal (the rung counted from 0,
+as `--rung` does), and the unit does not use that model at that rung again, even after the pool's hold in
+`state/model-holds.json` ends. To clear the record, the owner, after fixing the catalog entry, deletes that unit's `refused`
+file (or renames the catalog model); the hold itself ends by itself after the pool's `COOLDOWN`.
+
+**The session.** `route.json` is written to the session's state folder and holds the pick: its name, pool, harness,
+model, tier, effort and rung. The file `profile` beside it in that folder holds the pool of the pick. A version 2
+session gets no `NOODLEBOT_MODELS`: S24's dispatch rules use the agents' frontmatter until S34 routes the dispatches.
+A version 1 file, or no file, is unchanged, and its sessions have no `route.json`.
 
 ## Model catalog
 
@@ -601,8 +636,8 @@ does not finish within 10 seconds holds the tick the same way.
 The status log gets one line that names the file and its first problem, said once for each change of that problem. Once the
 owner fixes the file, the next tick starts the waiting work.
 
-Nothing reads the catalog to choose a model yet: the router that S31 adds will do that. Until then a valid catalog changes
-no session.
+The router (S31) reads the catalog to choose a model. With a version 2 policy and a valid catalog, the loop starts every
+session on its pick (see Model policy, the routed start); without a version 2 policy a valid catalog changes no session.
 
 ## Work scope
 
