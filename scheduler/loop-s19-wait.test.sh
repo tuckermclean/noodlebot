@@ -71,7 +71,8 @@ t6key nu1
 # DL is a limit, not a sleep: each start check below ends as soon as its start is seen. One bound of 60 s is counted from the
 # last state change of the group (nu1's credential, here): the starts of wt (b freed, the refresh above), rs (the session ends,
 # the kill above), nc and au wait under it. The five-tick waits above take 30 s or more under load, so a bound set before them (+40 at the top
-# of the file) left these starts 0-10 s (S19 #380). wt and au run under SCHED_RAMP=1: each gets at least 60 s after its state change.
+# of the file) left these starts 0-10 s (S19 #380). The deadline is one for all four starts: au gets 60 s after its state change,
+# and the measured starts of wt (22-41 s after its loop start under load) fit well inside it.
 DL=$(($(date +%s) + 60))
 ge1() { [ "$(t6starts "$1")" -ge 1 ]; }
 onlyb() { ! grep -E " start [^ ]*/state/$1/node/" "$T06/$1.calls" | awk '{print $4}' | grep -qvx b; }
