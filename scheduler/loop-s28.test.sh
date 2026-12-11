@@ -22,6 +22,7 @@ unset GH_TOKEN
 . "$src/testdata/lib/loop-t06.sh"
 . "$src/testdata/lib/loop-s19.sh"
 . "$src/testdata/lib/loop-s19-error.sh"
+. "$src/testdata/lib/loop-s19-restart.sh"   # slice 3: s19wt, s19idle, s19resumes, s19hlog
 
 fx=$src/testdata/harness/codex
 # the fake codex behind a wrapper: each exec is one line of $S28_EXECS: <cwd> TAB <options before the prompt> TAB <prompt>
@@ -93,6 +94,23 @@ mapfile -t CXT < <(cxenv tr); mapfile -t CXN < <(cxenv nd); mapfile -t CXC < <(c
 s19sloop "$RT" tr SCHED_PROFILES=anthropic,codex "${CXT[@]}"
 s19loop "$RN" nd SCHED_PROFILES=anthropic,codex USAGE_PROBE=0 SCHED_RAMP=1 SCHED_START_GAP=1 "${CXN[@]}"
 s19loop "$RC" ct SCHED_PROFILES=anthropic,codex USAGE_PROBE=0 SCHED_RAMP=1 SCHED_START_GAP=1 "${CXC[@]}"
+# slice 3 (rework): two more worlds, started with the others
+RK=$(t6root k) RW=$(t6root x) RS=$(t6root s) RO=$(t6root o)
+s19profile work MAX_SESSIONS=1 HARNESS=fake
+s19profile work2 HARNESS=fake   # the control's second profile: it has roles, so the throttle is open there as with codex, and nothing is held
+# wk, wc: an idle NODE session on `work` (MAX_SESSIONS=1, its own session fills the cap) past its reset; wc is the control (work,work2: both have roles)
+s19wt "$RW" wk N01 && s19idle "$RW" wk N01 work && pass "S28 setup: wk: N01's session on work is idle by the usage limit, its reset was 5 minutes ago" ||
+	fail "S28 setup: wk: N01's session on work is idle by the usage limit, its reset was 5 minutes ago"
+s19wt "$RK" wc N01 && s19idle "$RK" wc N01 work && pass "S28 setup: wc: N01's session on work is idle by the usage limit, its reset was 5 minutes ago" ||
+	fail "S28 setup: wc: N01's session on work is idle by the usage limit, its reset was 5 minutes ago"
+# sf: work SOFT-held (five-hour window at 95%, projected past the limit), codex free; sc: the same world without the reading
+t6reading "$RS" zu/node/S1 work 0.95 "$(($(date +%s) + 4 * 3600))" allowed 3600
+mapfile -t CXW < <(cxenv wk); mapfile -t CXS < <(cxenv sf); mapfile -t CXO < <(cxenv sc)
+s19loop "$RW" wk SCHED_PROFILES=work,codex SCHED_RAMP=1 SCHED_START_GAP=1 USAGE_PROBE=0 "${CXW[@]}"
+s19loop "$RK" wc SCHED_PROFILES=work,work2 SCHED_RAMP=1 SCHED_START_GAP=1 USAGE_PROBE=0
+s19loop "$RS" sf SCHED_PROFILES=work,codex SCHED_RAMP=1 SCHED_START_GAP=1 USAGE_PROBE=0 "${CXS[@]}"
+s19loop "$RO" sc SCHED_PROFILES=work,codex SCHED_RAMP=1 SCHED_START_GAP=1 USAGE_PROBE=0 "${CXO[@]}"
+SF=$(t6st "$RS" sf)
 ST=$(t6st "$RT" tr) SN=$(t6st "$RN" nd) SC=$(t6st "$RC" ct)
 UN=$(s19unit "$RN" nd N01) UC=$(s19unit "$RC" ct N01)
 DL=$(($(date +%s) + 30))
@@ -137,4 +155,29 @@ line_names() { grep -E 'no eligible profile runs' "$SN/status.log" 2>/dev/null |
 t6ok "S28-AC-2: nd: that line names the unit N01 and the reason: harness codex lacks roles" line_names
 ctl_started() { [ "$(s19first ct N01)" = anthropic ] && [ "$(execs ct)" = 0 ]; }
 t6ok "S28-AC-2: control: the same node with anthropic free starts on anthropic (the fake harness), no codex exec (ct)" ctl_started
+echo "== S28-AC-2: an idle node session past its reset resumes under a session cap, as it does without codex in the order"
+ctl_resumed() { [ "$(s19resumes wc N01)" -ge 1 ]; }
+t6ok "S28-AC-2: control: SCHED_PROFILES=work,work2 (both with roles), the same idle session at the same cap: it is resumed (wc)" dl ctl_resumed
+idle_resumed() { [ "$(s19resumes wk N01)" = 1 ] && grep -qE "^resume [^ ]*/state/wk/node/N01 sid-old " "$(s19hlog wk)"; }
+t6ok "S28-AC-2: SCHED_PROFILES=work,codex, work at its one session (the idle one): the idle node session is resumed with its conversation (wk)" dl idle_resumed
+idle_nofresh() { [ "$(t6starts wk N01)" = 0 ] && [ "$(execs wk)" = 0 ] && [ ! -e "$(s19unit "$RW" wk N01)/FAILED" ]; }
+t6ok "S28-AC-2: ... no fresh start of N01 and no codex exec, no FAILED (wk)" idle_nofresh
+
+echo "== S28-AC-2: a ready node with work soft-held and codex without roles takes no turn and starts nothing"
+t6quiet sf 5
+t6quiet sc 3
+dl sh -c "[ \"\$(grep -cE ' start [^ ]*/state/sc/node/N01 ' '$T06/sc.calls' 2>/dev/null)\" -ge 1 ]"
+sf_nostart() { [ "$(t6starts sf)" = 0 ] && [ "$(s19ncalls sf)" = 0 ] && [ "$(cat "$(s19unit "$RS" sf N01)/starts" 2>/dev/null || echo 0)" = 0 ] && ! t6logq "$SF" 'started N01'; }
+t6ok "S28-AC-2: sf: five ticks, no start call for N01, no start used (starts 0), no start line" sf_nostart
+sf_noturn() { [ "$(s19turns "$RS")" = 0 ] && [ ! -e "$RS/state/starts.json" ]; }
+t6ok "S28-AC-2: sf: no turn is taken (no turn.py ask or took, no starts.json) while the only free profile lacks roles" sf_noturn
+t6ok "S28-AC-2: sf: no FAILED is written" test -z "$(ls "$RS"/state/sf/node/*/FAILED 2>/dev/null)"
+sf_nocodex() { [ "$(execs sf)" = 0 ] && [ ! -e "$T06/cx-sf/argv" ]; }
+t6ok "S28-AC-2: sf: no codex exec ran for the node" sf_nocodex
+sf_one() { [ "$(t6logn "$SF" 'no eligible profile runs')" = 1 ]; }
+t6ok "S28-AC-2: sf: five ticks leave ONE status line that says no eligible profile runs the unit" sf_one
+sf_names() { grep -E 'no eligible profile runs' "$SF/status.log" 2>/dev/null | grep -qE "$(pword N01)"; }
+t6ok "S28-AC-2: sf: that line names the unit N01" sf_names
+sc_started() { [ "$(s19first sc N01)" = work ]; }
+t6ok "S28-AC-2: control: the same node without the soft hold starts on work (sc)" sc_started
 t6done
