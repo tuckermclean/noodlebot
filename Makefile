@@ -278,10 +278,6 @@ TESTS = \
 	scheduler/loop-s19-error2.test.sh \
 	scheduler/loop-s19-wait.test.sh \
 	scheduler/loop-s19-stranded.test.sh \
-	scheduler/loop-independence-failover.test.sh \
-	scheduler/loop-independence-state.test.sh \
-	scheduler/loop-independence-scope.test.sh \
-	scheduler/loop-independence-preserve.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
@@ -349,6 +345,10 @@ TESTS = \
 	scheduler/loop-m06-resume.test.sh \
 	scheduler/loop-m06-prio.test.sh \
 	scheduler/loop-m06-housekeep.test.sh \
+	scheduler/loop-independence-failover.test.sh \
+	scheduler/loop-independence-state.test.sh \
+	scheduler/loop-independence-scope.test.sh \
+	scheduler/loop-independence-preserve.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 
