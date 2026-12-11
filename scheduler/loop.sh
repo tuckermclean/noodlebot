@@ -2217,6 +2217,27 @@ role_live() {
 	c=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/cmdline") || return 1
 	grep -q 'run-session\.sh' <<<"$c" && grep -qxF -- "$1" <<<"$c"
 }
+# role_group_own <pid> <request dir> <worktree>: 0 while the process group <pid> is the request's own (S36 rework R1): one of its members (a process whose
+# pgrp field in /proc/<n>/stat is <pid>) names the request folder or the worktree in its command line, its environment or its working directory. The harness
+# and the role call of run-session.sh do (the harness's arguments name both, and the role call runs in the worktree). A group that a stale session.pid names
+# (a reused pid, a pid from before a reboot) names neither, so it is never signalled, as role_live never signals a reused pid.
+role_group_own() {
+	local p=$1 q=$2 wt=$3 s st id f cwd wtp
+	[ -n "$q" ] && [ -n "$wt" ] || return 1
+	wtp=$(cd "$wt" 2>/dev/null && pwd -P) || wtp=$wt
+	for s in /proc/[0-9]*/stat; do
+		{ read -r st <"$s"; } 2>/dev/null || continue
+		set -- ${st##*) }   # the fields after the command name: the state, the parent, then the process group
+		[ "${3:-}" = "$p" ] || continue
+		id=${s#/proc/}; id=${id%/stat}
+		for f in cmdline environ; do
+			tr '\0' '\n' 2>/dev/null <"/proc/$id/$f" | grep -qF -e "$q" -e "$wt" && return 0
+		done
+		cwd=$(readlink "/proc/$id/cwd" 2>/dev/null)
+		case $cwd in "$q" | "$q"/* | "$wt" | "$wt"/* | "$wtp" | "$wtp"/*) return 0 ;; esac
+	done
+	return 1
+}
 # role_put <file> <line>: the file becomes the line, by a temporary file renamed over it (roles.py reads the file's first line)
 role_put() { printf '%s\n' "$2" >"$1.tmp" && mv -f "$1.tmp" "$1"; }
 # role_wait <request dir> <unit name> <id> <reason>: the request waits for the reason: its status says "waiting: <reason>" and one status line
@@ -2358,8 +2379,8 @@ except OSError:
 # leaves no session.rc and no violation, and its worktree would never be checked or put back. The worktree is judged as run-session.sh judges it: from the
 # request's snapshot, by the guard role of request.json (role_check.py check, with the guard of this checkout's plugin). A change the rule forbids, or a
 # check that cannot run, is the one line in <request dir>/violation (renamed into place), and the worktree is put back to the snapshot (role_check.py
-# restore; a failed restore is appended to the reason). The caller runs it only once the session's process group is gone, never while it lives (role_end:
-# stop_group has ended the group of a killed run-session.sh; role_stop: stop_group has returned). Nothing is checked, and nothing said, when the request has no route (no session ran for
+# restore; a failed restore is appended to the reason). The caller runs it once the request's own session group is gone (role_end: stop_group has ended the
+# group of a killed run-session.sh, or the group a stale session.pid names is not the request's and is left running; role_stop: stop_group has returned). Nothing is checked, and nothing said, when the request has no route (no session ran for
 # it), no complete snapshot (run-session.sh took none: the worktree is no git repository), a session.rc or a violation (run-session.sh's own check was
 # made) or no worktree. A leftover process that left the session's process group is outside the check, as it is outside run-session.sh's.
 role_recheck() {
@@ -2382,8 +2403,8 @@ print(g if g in ("tester", "implementer", "reviewer") else "")' "$q/request.json
 		role_put "$q/violation" "$reason; the worktree could not be restored"
 }
 # role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
-# was not ended by run-session.sh: its process group is ended first (stop_group, so a role call still alive writes nothing after the check), then its
-# pid goes and its result is checked here (role_recheck). A violation (the violation
+# was not ended by run-session.sh: its process group is ended first when it is the request's own (stop_group, so a role call still alive writes nothing
+# after the check; the group a stale session.pid names is left alone: role_group_own), then its pid goes and its result is checked here (role_recheck). A violation (the violation
 # file: run-session.sh's result check found a change its guard role forbids, S36-AC-5) is the end whatever the rc: role_finish writes it failed, with
 # the reason `role violation: <the file's first line>` and no report; its claim is settled (cap_end); one status line names the unit, the request, the
 # guard role, the route and the reason. No refusal, limit or provider error restarts it. Otherwise a model refusal (rc not 0, and the last result says
@@ -2396,9 +2417,13 @@ role_end() {
 	p=$(cat "$q/session.pid" 2>/dev/null)
 	[ -z "$p" ] || wait "$p" 2>/dev/null
 	rc=$(cat "$q/session.rc" 2>/dev/null || echo '?')
-	# S36 (second review, finding 4): run-session.sh was killed, so the group it led (its role call) may still run: the group is ended before the check
-	if [ ! -e "$q/session.rc" ] && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 -- "-$p" 2>/dev/null; then
-		stop_group "$p" || { note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session's group (pid $p) survived SIGKILL, its end is tried again at the next tick"; return 1; }
+	# S36 (second review, finding 4): run-session.sh was killed, so the group it led (its role call) may still run: the group is ended before the check.
+	# S36 (rework R1, R2): only the request's own group is signalled (role_group_own: a group that a stale session.pid names is left alone), and a group
+	# that survives SIGKILL is tried again at most once per 30 s (role_survived, as role_stop does)
+	if [ ! -e "$q/session.rc" ] && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 -- "-$p" 2>/dev/null && role_group_own "$p" "$q" "$wt"; then
+		[ $(( $(date +%s) - ${role_survived[$q]:-0} )) -ge 30 ] || return 1
+		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session's group (pid $p) survived SIGKILL, its end is tried again at the next tick"; return 1; }
+		unset "role_survived[$q]"
 	fi
 	rm -f "$q/session.pid"
 	role_recheck "$q" "$wt"

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The result check of a role session (S36): the snapshot of a worktree taken before a request's first role session,
 the check of a role session's result against its guard role, and the putting back of the worktree to the snapshot.
-Standard library only; the repository is read and written through git, every command with the options of GIT_SAFE.
+Standard library only; the repository is read and written through git, every command with the options of GIT_SAFE and with
+neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: a filter there never runs).
 
   role_check.py snapshot --worktree WT --dir SNAP
                                   records WT in SNAP (made if absent): HEAD and the branch, the index's tree, the tree
@@ -77,9 +78,12 @@ def git(wt, *args, index=None, codes=(0,)):
     """Standard output of git in wt (bytes). The caller's repository location variables are not passed on, and GIT_SAFE
     comes before the command; index is the index file to use instead of the worktree's; a return code outside codes is a
     Failure. Replace objects are never read (GIT_NO_REPLACE_OBJECTS): the objects the check and the restore see are the
-    repository's own."""
+    repository's own. The user's and the system's git configuration are not read either (S36 rework C): a filter or an
+    attributes file there would run in the add of every snapshot, check and restore."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION}
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
     if index is not None:
         env["GIT_INDEX_FILE"] = index
     try:
