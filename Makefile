@@ -282,13 +282,17 @@ TESTS = \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
 	scheduler/harness-s26.test.sh \
+	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
+	scheduler/loop-s21.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
 	scheduler/readme-s18.test.sh \
 	scheduler/readme-s26.test.sh \
+	scheduler/readme-s21.test.sh \
+	scheduler/report-s21.test.sh \
 	scheduler/readme-s30.test.sh \
 	scheduler/readme-s31.test.sh \
 	scheduler/agnostic.test.sh \

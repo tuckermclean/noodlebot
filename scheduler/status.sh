@@ -64,13 +64,16 @@ else:
     thr = "HOLDING: " + u["reason"] if u.get("hold") else "open"
 print("usage:   5-hour %s%s, 7-day %s; throttle %s" % (f("five_hour"), ", projected %.0f%%" % (p * 100) if p is not None else "", f("seven_day"), thr) +
       ((", weekly pace hold on (margin %.0f%%)" % (lim.get("seven_day_margin", 0.10) * 100) if lim["seven_day_pace"] else ", weekly pace hold off") if "seven_day_pace" in lim else ""))' "$(dirname "$state")/usage.json" "$here" "$state"
-# each profile of the capacity record: its line of the status issue's Usage section (T06-AC-8, T06-AC-13); none without a record
+# each profile of the capacity record: its line of the status issue's Usage section (T06-AC-8, T06-AC-13); none without a record;
+# then the local profile's state, "local: qualified" or "local: unqualified", from its profile file (S21-AC-7); none without the file
 python3 -I -B -c '
 import sys
 sys.path.insert(0, sys.argv[1])
 import report
 for n, text in report.profile_states(sys.argv[2]):
-    print("profile %s: %s" % (n, text))' "$here" "$state"
+    print("profile %s: %s" % (n, text))
+s = report.local_state()
+if s: print("local: %s" % s)' "$here" "$state"
 # the work scope, as the loop recorded it at its start (no file: no scope)
 if [ -e "$state/scope" ]; then
 	sc=$(cat "$state/scope" 2>/dev/null)
