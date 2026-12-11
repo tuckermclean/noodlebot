@@ -1,39 +1,50 @@
 #!/usr/bin/env python3
 """The result check of a role session (S36): the snapshot of a worktree taken before a request's first role session,
 the check of a role session's result against its guard role, and the putting back of the worktree to the snapshot.
-Standard library only; the repository is read and written through git.
+Standard library only; the repository is read and written through git, every command with the options of GIT_SAFE.
 
   role_check.py snapshot --worktree WT --dir SNAP
                                   records WT in SNAP (made if absent): HEAD and the branch, the index's tree, the tree
-                                  of the non-ignored working files (tracked and untracked, through a temporary index, so
-                                  the session's index is untouched), the ignored files with their sizes and mtimes, the
-                                  folders, and a copy of .noodlebot/roles.yaml when there is one. `complete` is written
-                                  last. A SNAP that already holds `complete` is kept as it is, so a sideways restart is
-                                  checked against the first snapshot; exit 0.
+                                  of the working files (tracked and untracked, the ignored tracked ones included: through
+                                  a temporary index seeded from the index's tree, so the session's index is untouched),
+                                  the untracked ignored files with their sizes and mtimes, the folders, a copy of
+                                  .noodlebot/roles.yaml when there is one, and the git configuration and hooks (config,
+                                  config.worktree, hooks and info of the common git directory and of the worktree's own
+                                  one, when that is another folder): a copy of each in SNAP and a digest of each. `complete`
+                                  is written last. A SNAP that already holds `complete` is kept as it is, so a sideways
+                                  restart is checked against the first snapshot; exit 0.
   role_check.py check --worktree WT --dir SNAP --role ROLE [--guard FILE]
-                                  ROLE is tester, implementer or reviewer. Every path changed since the snapshot (in the
-                                  working files, the index or the ignored files: committed, staged, untracked, deleted,
-                                  renamed or ignored) is judged by guard.py's write check for ROLE, with the globs of the
-                                  snapshot's .noodlebot/roles.yaml, never the session's copy. For the reviewer any change
-                                  fails, and so does a moved HEAD, a changed branch or a changed index. Exit 0 passes;
-                                  exit 2 fails with guard.py's reason on stderr, one line, for the first offending path.
+                                  ROLE is tester, implementer or reviewer. The git configuration and hooks are compared
+                                  before any other git command runs: a change is a violation (the reviewer's own reason
+                                  for the reviewer). Every path changed since the snapshot (in the commits since the
+                                  snapshot's HEAD, the working files, the index or the ignored files: committed, staged,
+                                  untracked, deleted, renamed or ignored) is judged by guard.py's write check for ROLE, with
+                                  the globs of the snapshot's .noodlebot/roles.yaml, never the session's copy. For the
+                                  reviewer any change fails, and so does a moved HEAD, a changed branch or a changed index.
+                                  Exit 0 passes; exit 2 fails with the reason on stderr, one line, for the first offending
+                                  path, or with "the result check could not run" when the commits cannot be compared.
                                   --guard defaults to plugin/hooks/guard.py beside this folder's parent. The guard is read
                                   only when there is a change to judge: with none (for the reviewer, HEAD, the branch and
                                   the index as they were too) the check passes without it.
   role_check.py restore --worktree WT --dir SNAP
-                                  puts HEAD and the branch back to the snapshot, then the non-ignored working files and
-                                  the index, and removes the files the session created, ignored ones too, and the folders
-                                  they leave empty. A changed ignored file that existed is not restored. Exit 0.
+                                  puts back the git configuration and hooks that changed, from the copies and before any git
+                                  command, then HEAD and the branch, the working files and the index. The files the session created
+                                  (ignored ones too), the nested repositories and the symbolic links it made are removed,
+                                  with the folders they leave empty; a path that cannot be removed does not stop the rest.
+                                  A changed untracked ignored file that existed is not restored (only its size and mtime
+                                  are kept). Exit 0, or 1 with every failure named on stderr.
 
 Any other failure exits 1 with one line on stderr (a SNAP that is not complete, a git call that fails, a guard that
 cannot be loaded). A usage error exits 2 (argparse). A caller takes every exit but 0 as a failed check.
 Run it as python3 -I role_check.py.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,8 +53,12 @@ COMPLETE = "complete"
 RECORD = "record.json"
 ROLES = ("tester", "implementer", "reviewer")
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "plugin", "hooks", "guard.py")
-GIT_LOCATION = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE",
-                "GIT_OBJECT_DIRECTORY", "GIT_WORK_TREE")
+GIT_LOCATION = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR",
+                "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_WORK_TREE")
+# every git command runs with these: no fsmonitor script, no hook, the file modes as the index records them
+GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fileMode=true")
+# what each git directory holds of its configuration and hooks: compared, copied and put back
+GIT_PARTS = ("config", "config.worktree", "hooks", "info")
 TIMEOUT = 300
 
 
@@ -52,13 +67,14 @@ class Failure(Exception):
 
 
 def git(wt, *args, index=None, codes=(0,)):
-    """Standard output of git in wt (bytes). The caller's repository location variables are not passed on; index is
-    the index file to use instead of the worktree's; a return code outside codes is a Failure."""
+    """Standard output of git in wt (bytes). The caller's repository location variables are not passed on, and GIT_SAFE
+    comes before the command; index is the index file to use instead of the worktree's; a return code outside codes is a
+    Failure."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION}
     if index is not None:
         env["GIT_INDEX_FILE"] = index
     try:
-        r = subprocess.run(["git", "-C", wt, *args], env=env, capture_output=True, timeout=TIMEOUT)
+        r = subprocess.run(["git", *GIT_SAFE, "-C", wt, *args], env=env, capture_output=True, timeout=TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         raise Failure(f"git {args[0]}: {e}")
     if r.returncode not in codes:
@@ -81,8 +97,102 @@ def write_atomic(path, data):
     os.replace(path + ".tmp", path)
 
 
-def worktree_tree(wt, index):
-    """The tree of the non-ignored working files (tracked and untracked), built through the temporary index file."""
+def git_dirs(wt):
+    """The git directories of wt: the common one, and the worktree's own when that is another folder (a linked worktree)."""
+    common = os.path.abspath(os.path.join(wt, word(git(wt, "rev-parse", "--git-common-dir"))))
+    own = os.path.abspath(word(git(wt, "rev-parse", "--absolute-git-dir")))
+    return [common] if os.path.realpath(own) == os.path.realpath(common) else [common, own]
+
+
+def entries(path):
+    """{path: digest} for what is at path: a link (its target), a folder (its mode and what it holds), a file (its mode and
+    the SHA-256 of its content) or another kind of entry (its mode). Nothing at path gives nothing."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return {}
+    if stat.S_ISLNK(st.st_mode):
+        return {path: "link " + os.readlink(path)}
+    if stat.S_ISDIR(st.st_mode):
+        found = {path: "folder %o" % stat.S_IMODE(st.st_mode)}
+        for name in sorted(os.listdir(path)):
+            found.update(entries(os.path.join(path, name)))
+        return found
+    if stat.S_ISREG(st.st_mode):
+        with open(path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        return {path: "file %o %s" % (stat.S_IMODE(st.st_mode), digest)}
+    return {path: "other %o" % st.st_mode}
+
+
+def git_manifest(gdirs):
+    """{path: digest} of the git configuration and hooks of the git directories: GIT_PARTS of each."""
+    found = {}
+    for gdir in gdirs:
+        for part in GIT_PARTS:
+            found.update(entries(os.path.join(gdir, part)))
+    return found
+
+
+def differing(now, rec):
+    """The paths whose digests differ between now and rec (a path in one of them only counts too), sorted."""
+    return sorted(p for p in set(now) | set(rec) if now.get(p) != rec.get(p))
+
+
+def copy_entry(src, dst):
+    """A copy of the link, file or folder src at dst, modes kept; a link is copied as a link, never followed."""
+    if os.path.islink(src):
+        os.symlink(os.readlink(src), dst)
+    elif os.path.isdir(src):
+        shutil.copytree(src, dst, symlinks=True)
+    else:
+        shutil.copy2(src, dst, follow_symlinks=False)
+
+
+def remove_entry(path):
+    """Removes the link, file or folder tree at path (a link is unlinked, never followed); nothing there is no error."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
+def save_git(gdirs, d):
+    """Copies the git configuration and hooks (the parts that exist) of each git directory into d/git/<its number>."""
+    root = os.path.join(d, "git")
+    if os.path.lexists(root):
+        shutil.rmtree(root)
+    for n, gdir in enumerate(gdirs):
+        for part in GIT_PARTS:
+            src = os.path.join(gdir, part)
+            if os.path.lexists(src):
+                os.makedirs(os.path.join(root, str(n)), exist_ok=True)
+                copy_entry(src, os.path.join(root, str(n), part))
+
+
+def restore_git(rec, d):
+    """Puts back, from the copies in d, the git configuration and hooks of the snapshot's git directories that changed, before
+    any git command runs (a part that is as it was is not written: the common directory is shared with other worktrees).
+    Returns the failures, each named by its path."""
+    failed = []
+    for n, gdir in enumerate(rec["gitdirs"]):
+        for part in GIT_PARTS:
+            dst, src = os.path.join(gdir, part), os.path.join(d, "git", str(n), part)
+            was = {p: v for p, v in rec["gitcfg"].items() if p == dst or p.startswith(dst + os.sep)}
+            try:
+                if entries(dst) != was:
+                    remove_entry(dst)
+                    if os.path.lexists(src):
+                        copy_entry(src, dst)
+            except OSError as e:
+                failed.append(f"{dst}: {e}")
+    return failed
+
+
+def worktree_tree(wt, index, tree):
+    """The tree of the working files (tracked, the ignored tracked ones included, and untracked), built through the temporary
+    index file, which starts as the index's tree (tree): the session's own index is not touched."""
+    git(wt, "read-tree", tree, index=index)
     git(wt, "add", "-A", index=index)
     return word(git(wt, "write-tree", index=index))
 
@@ -110,11 +220,12 @@ def folders(wt):
 
 def state(wt, tmp):
     """The worktree as it is now: HEAD, the branch, the index's tree, the working files' tree and the ignored files."""
+    index = word(git(wt, "write-tree"))
     return {
         "head": word(git(wt, "rev-parse", "--verify", "HEAD")),
         "branch": word(git(wt, "symbolic-ref", "-q", "HEAD", codes=(0, 1))),
-        "index": word(git(wt, "write-tree")),
-        "tree": worktree_tree(wt, os.path.join(tmp, "index")),
+        "index": index,
+        "tree": worktree_tree(wt, os.path.join(tmp, "index"), index),
         "ignored": ignored_files(wt),
     }
 
@@ -144,10 +255,14 @@ def snapshot(wt, d):
     os.makedirs(d, exist_ok=True)
     if os.path.isfile(os.path.join(d, COMPLETE)):
         return
+    gdirs = git_dirs(wt)
+    save_git(gdirs, d)
+    gitcfg = git_manifest(gdirs)
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         rec = state(wt, tmp)
     rec["folders"] = folders(wt)
     rec["roles"] = save_roles(wt, d)
+    rec["gitdirs"], rec["gitcfg"] = gdirs, gitcfg
     write_atomic(os.path.join(d, RECORD), json.dumps(rec, sort_keys=True).encode("ascii"))
     write_atomic(os.path.join(d, COMPLETE), b"complete\n")
 
@@ -167,9 +282,10 @@ def load_guard(path):
 
 
 def changed_paths(wt, rec, now):
-    """Every path changed since the snapshot: in the working files, in the index, among the ignored files."""
+    """Every path changed since the snapshot: in the commits since the snapshot's HEAD (both sides of a rename), in the working
+    files and the index, among the ignored files."""
     out = set()
-    for key in ("tree", "index"):
+    for key in ("head", "tree", "index"):
         if rec[key] != now[key]:
             out.update(names(git(wt, "diff-tree", "-r", "--no-renames", "--name-only", "-z", rec[key], now[key])))
     out.update(p for p, sig in now["ignored"].items() if rec["ignored"].get(p) != sig)
@@ -187,16 +303,26 @@ def reviewer_refusal(guard, root, changed):
 
 
 def check(wt, d, role, guard_file):
-    """None when the session's changes are the role's to make, else the reason for the first path it may not write. The guard
-    is read only for a change to judge: a worktree that did not change since the snapshot passes without it (for the reviewer,
-    HEAD, the branch and the index as they were too), so a guard that cannot be loaded fails only a check with a change."""
+    """None when the session's changes are the role's to make, else the reason for the first path it may not write. The git
+    configuration and hooks are compared first, before any other git command: a change is the reason (the reviewer's own
+    reason for the reviewer). The guard is read only for a change to judge: a worktree that did not change since the snapshot
+    passes without it (for the reviewer, HEAD, the branch and the index as they were too), so a guard that cannot be loaded
+    fails only a check with a change."""
     rec = load(d)
+    cfg = differing(git_manifest(git_dirs(wt)), rec["gitcfg"])
+    if cfg and role != "reviewer":
+        return f"git configuration or hooks changed ({cfg[0]}): no role may change them"
     with tempfile.TemporaryDirectory(dir=d) as tmp:
-        now = state(wt, tmp)
-        changed = sorted(changed_paths(wt, rec, now))
-        moved = any(now[k] != rec[k] for k in ("head", "branch", "index"))
-        if not changed and not (role == "reviewer" and moved):
-            return None
+        changed = []
+        if not cfg:
+            now = state(wt, tmp)
+            try:
+                changed = sorted(changed_paths(wt, rec, now))
+            except Failure:
+                return "the result check could not run"
+            moved = any(now[k] != rec[k] for k in ("head", "branch", "index"))
+            if not changed and not (role == "reviewer" and moved):
+                return None
         guard = load_guard(guard_file)
         # a folder holding only the snapshot's roles.yaml, so the guard judges by the snapshot's globs
         root = os.path.join(tmp, "root")
@@ -216,16 +342,24 @@ def safe_parts(rel):
     return parts
 
 
-def remove_file(wt, rel, kept):
-    """Removes the file rel from the worktree, then the folders it leaves empty, except the snapshot's (kept)."""
-    parts = safe_parts(rel)
+def remove_path(wt, rel, kept):
+    """Removes what the session left at rel, then the folders it leaves empty, except the snapshot's (kept). A rel with a
+    trailing slash is a folder, a nested repository as ls-files lists it: its whole tree goes, when it lies inside the worktree
+    and is no link. A link is unlinked, never followed. A folder where a file was listed is left alone: the files in it are
+    listed on their own."""
+    folder = rel.endswith("/")
+    parts = safe_parts(rel.rstrip("/"))
     for k in range(1, len(parts)):
         if os.path.islink(os.path.join(wt, *parts[:k])):
-            raise Failure(f"cannot restore {rel}: a symbolic link stands in its folder")
+            raise Failure("a symbolic link stands in its folder")
     full = os.path.join(wt, *parts)
     if os.path.isdir(full) and not os.path.islink(full):
-        return  # a folder took the file's place; the files in it are listed on their own
-    if os.path.lexists(full):
+        if not folder:
+            return
+        if not os.path.realpath(full).startswith(os.path.realpath(wt) + os.sep):
+            raise Failure("it resolves outside the worktree")
+        shutil.rmtree(full)
+    elif os.path.lexists(full):
         os.unlink(full)
     for k in range(len(parts) - 1, 0, -1):
         sub = "/".join(parts[:k])
@@ -238,8 +372,10 @@ def remove_file(wt, rel, kept):
 
 
 def restore(wt, d):
-    """Puts the worktree back to the snapshot in d: HEAD and the branch, the non-ignored working files, the index."""
+    """Puts the worktree back to the snapshot in d: the git configuration and hooks first, then HEAD and the branch, the
+    working files and the index. A path that cannot be removed does not stop the rest: the failures are named, exit 1."""
     rec = load(d)
+    failed = restore_git(rec, d)
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         index = os.path.join(tmp, "index")
         present = set(names(git(wt, "ls-files", "-z"))) | set(names(git(wt, "ls-files", "-o", "-z")))
@@ -249,11 +385,18 @@ def restore(wt, d):
             git(wt, "update-ref", rec["branch"], rec["head"])
         else:
             git(wt, "update-ref", "--no-deref", "HEAD", rec["head"])
-        for rel in sorted(present - keep):
-            remove_file(wt, rel, set(rec["folders"]))
+        for rel in sorted(present):
+            if rel.rstrip("/") in keep:
+                continue
+            try:
+                remove_path(wt, rel, set(rec["folders"]))
+            except (Failure, OSError) as e:
+                failed.append(f"{rel}: {e}")
         git(wt, "read-tree", rec["tree"], index=index)
         git(wt, "checkout-index", "-a", "-f", index=index)
         git(wt, "read-tree", rec["index"])  # the index last
+    if failed:
+        raise Failure("could not restore " + "; ".join(failed))
 
 
 def main(argv=None):

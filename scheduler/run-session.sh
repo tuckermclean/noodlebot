@@ -23,11 +23,16 @@
 # <state-dir>/snapshot; a complete one is kept, so a sideways restart is checked against the first). After the record stage its result is checked
 # against its guard role (role_check.py check): a change the rule forbids, or a check that cannot run, is the one line in <state-dir>/violation, and
 # the worktree is put back to the snapshot (role_check.py restore). session.rc stays the first stage's exit code. A worktree with no .git entry that
-# is no git repository (`git -C <worktree> rev-parse --git-dir` fails) gets none of these: no snapshot, no check, no restore, and one stderr line says
-# so. A worktree with a .git entry that git cannot read (a .git file naming a missing folder) fails closed: one stderr line, session.rc 2, exit 2, and
-# no harness starts. A role session that this script does not end itself (it is killed, or stopped with its unit's session) is not checked here: the
-# loop checks it once it is gone (loop.sh role_end, role_stop), from the snapshot, with session.rc absent; a leftover process that left the
-# session's process group is outside the check.
+# is no git repository (`git -C <worktree> rev-parse --git-dir` fails, or its top-level folder is not the worktree: a plain folder inside another
+# repository) gets none of these: no snapshot, no check, no restore, and one stderr line says so. A worktree with a .git entry that git cannot read
+# (a .git file naming a missing folder) fails closed: one stderr line, session.rc 2, exit 2, and no harness starts. A role session that this script
+# does not end itself (it is killed, or stopped with its unit's session) is not checked here: the loop checks it once it is gone (loop.sh role_end,
+# role_stop), from the snapshot, with session.rc absent; a leftover process that left the session's process group is outside the check.
+# S36 scope (documented residuals): the snapshot folder is the request's folder, outside the repository. Under Claude Code a role session's guard
+# allows writes outside the repository, so a Claude implementer can rewrite the snapshot there: it is not protected there. Under Codex the
+# sandbox's writable roots keep it out of reach. The check also compares the git configuration and hooks (config, config.worktree, hooks and info
+# of the common git directory and of the worktree's own): a change is a violation, and restore puts back those that changed. The worktree's .git file (a linked
+# worktree's pointer to its git directory) is neither copied nor put back.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
@@ -103,7 +108,7 @@ cd "$wt" || { echo 2 >"$dir/session.rc"; exit 2; }
 # (judged stays empty). A .git entry that git cannot read is no such worktree: the session does not start (a check that cannot be made fails closed).
 judged=
 if [ -e "$dir/request.json" ]; then
-	if git -C "$wt" rev-parse --git-dir >/dev/null 2>&1; then
+	if git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 && [ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$wt" && pwd -P)" ]; then
 		judged=1
 		if ! python3 -I "$here/role_check.py" snapshot --worktree "$wt" --dir "$dir/snapshot"; then
 			echo "run-session.sh: the worktree of this role session cannot be recorded: no session starts" >&2
