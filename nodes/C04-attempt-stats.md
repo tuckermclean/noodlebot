@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | C03, U02 | C05, P05, W07 | M |
 
-**Owns:** `scheduler/attempt_stats.py` (new), `scheduler/attempt_stats.test.sh` (new), `scheduler/report-c04.test.sh` (new) and their lines in the `Makefile`'s `TESTS`, the fixtures `scheduler/testdata/attempt-stats/` (new); in `scheduler/report.py`, the attempt-stats line of the morning overview; in the README, the line of the section on watching the loop that names `attempt_stats.py`.
+**Owns:** `scheduler/attempt_stats.py` (new), `scheduler/attempt_stats.test.sh` (new), `scheduler/report-c04.test.sh` (new) and their lines in the `Makefile`'s `TESTS`, the fixtures `scheduler/testdata/attempt-stats/` (new); in `scheduler/testdata/report-w05.golden`, the added block of the Monday overview's `Models & attempts` heading and `no role runs recorded` (owner's answer on issue #296, 2026-12-11); in `scheduler/report.py`, the attempt-stats line of the morning overview; in the README, the line of the section on watching the loop that names `attempt_stats.py`.
 **Resolves:** #296
 
 ## Purpose
