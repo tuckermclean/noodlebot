@@ -1,0 +1,4 @@
+{"type":"start","session":"sess-lim","t":"2026-12-09T09:59:00.000Z"}
+{"type":"dispatch","t":"2026-12-09T10:00:00.000Z","id":"lm_1","label":"C03 s1 tester a1","agent":"noodlebot-tester","model_asked":null,"effort_asked":null,"model":"claude-sonnet-5-5","models":["claude-sonnet-5-5"],"input_tokens":100,"output_tokens":50,"cache_read_tokens":1000,"cache_write_tokens":200,"cost_usd":0.25,"started":"2026-12-09T10:00:00Z","ended":"2026-12-09T10:01:00Z","wall_s":60}
+{"type":"dispatch","t":"2026-12-09T10:00:00.000Z","id":"lm_2","label":"C03 s1 implementer a1","agent":"noodlebot-implementer","model_asked":"haiku","effort_asked":null,"model":"claude-haiku-5-5","models":["claude-haiku-5-5"],"input_tokens":220,"output_tokens":440,"cache_read_tokens":3300,"cache_write_tokens":330,"cost_usd":0.375,"started":"2026-12-09T10:00:00Z","ended":"2026-12-09T10:01:00Z","wall_s":100}
+{"type":"start","session":"sess-lim","t":"2026-12-09T09:59:00.000Z"}

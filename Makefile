@@ -280,6 +280,7 @@ TESTS = \
 	scheduler/loop-s19-stranded.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-c02.test.sh \
+	scheduler/role_runs.test.sh \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s29.test.sh \
 	scheduler/loop-s25.test.sh \
@@ -333,6 +334,7 @@ TESTS = \
 	scheduler/scratch-guard.test.sh \
 	scheduler/kill-own.test.sh \
 	scheduler/run-session-s12.test.sh \
+	scheduler/run-session-c03.test.sh \
 	scheduler/loop-s12.test.sh \
 	scheduler/disk.test.sh \
 	scheduler/loop-m06-hold.test.sh \
