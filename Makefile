@@ -128,6 +128,7 @@ TESTS = \
 	plugin/hooks/guard.test.sh \
 	plugin/hooks/guard-git.test.sh \
 	plugin/hooks/guard-shell.test.sh \
+	plugin/hooks/guard-s33.test.sh \
 	scheduler/loop.test.sh \
 	scheduler/loop-s07-kinds.test.sh \
 	scheduler/loop-s07-units.test.sh \
@@ -274,6 +275,7 @@ TESTS = \
 	scheduler/harness-s19.test.sh \
 	scheduler/readme-s19.test.sh \
 	scheduler/capacity-s19.test.sh \
+	scheduler/capacity-s33.test.sh \
 	scheduler/loop-s19-failover.test.sh \
 	scheduler/loop-s19-restart.test.sh \
 	scheduler/loop-s19-error.test.sh \
