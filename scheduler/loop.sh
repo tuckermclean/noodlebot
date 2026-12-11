@@ -103,9 +103,11 @@
 # queue is asked for the first priority unit alone). Only with the start queue on (SCHED_RAMP=1).
 # Pause (T09): a no-throttle node that would start, but that SCHED_MAX or the machine budget (turn.py took exits 3) holds, pauses the loop's youngest
 # running session that is not a no-throttle unit's (preempt.py pick; one a tick; its claude stopped as an idle session's is, its state kept): the status
-# log says "session <name> paused for no-throttle <unit> (<what was full>)". A paused unit holds its folder for every other start, and its session is
-# resumed in its own conversation (pause-resume.md; "resuming session <name> (pid <p>) paused for <unit>; start not counted") once the throttle is open
-# and a slot is free, ahead of the queue's other starts.
+# log says "session <name> paused for no-throttle <unit> (<what was full>)". With the throttle open or held softly the machine-budget pause needs
+# the count exactly at the budget (n == N; above it other loops' sessions hold the slots and one pause frees none). The pause needs the start queue
+# (SCHED_RAMP=1); noodlebot-priority never pauses a session, and a triage, PR update or feedback unit pauses nothing. A paused unit holds its folder
+# for every other start, and its session is resumed in its own conversation (pause-resume.md; "resuming session <name> (pid <p>) paused for <unit>;
+# start not counted") once the throttle is open and a slot is free, ahead of the queue's other starts.
 # At start, once, it makes sure the labels noodlebot, noodlebot-triaged, noodlebot-status and noodlebot-unit exist (labels.py).
 # After each tick's report it publishes the status site (site.py publish) when ~/.config/noodlebot/gist and
 # ~/.config/noodlebot/gist-token exist and SCHED_SITE is not 0; the gist token goes only to that one command.
@@ -3115,7 +3117,8 @@ prio_round() {
 # that is not a no-throttle unit's, and takes its slot. nt_cands lists the candidates (the loop's own sessions, not idle by the usage limit, with a
 # session id, a profile resume_idle could resume, and a command line and worktree to resume in; never a no-throttle unit's); nt_pick chooses one
 # (preempt.py pick: the no-thrash window); nt_pause stops it as resume_idle stops an idle session, with no ended step: its records are the pause;
-# nt_took is turn.py took for the unit, pausing once when the machine budget is full; nt_start is a no-throttle node's start after a pause.
+# nt_took is turn.py took for the unit, pausing once when the machine budget is exactly full (nt_mfull: n == N);
+# nt_start is a no-throttle node's start after a pause.
 ntout='' nt_paused=0   # the output of the last nt_took; the one pause a tick (tick_run resets nt_paused)
 nt_cands() {   # one "<folder> TAB <profile>" line per candidate
 	local f d id p sid sp wt
@@ -3189,12 +3192,13 @@ nt_mfull() {
 	awk -v n="${c%% of *}" -v m="${rest%% *}" 'BEGIN { exit !(m + 0 > 0 && n + 0 >= m + 0 && n + 0 - 1 < m + 0) }' || return 1
 	REPLY=$c
 }
-# nt_took <key> <pausable>: turn.py took for a unit that starts with no queue turn (T07's no-throttle start, T09). With pausable 1, a full
-# machine budget (exit 3) pauses one session for the unit (nt_pause) and took is asked again. Its output is left in ntout; its status returned.
+# nt_took <key> <pausable>: turn.py took for a unit that starts with no queue turn (T07's no-throttle start, T09). With pausable 1, a machine budget
+# exactly at its budget (exit 3 and nt_mfull, n == N) pauses one session for the unit (nt_pause) and took is asked again; above it none is paused.
+# Its output is left in ntout; its status returned.
 nt_took() {
 	local trc
 	ntout=$(python3 -I "$here/turn.py" took "$1" --root "$root" --repo "$rtname" 2>&1); trc=$?
-	if [ "$trc" = 3 ] && [ "$2" = 1 ] && nt_pause "$1" "$(printf '%s' "$ntout" | tr '\n' ' ' | sed 's/ *$//')"; then
+	if [ "$trc" = 3 ] && [ "$2" = 1 ] && nt_mfull && nt_pause "$1" "$(printf '%s' "$ntout" | tr '\n' ' ' | sed 's/ *$//')"; then
 		ntout=$(python3 -I "$here/turn.py" took "$1" --root "$root" --repo "$rtname" 2>&1); trc=$?
 	fi
 	return "$trc"
@@ -3841,8 +3845,8 @@ tick_run() {
 				if [ -n "$rl" ]; then say "$saw; $id: RELEASE found, but it did not start (see above)"; else say "$saw; $id: priority start: it did not start (see above)"; fi
 			fi
 		elif [ "$ramp" = 1 ]; then
-			# T09: a no-throttle node that the full machine budget holds (throttle open) pauses the loop's youngest session that is not a no-throttle
-			# unit's (nt_pause, one a tick) and starts with turn.py took (nt_start); with no such session it waits in the queue, as before
+			# T09: a no-throttle node that the machine budget holds at exactly its budget (nt_mfull, throttle open) pauses the loop's youngest session that is
+			# not a no-throttle unit's (nt_pause, one a tick) and starts with turn.py took (nt_start); with no such session it waits in the queue, as before
 			if [ "$starthold" != 1 ] && [ -n "${pntn[$id]:-}" ] && [ "$nt_paused" = 0 ] && nt_mfull && nt_pause "$id" "$REPLY"; then nt_start "$id" "$name" "$saw" "$kind"
 			else want_node "$id" "$name" "$kind"; fi
 		else start_node "$id" "$name" "$saw" "$kind" && started[$id]=1; fi
