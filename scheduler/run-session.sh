@@ -18,7 +18,7 @@
 # fill: SCHED_FILL_CMD (default `python3 -I <scheduler>/role_runs.py fill`) with <worktree> <state-dir> --repo <owner/name>
 # (NOODLEBOT_FORGE_REPO) appended, under `timeout -k 1` for SCHED_FILL_TIMEOUT whole seconds (default 60; empty, non-numeric or
 # zero: the default). Its output is discarded; a failure or a timeout is one stderr line, and the exit code and session.rc stay
-# the session's.
+# the session's. S33: a role session (its state folder holds request.json) gets no fill.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
@@ -211,9 +211,12 @@ fi
 [ -n "$stopped" ] || group_kill
 wait "$recpid"
 # the role-run fill (C03-AC-6): once the record stage has ended and before session.rc, a worktree with a role-run file is filled
-# (out/*/*/role-runs.jsonl); the fill's output goes nowhere, and its failure or timeout is one stderr line about it
+# (out/*/*/role-runs.jsonl); the fill's output goes nowhere, and its failure or timeout is one stderr line about it. S33-AC-3: a role
+# session (its state folder holds request.json) gets no fill: its worktree's record is the node's own pending one
 fq=
-for f in "$wt"/out/*/*/role-runs.jsonl; do [ -f "$f" ] && fq=1 && break; done
+if [ ! -e "$dir/request.json" ]; then
+	for f in "$wt"/out/*/*/role-runs.jsonl; do [ -f "$f" ] && fq=1 && break; done
+fi
 if [ -n "$fq" ]; then
 	timeout -k 1 "$ftmo" "${fill[@]}" "$wt" "$dir" --repo "${NOODLEBOT_FORGE_REPO:-}" </dev/null >/dev/null 2>&1
 	frc=$?

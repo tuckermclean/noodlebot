@@ -256,8 +256,9 @@
 # catalog (--catalog) when it exists; a version 2 file without one holds starts with S23's line. Without route_on nothing here applies:
 # no route.json, and the S19 and S23 starts as before. The pickup run's pick is copied by pickup.py into the run's folder (small-start reads it).
 # Role sessions (S33): under route_on a node, follow-up, update or feedback session gets NOODLEBOT_STATE (its unit folder) and NOODLEBOT_ROLES
-# (python3 -I <scheduler>/roles.py, the command roles.py start, wait and ladder run as) from launch. At each tick (role_tick, after the running
-# sessions) a request of a live unit (roles/<n>/request.json) that has no route.json and no result.json is the router's pick for its role and
+# (python3 -I <scheduler>/roles.py, the command roles.py start, wait and ladder run as) from launch and from its resumes (role_env). At each
+# tick (role_tick, in tick_run: after the running sessions are listed and their ends handled and the start hold is known, before prio_sync and
+# resume_idle) a request of a live unit (roles/<n>/request.json) that has no route.json and no result.json is the router's pick for its role and
 # rung: router.py pick --needs role_sessions, the unit as --unit, the models and pools it was refused on excluded. Its claim is taken under the
 # unit's ID by the pick and moved to the request folder, the role session's own key (capacity.py counts it while its session.pid runs), then
 # route.json and profile are the pick and run-session.sh starts the role session in the unit's worktree as SCHED_PROFILE only: no start, no
@@ -1694,7 +1695,7 @@ stop_idle() {
 # No other eligible profile: the session stays as it is, one status line per streak. A reset ahead is never a waiting unit (the stop
 # needs no turn; the restart does). One profile in the order: nothing before the reset, as before.
 resume_idle() {
-	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp
+	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp rl
 	[ "$throttled" = 1 ] && [ "$ramp" != 1 ] && return
 	# S23: under a policy hold no limit-idle session is stopped, resumed or handed to the queue (running ones go on)
 	if [ "$pol_hold" = 1 ]; then [ -n "$only" ] && return 1; return 0; fi
@@ -1826,7 +1827,8 @@ resume_idle() {
 		rm -f "$d/session.rc" "$d/session.unit"
 		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")   # S23: the session keeps its role
 		rsp=(); if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
-		env "${rsp[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		role_env "$d" "$(route_kind "$d")"   # S33: and keeps the role words its start gives (role_env)
+		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
@@ -1849,7 +1851,7 @@ declare -A rsaid=()   # the paused sessions whose resume waits: one status line 
 # resume_wait <saw> <dir> <name> <unit> <text>: the resume of a paused session waits (one status line per streak)
 resume_wait() { [ -n "${rsaid[$2]:-}" ] || { rsaid[$2]=1; say "$1; session $3 paused for $4 waits to resume: $5"; }; }
 resume_paused() {
-	local saw=$1 f k id d name sp wt prompt mrole pr unit ep sid trc rsp
+	local saw=$1 f k id d name sp wt prompt mrole pr unit ep sid trc rsp rl
 	local -a plist=()
 	for f in "$state"/node/*/paused "$state"/issue/*/paused "$state"/pr/*/paused "$state"/adopt/*/paused; do
 		[ -e "$f" ] || continue
@@ -1898,7 +1900,8 @@ resume_paused() {
 		{ cat "$here/pause-resume.md"; printf '\nThe loop paused this session at %s UTC (epoch %s) for the no-throttle unit %s.\n' "$(date -u -d "@$ep" +%H:%M:%S)" "$ep" "$unit"; } >"$d/resume-prompt.md"
 		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")
 		rsp=(); if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
-		env "${rsp[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		role_env "$d" "$(route_kind "$d")"   # S33: and keeps the role words its start gives (role_env)
+		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
@@ -1995,6 +1998,14 @@ route_kind() {
 	"$state"/adopt/*) echo adopt ;;
 	*) echo node ;;
 	esac
+}
+# role_env <unit dir> <kind>: S33: rl becomes the words a role-dispatching session gets: NOODLEBOT_STATE (the unit folder) and NOODLEBOT_ROLES (python3 -I
+# <scheduler>/roles.py, the command the role requests run as), for a node, follow-up, update or feedback kind, under route_on and for a unit with a
+# route.json (its routed start's pick). Launch and both resumes set it; the caller declares rl local. Otherwise rl is empty.
+role_env() {
+	rl=()
+	[ "$route_on" = 1 ] && [ -e "$1/route.json" ] || return 0
+	case $2 in node | followup | update | feedback) rl=(NOODLEBOT_STATE="$1" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
 }
 # router_call <router.py arguments>: one router.py call under the loop's runtime root: its stdout in rt_out, its status returned. Its stderr
 # lines go to the status log as capacity()'s do (each line once, and again after $quiet_s seconds).
@@ -2145,8 +2156,8 @@ launch() {
 	# session's attempts only (cap_end)
 	[ -z "$lprof" ] || { : >"$2/session.jsonl"; hev starts "$2" >"$2/claim.starts"; } 2>/dev/null
 	# 9>&-: the session must not hold the loop's lock.
-	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (rk is set only under route_on)
-	case $rk in node | followup | update | feedback) rl=(NOODLEBOT_STATE="$2" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
+	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (role_env; rk is set only under route_on)
+	role_env "$2" "$rk"
 	env ${lprof:+SCHED_PROFILE=$lprof} "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
 	pid=$! node=${3##* }
 	echo "$pid" >"$2/session.pid"
@@ -2184,7 +2195,8 @@ role_serve() {
 	IFS=$'\t' read -r n role rung <<<"$(python3 -I -c 'import json, sys
 r = json.load(open(sys.argv[1]))
 print("\t".join(str(r[k]) for k in ("id", "role", "rung")))' "$q/request.json" 2>/dev/null)"
-	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] || return 1
+	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] ||
+		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role and rung"; return 1; }
 	pol=$d/models.json; [ -f "$pol" ] || pol=$HOME/.config/noodlebot/models.json
 	[ -z "$cap_order" ] || pa=(--pools "$cap_order")
 	{ while read -r rr nm; do [ "$rr" = $((rung - 1)) ] && ex+=(--exclude-model "$nm"); done <"$q/refused"; } 2>/dev/null
