@@ -16,7 +16,9 @@ check of a role session's result against its guard role's rules, and putting the
 comment; in `scheduler/roles.py`, the reason a `failed` result carries in what `wait` prints; the "Codex role sessions"
 section of `scheduler/harnesses/README.md` (new: the table of each guard rule and what enforces it) and the Codex role
 line of the README's harness part; `scheduler/harness-s36.test.sh` (new), `scheduler/role-check.test.sh` (new),
-`scheduler/loop-s36.test.sh` (new), `scheduler/loop-s36-end.test.sh` (new) and their lines in the `Makefile`'s `TESTS`.
+`scheduler/loop-s36.test.sh` (new), `scheduler/loop-s36-end.test.sh` (new), `scheduler/loop-s36-kill.test.sh` (new),
+`scheduler/run-session-s36.test.sh` (new) and their lines in the `Makefile`'s `TESTS`; in `scheduler/loop.sh`, the check of a role
+session that run-session.sh did not end itself (killed, or stopped with its unit's session).
 **Resolves:** #345
 
 ## Purpose
@@ -61,6 +63,10 @@ Codex cannot hold, stays off for Codex.
     restarted.
   - For the Codex role, the session that breaks its rule is a fake `codex` one; for the other two it is a fake-harness
     one.
+- `scheduler/loop-s36-kill.test.sh` (new): a role session whose run-session.sh was killed, and one stopped with its unit's session,
+  that wrote a path its rule forbids are checked by the loop: the request ends `failed` with `role violation` (killed) or
+  `stopped` with the worktree restored (stopped). `scheduler/run-session-s36.test.sh` (new): a worktree whose `.git` cannot be read
+  fails closed; a worktree that is no git repository is not checked.
 - The existing suite passes; the four exact-capability assertions in `scheduler/harness.test.sh` are updated to expect the added `role_session:<role>` capabilities, and every other test's expectations are unchanged.
 
 ## Changes
