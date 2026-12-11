@@ -6,7 +6,8 @@
 
 **Owns:** in `scheduler/capacity.py`, the `--kind` option of `select` (a profile whose harness lacks `roles` is not
 eligible for a role-dispatching session kind) and its reason; in `scheduler/loop.sh`, the session kind each selection
-passes; `scheduler/capacity-s28.test.sh` (new), `scheduler/loop-s28.test.sh` (new) and their lines in the `Makefile`'s
+passes; in `scheduler/unattended-triage.md`, the profile-switch block of its resume section (as `scheduler/unattended.md` has
+one, S19-AC-4), so that a triage restarted on another profile is told so; `scheduler/capacity-s28.test.sh` (new), `scheduler/loop-s28.test.sh` (new) and their lines in the `Makefile`'s
 `TESTS`.
 **Resolves:** #344
 
