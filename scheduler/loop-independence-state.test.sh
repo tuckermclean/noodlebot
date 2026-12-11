@@ -85,6 +85,13 @@ t6ok "S22-AC-4: ... (rd)" waiting rd "$UD" deepseek
 kept_state() { case $WIN_RA in *rejected*) ;; *) return 1 ;; esac; [ -n "$COOL_RC" ] && [ "$COOL_RC" != null ] && [ "$SET_RD" = 0.9 ]; }
 t6ok "S22-AC-4: the recorded state to keep is not empty: a rejected window of claude, a cooldown of claude, 0.90 settled by deepseek" kept_state
 t6ok "S22-AC-4: the first loop takes over the running session of N01 on deepseek: no start, the pid is alive, the profile file says deepseek (rb)" dl sess_kept 1
+# the restart below stops the first loops: ra's and rc's loop must have handled their session's limit end by then (its status line, the start
+# given back: `starts` back to 0), or the first loop is stopped before it gave the start back and the next start counts as the second
+limit_handled() { t6logq "$(t6st "$1" "$2")" 'session N01 stopped by the usage limit \(rc 1\); start not counted' && [ "$(cat "$3/starts" 2>/dev/null)" = 0 ]; }
+ra_handled() { limit_handled "$RRA" ra "$UA"; }
+rc_handled() { limit_handled "$RRC" rc "$UC"; }
+t6ok "S22-AC-4: claude's limit end is handled and its start given back (starts 0) before the loop is stopped (ra)" dl ra_handled
+t6ok "S22-AC-4: claude's limit end with no reading is handled and its start given back (starts 0) before the loop is stopped (rc)" dl rc_handled
 
 # ---- the restart: every first loop is stopped, a new one is started on the same root with the whole order
 for p in "$L1_RA" "$L1_RB" "$L1_RC" "$L1_RD"; do s19stop "$p"; done
