@@ -184,7 +184,9 @@ h2_flow() {
 # H3: without the file (M06-AC-6): the nodes start as before, no disk.json, no podman call, no disk hold line.
 h3_flow() {
 	local c=h3 sd=$m6/c/h3/data/state/h3
-	m6ok "M06-AC-6: without the file the nodes start as before (A01, B01)" "$c" wait_until 12 m6_ran "$c" A01 B01
+	# the wait ends as soon as both starts are seen; a start under load can take longer than 12 s (12.1 s in a loaded run,
+	# S19 #380), so the bound is 60 s
+	m6ok "M06-AC-6: without the file the nodes start as before (A01, B01)" "$c" wait_until 60 m6_ran "$c" A01 B01
 	wait_ticks 2 "$sd"
 	m6ok "M06-AC-6: no disk.json is written" "$c" test ! -e "$m6/c/$c/data/state/disk.json"
 	m6ok "M06-AC-6: no podman is called" "$c" test ! -s "$m6/c/$c/podman.log"
