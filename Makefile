@@ -76,6 +76,7 @@ TESTS = \
 	scheduler/usage.test.sh \
 	scheduler/usage-t06.test.sh \
 	scheduler/capacity.test.sh \
+	scheduler/capacity-s27.test.sh \
 	scheduler/capacity-t08.test.sh \
 	scheduler/capacity-t08-month.test.sh \
 	scheduler/loop-t06.test.sh \
@@ -303,6 +304,7 @@ TESTS = \
 	scheduler/harness-s32.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
+	scheduler/loop-s27.test.sh \
 	scheduler/loop-s21.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \

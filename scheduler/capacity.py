@@ -13,7 +13,8 @@ The record is $NOODLEBOT_DATA/state/capacities.json, {"profiles": {NAME: {...}}}
 lock on state/capacities.lock. state/capacities.initialized is written when the ledger is first created. A ledger that is
 unreadable or corrupt, or missing after that marker, makes a metered profile ineligible with one status line; a true
 first use (neither file) initializes it; a non-metered profile proceeds. A profile's settings are its S18 profile file,
-read by the backend's own reader.
+read by the backend's own reader, and a codex profile's (S27) by harness.py's: no credential, never metered (METERED=1 refuses
+it), and held by its Codex usage limit until the reset (codex_holds).
 
 A profile is eligible while its credential is readable, no window is rejected and no balance hold is set, no cooldown
 runs, no soft hold (the 5-hour projection, the 7-day pace) is set unless --priority, it is under MAX_SESSIONS (live
@@ -66,9 +67,15 @@ try:
     USAGE_ERR = None
 except Exception as e:   # no usable usage.py: no readings, so no window is read and no usage.holds
     usage, USAGE_ERR = None, "%s: %s" % (type(e).__name__, e)
+try:
+    import harness   # the harness's profile reader (S26): a profile file's HARNESS key names the harness that runs it
+except (Exception, SystemExit):   # no usable harness.py: no profile file is read as a codex profile's
+    harness = None
 
 LEDGER, MARKER, LOCK = "capacities.json", "capacities.initialized", "capacities.lock"
 KINDS = ("node", "issue", "pr", "adopt")   # the unit folders whose session.pid is a session (turn.py's rule)
+LOG_KINDS = ("node", "issue", "pr", "pickup", "adopt", "probe")   # the unit folders codex_holds reads (usage.py's)
+WEEK = 7 * 86400   # only the logs changed in the last week are read (usage.py's)
 GAP = 60.0   # SCHED_START_GAP when it is unset: the seconds a claim with no session stays pending
 TOL = 1e-9   # slack on the admission sum, so that an exact fit is admitted
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -175,6 +182,8 @@ def settings(name):
     the reason repeats no text of the file (see unreadable)."""
     if not NAME.match(name):
         raise Bad("invalid profile name %r" % name)
+    if codex_harness(name):
+        return codex_settings(name)
     cc = backend_profiles()
     try:
         prof = cc._settings(name)
@@ -184,6 +193,31 @@ def settings(name):
     return {"cred": cred, "metered": flag(prof, "METERED"), "max": max_sessions(prof),
             "limit": finite(prof.get("SPEND_LIMIT_USD")), "reserve": amount(prof, "SPEND_RESERVE_USD", 1.0),
             "unknown": amount(prof, "SPEND_UNKNOWN_USD", 1.0), "cooldown": amount(prof, "COOLDOWN", 300.0)}
+
+
+def profile_keys(name):
+    """A profile file's KEY=value settings as harness.py reads them: {} for no file, for the anthropic profile (whose file is
+    never read) and when harness.py cannot be used."""
+    if name == "anthropic" or harness is None or not NAME.match(name):
+        return {}
+    return harness._profile_settings(name)
+
+
+def codex_harness(name):
+    """Whether profile NAME runs under the codex harness (S27 Changes 2): the built-in codex profile, or a profile file whose
+    HARNESS is codex (harness.py's rule, S26)."""
+    return name == "codex" or profile_keys(name).get("HARNESS") == "codex"
+
+
+def codex_settings(name):
+    """A codex profile's settings (S27 Changes 2): no credential (Codex's login is its own, and $CODEX_HOME is never read),
+    never metered, so no admission budget, no reservation and no spend. METERED=1 in its file refuses it, the reason naming
+    the key and never its value (SPEC principle 4). MAX_SESSIONS and COOLDOWN are its file's, as for any profile."""
+    prof = profile_keys(name)
+    if flag(prof, "METERED"):
+        raise Bad("profile %s: METERED is not allowed for the codex harness" % name)
+    return {"cred": None, "metered": False, "max": max_sessions(prof), "limit": None, "reserve": 0.0, "unknown": 0.0,
+            "cooldown": amount(prof, "COOLDOWN", 300.0)}
 
 
 def readable(path):
@@ -449,6 +483,41 @@ def pending(claims, key, now, gap):
                if k != key and now - cl["time"] < gap and not live_pid(os.path.join(k, "session.pid")) and not held(cl))
 
 
+def codex_holds(state, now):
+    """{codex profile: the time its latest Codex usage limit holds it until} (S27 Changes 1). A rejected usage event (not
+    info_bad) of a codex session holds its profile until its reset; a reset that is not a number is no reset, and the hold
+    then lasts the profile's COOLDOWN from the log's mtime (Codex's lines carry no time, so the mtime is their observation).
+    The latest rejection of a profile counts, the logs taken in mtime order. As usage.readings does, only the logs changed in
+    the last week by the real clock are read; a hold is not cut at --now (a log later than --now holds until its reset)."""
+    if harness is None:
+        return {}
+    cands = []
+    for kind in LOG_KINDS:
+        for d in glob.glob(os.path.join(glob.escape(state), "*", kind, "*")):
+            try:
+                m = harness.log_stat(d).get("mtime")
+                if m is not None and m >= time.time() - WEEK and harness.state_backend(d).NAME == "codex":
+                    cands.append((m, d))
+            except Exception:
+                continue
+    out = {}
+    for m, d in sorted(cands):
+        try:
+            evs = harness.events(d, write=False, types={"usage", "start"})
+        except Exception:
+            continue
+        prof = profile_of(d)
+        for e in evs:
+            if e.get("type") == "start":
+                prof = e.get("profile") or prof   # the attempt's profile, as usage.readings takes it
+            elif e.get("type") == "usage" and e.get("status") == "rejected" and not e.get("info_bad"):
+                p = e.get("profile") or prof
+                if codex_harness(p):
+                    reset = number(e.get("reset"))
+                    out[p] = reset if reset is not None else m + cooldown_of(p)
+    return out
+
+
 def view(name, c, key=None, priority=False):
     """(the record fields of profile NAME at c's time, the reasons it cannot be selected now, the reservation a selection
     of it makes). key: the claim being made, which is not counted against itself (a unit holds one reservation).
@@ -474,6 +543,9 @@ def view(name, c, key=None, priority=False):
                 if r.get("status") == "rejected" and r["resetsAt"] > c.now]
     if v["balance_hold"]:
         hard.append("balance hold")
+    until = c.codex.get(name)   # a Codex usage limit holds its codex profile until its reset (S27 Changes 1)
+    if until is not None and until > c.now:
+        hard.append("usage limit until %d" % until)
     cool = v["cooldown_until"]
     cool_on = cool is not None and cool > c.now
     claims = v["claims"]
@@ -668,12 +740,13 @@ def run(a, now, state):
     except OSError:
         pass   # a state folder that cannot be made: nothing is locked or written, and a metered profile starts nothing
     readings = usage.readings(state, now) if usage is not None else {}
+    codex = codex_holds(state, now)
     bud, bud_err = read_budget(budget_file())   # MONTHLY_USD, or why the file cannot be used (T08-AC-1)
     fd = lock(state)
     try:
         led, writable, acct = accounting(state, fd)
         c = types.SimpleNamespace(
-            now=now, state=state, led=led, acct=acct, readings=readings, gap=start_gap(),
+            now=now, state=state, led=led, acct=acct, readings=readings, codex=codex, gap=start_gap(),
             lim5=float(os.environ.get("USAGE_5H_LIMIT", "0.90")),
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
             pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err)
