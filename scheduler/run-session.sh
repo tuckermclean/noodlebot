@@ -18,7 +18,7 @@
 # fill: SCHED_FILL_CMD (default `python3 -I <scheduler>/role_runs.py fill`) with <worktree> <state-dir> --repo <owner/name>
 # (NOODLEBOT_FORGE_REPO) appended, under `timeout -k 1` for SCHED_FILL_TIMEOUT whole seconds (default 60; empty, non-numeric or
 # zero: the default). Its output is discarded; a failure or a timeout is one stderr line, and the exit code and session.rc stay
-# the session's. S33: a role session (its state folder holds request.json) gets no fill.
+# the session's. S33: a role session (its state folder holds request.json) gets no fill, and no forge variable or NOODLEBOT_ROLES.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
@@ -91,6 +91,9 @@ unset ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN
 unset NOODLEBOT_FORGE_TOKEN_SCRIPT
 [ -z "${NOODLEBOT_FORGE_REPO:-}" ] || export NOODLEBOT_FORGE_REPO
 export NOODLEBOT_FORGE="$here/forge-cli.sh"
+# S33-AC-3: a role session (its state folder holds request.json) gets no forge variable and no NOODLEBOT_ROLES: the harness process it starts
+# holds neither (the backend's own scrub, claude_code.py's _role_env, is a second layer). Its fill is skipped below, so FORGE_REPO goes too.
+if [ -e "$dir/request.json" ]; then unset NOODLEBOT_FORGE NOODLEBOT_FORGE_REPO NOODLEBOT_ROLES; fi
 [ -z "${NOODLEBOT_VERSION:-}" ] || export NOODLEBOT_VERSION
 # the harness backend (harness.py, SCHED_HARNESS) runs the session, keeps its credential and writes events.jsonl: its
 # first stage becomes the agent CLI (a direct child of this script, the process the loop signals), the second one
