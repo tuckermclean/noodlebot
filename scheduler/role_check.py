@@ -34,6 +34,9 @@ Standard library only; the repository is read and written through git, every com
                                   A changed untracked ignored file that existed is not restored (only its size and mtime
                                   are kept). Exit 0, or 1 with every failure named on stderr.
 
+A linked worktree's `.git` file (its pointer to its own git directory) is saved by snapshot, compared by check before any
+other git command, and put back by restore before any other git command.
+
 Any other failure exits 1 with one line on stderr (a SNAP that is not complete, a git call that fails, a guard that
 cannot be loaded). A usage error exits 2 (argparse). A caller takes every exit but 0 as a failed check.
 Run it as python3 -I role_check.py.
@@ -51,6 +54,7 @@ import tempfile
 
 COMPLETE = "complete"
 RECORD = "record.json"
+DOTGIT = "dotgit"  # the snapshot's copy of a linked worktree's .git file
 ROLES = ("tester", "implementer", "reviewer")
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "plugin", "hooks", "guard.py")
 GIT_LOCATION = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR",
@@ -102,6 +106,24 @@ def git_dirs(wt):
     common = os.path.abspath(os.path.join(wt, word(git(wt, "rev-parse", "--git-common-dir"))))
     own = os.path.abspath(word(git(wt, "rev-parse", "--absolute-git-dir")))
     return [common] if os.path.realpath(own) == os.path.realpath(common) else [common, own]
+
+
+def dotgit_entry(wt):
+    """What the worktree's .git entry is, read directly (no git command runs): none, dir, link <target>, other <mode>, or
+    file <SHA-256 of its bytes>."""
+    path = os.path.join(wt, ".git")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "none"
+    if stat.S_ISLNK(st.st_mode):
+        return "link " + os.readlink(path)
+    if stat.S_ISDIR(st.st_mode):
+        return "dir"
+    if stat.S_ISREG(st.st_mode):
+        with open(path, "rb") as f:
+            return "file " + hashlib.sha256(f.read()).hexdigest()
+    return "other %o" % st.st_mode
 
 
 def entries(path):
@@ -170,6 +192,18 @@ def save_git(gdirs, d):
                 copy_entry(src, os.path.join(root, str(n), part))
 
 
+def save_dotgit(wt, d):
+    """Records the worktree's .git entry: a regular file is copied to d (DOTGIT), its mode and times kept as save_git keeps
+    them. Returns the entry, as dotgit_entry gives it."""
+    entry = dotgit_entry(wt)
+    saved = os.path.join(d, DOTGIT)
+    if os.path.lexists(saved):
+        os.unlink(saved)
+    if entry.startswith("file "):
+        copy_entry(os.path.join(wt, ".git"), saved)
+    return entry
+
+
 def restore_git(rec, d):
     """Puts back, from the copies in d, the git configuration and hooks of the snapshot's git directories that changed, before
     any git command runs (a part that is as it was is not written: the common directory is shared with other worktrees).
@@ -187,6 +221,33 @@ def restore_git(rec, d):
             except OSError as e:
                 failed.append(f"{dst}: {e}")
     return failed
+
+
+def put_back_dotgit(wt, rec, d):
+    """Writes the snapshot's .git file back over what the session left in its place, before any git command runs. A symbolic
+    link or an empty folder there is removed first; a folder with files in it is not removed, and that fails. A snapshot that
+    holds no file (a folder, or nothing) has nothing to write back, so any change to its .git fails."""
+    path = os.path.join(wt, ".git")
+    if dotgit_entry(wt) == rec["dotgit"]:
+        return
+    saved = os.path.join(d, DOTGIT)
+    if not rec["dotgit"].startswith("file ") or not os.path.isfile(saved):
+        raise Failure(f"the snapshot holds no .git file to put back (it held {rec['dotgit']})")
+    if os.path.islink(path):
+        os.unlink(path)
+    elif os.path.isdir(path):
+        if os.listdir(path):
+            raise Failure("a folder with files in it stands where .git was: it is not removed")
+        os.rmdir(path)
+    fd, tmp = tempfile.mkstemp(dir=wt, prefix=".git.", suffix=".tmp")
+    os.close(fd)
+    try:
+        copy_entry(saved, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def worktree_tree(wt, index, tree):
@@ -255,6 +316,7 @@ def snapshot(wt, d):
     os.makedirs(d, exist_ok=True)
     if os.path.isfile(os.path.join(d, COMPLETE)):
         return
+    dotgit = save_dotgit(wt, d)
     gdirs = git_dirs(wt)
     save_git(gdirs, d)
     gitcfg = git_manifest(gdirs)
@@ -262,6 +324,7 @@ def snapshot(wt, d):
         rec = state(wt, tmp)
     rec["folders"] = folders(wt)
     rec["roles"] = save_roles(wt, d)
+    rec["dotgit"] = dotgit
     rec["gitdirs"], rec["gitcfg"] = gdirs, gitcfg
     write_atomic(os.path.join(d, RECORD), json.dumps(rec, sort_keys=True).encode("ascii"))
     write_atomic(os.path.join(d, COMPLETE), b"complete\n")
@@ -303,13 +366,16 @@ def reviewer_refusal(guard, root, changed):
 
 
 def check(wt, d, role, guard_file):
-    """None when the session's changes are the role's to make, else the reason for the first path it may not write. The git
-    configuration and hooks are compared first, before any other git command: a change is the reason (the reviewer's own
-    reason for the reviewer). The guard is read only for a change to judge: a worktree that did not change since the snapshot
-    passes without it (for the reviewer, HEAD, the branch and the index as they were too), so a guard that cannot be loaded
-    fails only a check with a change."""
+    """None when the session's changes are the role's to make, else the reason for the first path it may not write. The .git
+    file, then the git configuration and hooks, are compared first, before any other git command: a change is the reason
+    (the reviewer's own reason for the reviewer). The guard is read only for a change to judge: a worktree that did not change
+    since the snapshot passes without it (for the reviewer, HEAD, the branch and the index as they were too), so a guard that
+    cannot be loaded fails only a check with a change."""
     rec = load(d)
-    cfg = differing(git_manifest(git_dirs(wt)), rec["gitcfg"])
+    if dotgit_entry(wt) != rec["dotgit"]:  # first: git would read another repository through a changed pointer
+        cfg = [os.path.join(wt, ".git")]
+    else:
+        cfg = differing(git_manifest(git_dirs(wt)), rec["gitcfg"])
     if cfg and role != "reviewer":
         return f"git configuration or hooks changed ({cfg[0]}): no role may change them"
     with tempfile.TemporaryDirectory(dir=d) as tmp:
@@ -372,9 +438,15 @@ def remove_path(wt, rel, kept):
 
 
 def restore(wt, d):
-    """Puts the worktree back to the snapshot in d: the git configuration and hooks first, then HEAD and the branch, the
-    working files and the index. A path that cannot be removed does not stop the rest: the failures are named, exit 1."""
+    """Puts the worktree back to the snapshot in d: the .git file first, then the git configuration and hooks, then HEAD and
+    the branch, the working files and the index. A .git that cannot be put back runs no git command: the failure is named,
+    exit 1. A path that cannot be removed does not stop the rest: the failures are named, exit 1."""
     rec = load(d)
+    try:
+        put_back_dotgit(wt, rec, d)  # before any git command: from here on git reads the worktree's own .git
+    except (Failure, OSError) as e:
+        failed = restore_git(rec, d)
+        raise Failure("could not restore " + "; ".join([f"{os.path.join(wt, '.git')}: {e}"] + failed))
     failed = restore_git(rec, d)
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         index = os.path.join(tmp, "index")
