@@ -227,6 +227,11 @@
 # checks that copy under the selected profile, and gives pickup.py NOODLEBOT_MODELS and NOODLEBOT_MODEL_ROLE=pickup on its command line,
 # so its small session gets the pickup pair (pickup.py itself takes no change). A failed or invalid copy runs no pickup that tick, and
 # report.log names the path; without the file pickup.py gets neither variable.
+# Model catalog (S30): ~/.config/noodlebot/catalog.json, when it exists (tested with -e), is checked at the start of every tick,
+# right after the policy check, by catalog.py check (timeout 10, as the policy's). An invalid or unreadable file, or a check
+# that does not return, holds the tick's new starts exactly as an invalid policy file does (pol_hold: every kind S23 names;
+# running sessions go on), and one status line names the file and its first problem, once per change of that problem. A valid
+# file, or none, changes nothing: catalog.py is not run without the file.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -3295,11 +3300,31 @@ policy_check() {
 	[ "$first" = "$pol_said" ] || { say "model policy $pf is invalid: $first; no new session starts until it is fixed"; pol_said=$first; }
 }
 
+# catalog_check (S30): the model catalog, checked at the start of every tick right after policy_check, before any start. Without the
+# file catalog.py is not run and nothing changes, and neither does a valid file. An invalid file, one catalog.py cannot read (exit 2:
+# its message is the problem) and a check that does not return (exit 124, timeout 10) set cat_hold; tick_run then sets pol_hold, so the
+# tick holds what a policy hold holds. The status line is said once per change of the first problem; a tick that finds the file valid or
+# absent forgets it.
+cat_hold=0 cat_said=''
+catalog_check() {
+	local cf=$HOME/.config/noodlebot/catalog.json out rc first
+	if [ ! -e "$cf" ]; then cat_hold=0 cat_said=''; return 0; fi
+	out=$(timeout 10 python3 -I "$here/catalog.py" check "$cf" 2>&1); rc=$?
+	if [ "$rc" = 0 ]; then cat_hold=0 cat_said=''; return 0; fi
+	cat_hold=1
+	[ "$rc" != 124 ] || out="catalog.py check timed out"
+	first=$(printf '%s\n' "$out" | head -n 1); first=${first#catalog.py: }
+	[ -n "$first" ] || first="catalog.py check exit $rc"
+	[ "$first" = "$cat_said" ] || { say "catalog $cf is invalid: $first; no new session starts until it is fixed"; cat_said=$first; }
+}
+
 tick_run() {
 	local f dout dline drc
 	fb_ok=0
 	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
 	policy_check   # S23: before any start of this tick
+	catalog_check   # S30: after the policy check, which resets pol_hold; an invalid catalog holds the same starts
+	[ "$cat_hold" = 1 ] && pol_hold=1
 	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
 	# With the work scope they are taken after the fetch, on the fetched origin/main (a failed fetch leaves them).
 	rels=()
@@ -3647,7 +3672,7 @@ tick_run() {
 
 	local held=''; [ "$throttled" = 1 ] && held="; throttle holding new sessions"
 	[ "$dhold" = 1 ] && held="$held; disk hold holding new sessions"
-	[ "$pol_hold" = 1 ] && held="$held; the policy file holds new sessions"
+	[ "$pol_hold" = 1 ] && held="$held; the policy or catalog file holds new sessions"
 	if [ "${#live[@]}" = 0 ]; then note "$saw; nothing ready$held"
 	else
 		local l=() e k
