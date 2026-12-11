@@ -7,7 +7,7 @@
 **Owns:** in the end-to-end loop tests `scheduler/loop-s19-wait.test.sh` and `scheduler/loop-s19-restart.test.sh`: the
 deadlines (`DL`, set at lines 41 and 120 of the first and 124, 220 and 247 of the second at this spec's base) and how
 each "the unit starts" check waits (S19-AC-6 and S19-AC-7 and S19-AC-10 of the first; S19-AC-2 and S19-AC-4 of the
-second); in `scheduler/loop-s19-failover.test.sh`, `scheduler/loop-s19-stranded.test.sh`, `scheduler/loop-s19-error.test.sh` and
+second), and when the r9 check of S19-AC-2 reads the session it checks (`alone9`, called at line 277 at this spec's base: Change 1 shows it fails in every loaded base run, because the file outlives the 120 s grace of S06 that the check's premise is inside); in `scheduler/loop-s19-failover.test.sh`, `scheduler/loop-s19-stranded.test.sh`, `scheduler/loop-s19-error.test.sh` and
 `scheduler/loop-s19-error2.test.sh`: the same waits, only where the diagnosis (Change 1) names one as a cause; in
 `scheduler/loop-m06-hold.test.sh`: the wait of the M06-AC-6 start check (`wait_until 12 m6_ran`, line 187); in
 `scheduler/loop-s20.test.sh`: the waits of the four S20-AC-3 start checks (lines 149 to 152) and the deadline they use
