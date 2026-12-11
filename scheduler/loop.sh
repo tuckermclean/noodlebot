@@ -198,10 +198,11 @@
 # feedback, triage or adopt; a resume's by its folder; pickup; probe; the throttle's none), so a profile whose harness lacks roles (codex) is
 # passed over for a role-dispatching kind (node, followup, update, feedback) and still takes triage, adoption, pickup and probe starts. The
 # loop's own harness having roles and a profile of the order lacking them (roles_lack, asked at start), roles_check asks once a tick whether any
-# profile of the order can run a node build (no routed start): when none can while the throttle is open, roles_ok is 0 and every such unit (node, follow-up, PR update or feedback) waits as S25's units do, with
+# profile of the order can run a node build (no routed start), by the selection launch makes for an open throttle (no explicit priority): when
+# none can while the throttle is open, roles_ok is 0 and every such unit (node, follow-up, PR update or feedback) waits as S25's units do, with
 # no turn, start or FAILED, its records and RELEASE marker kept, and one status line per streak names the reasons (roles_held: "<unit>: not
-# started, no eligible profile runs it: <reasons>"). A held idle session of a unit moves only to a profile of its kind (resume_idle). The
-# throttle's own line stays when the throttle holds.
+# started, no eligible profile runs it: <reasons>"). An idle session is never held by roles_ok: resume_idle resumes it on its own profile when
+# that is selected for its kind, else moves it to a profile of its kind, else says why and waits. The throttle's own line stays when the throttle holds.
 # Work scope (S20): SCHED_SCOPE_ISSUES is a comma- or space-separated allowlist of positive issue numbers (each with
 # an optional '#'). Only an unset setting means no scope; one present but empty or whitespace-only, or malformed with
 # no valid number, holds every start (fail closed) with one status line naming it, and a malformed token beside a
@@ -1722,7 +1723,7 @@ resume_idle() {
 		case $d in "$state"/issue/*) k="#$id" ;; "$state"/pr/*) k="PR#$id" ;; "$state"/adopt/*) k="adopt-$(basename "$d")" ;; *) k=$id ;; esac
 		name=$(task_name "$d")
 		scope_check "$k" "$name" "resume|$d" || continue
-		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue; roles_held "$d" "$saw" && continue ;; esac   # S25 D7: stays idle without roles; S28: and while no profile runs its kind
+		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles (S28: roles_held never holds an idle session; its own profile and kind decide below)
 		if [ "$ramp" = 1 ] && [ -z "$only" ] && [ "$pre" = 0 ] && has_cap resume; then
 			want "$k" resumed - "$d" "resume|$d"
 			continue
@@ -3683,25 +3684,28 @@ spec_scope() {
 }
 
 # roles_check (S28): once a tick, before the RELEASE markers are taken, roles_ok is 0 when no profile of the order can run a node build (the
-# node selection, capacity.py select --kind node with priority, finds none, so codex, which lacks roles, is passed over) while the plain selection
-# the throttle makes finds one: a profile that can take a start of another kind, so the throttle is open. roles_why is the node selection's
-# reasons. Only when a profile of the order lacks roles (roles_lack) and there is no routed start (route_on: the router picks by role, S32).
-# The claims these selections make are released at once.
+# node selection, capacity.py select --kind node, finds none, so codex, which lacks roles, is passed over) while the plain selection
+# the throttle makes finds one: a profile that can take a start of another kind, so the throttle is open. The node selection has no explicit
+# priority: it is the selection launch makes while the throttle is open (launch adds priority only when the throttle holds; cap_sel_in adds it
+# when SCHED_THROTTLE is not 1, for both). roles_why is the node selection's reasons. Only when a profile of the order lacks roles (roles_lack)
+# and there is no routed start (route_on: the router picks by role, S32). The claims these selections make are released at once.
 roles_check() {
 	roles_ok=$roles_on roles_why=''
 	[ "$roles_lack" = 1 ] && [ "$route_on" != 1 ] || return 0   # roles_lack implies roles here and an order (set at start)
-	if cap_kind=node cap_sel_in "$cap_order" "$state/throttle-roles" priority; then cap_release "$state/throttle-roles" "$cap_prof"; return 0; fi
+	if cap_kind=node cap_sel_in "$cap_order" "$state/throttle-roles"; then cap_release "$state/throttle-roles" "$cap_prof"; return 0; fi
 	roles_why=$cap_why
 	if cap_sel_in "$cap_order" "$state/throttle-roles"; then cap_release "$state/throttle-roles" "$cap_prof"; roles_ok=0; fi
 	return 0
 }
 # roles_held <unit dir> <saw>: S28: a role-dispatching unit (a node build, a follow-up, a PR update or feedback) waits, with no turn, start or FAILED,
 # while roles_check found roles_ok 0 and the throttle does not hold (the throttle's line says why then). One status line per streak and unit:
-# roles_said[<dir>] keeps the reasons said last, and is unset when the unit is not held. Returns 0 when the unit waits, 1 when it may go on.
+# roles_said[<dir>] is set when the line is said, with that tick's reasons, and is unset when the unit is not held. A change of the reasons
+# within a streak is not said again: a soft hold's projection (capacity.py) moves every tick, and the throttle's line is said once per streak
+# the same way. Returns 0 when the unit waits, 1 when it may go on.
 declare -A roles_said=()
 roles_held() {
 	if [ "$roles_on" != 1 ] || [ "$roles_ok" = 1 ] || [ "$throttled" = 1 ]; then unset "roles_said[$1]"; return 1; fi
-	[ "${roles_said[$1]:-}" = "$roles_why" ] || { roles_said[$1]=$roles_why; say "${2:+$2; }$(task_name "$1"): not started, no eligible profile runs it: $roles_why"; }
+	[ -n "${roles_said[$1]:-}" ] || { roles_said[$1]=1; say "${2:+$2; }$(task_name "$1"): not started, no eligible profile runs it: $roles_why"; }
 	return 0
 }
 # take_releases: move the RELEASE markers into rels. An out-of-scope node's marker is not consumed: it stays in
