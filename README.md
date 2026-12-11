@@ -536,10 +536,11 @@ loop's sessions start on the pick (see [Routed starts](#routed-starts) below).
 ### Routed starts
 
 **The routed start.** Under a version 2 policy and a valid catalog ([Model catalog](#model-catalog)), `router.py start`
-decides every session's model and pool. The loop asks it before each start of a node build, follow-up, update, feedback,
-adopt, triage or pickup session, and of any session given a role key (the reviewer App's review session, S17). The pool
-of the pick becomes the session's profile, the session runs on the pick's model id and effort, and the start's status
-line names the model and the pool.
+decides the model and pool of every session the loop routes. Today the loop routes the node build, follow-up, update,
+feedback, adopt, triage and pickup starts: it asks the router before each one. A session given a role key (the reviewer
+App's review session, S17) will be routed the same way once S17 lands; nothing routes it until then. The pool of the pick
+becomes the session's profile, the session runs on the pick's model id and effort, and the start's status line names the
+model and the pool.
 
 **The rung.** A unit's start k uses rung k of its role's ladder: k is one more than the unit's failed starts, capped at
 the ladder's length. So the first start uses rung 1, a start after one failed start uses rung 2, and every start past the
@@ -555,7 +556,11 @@ version 2 rule: under version 1 a refusal is a failed start, as above.
 one line, written once for each change of the reasons, that names the role, the rung and each candidate's reason: "held
 until" a time, "refused by this unit at this rung", or the reason the pool's selection gave (a soft hold, `MAX_SESSIONS`,
 the admission budget or a cooldown). A unit whose candidates were all refused for it at its rung keeps waiting until the
-owner fixes the catalog.
+owner fixes the catalog and clears the record. When a unit's session is refused by a model, the model's name is recorded
+in the unit's state folder, in the file `refused`, as one line `<rung> <model name>` per refusal (the rung counted from 0,
+as `--rung` does), and the unit does not use that model at that rung again, even after the pool's hold in
+`state/model-holds.json` ends. To clear the record, the owner, after fixing the catalog entry, deletes that unit's `refused`
+file (or renames the catalog model); the hold itself ends by itself after the pool's `COOLDOWN`.
 
 **The session.** `route.json` is written to the session's state folder and holds the pick: its name, pool, harness,
 model, tier, effort and rung. The file `profile` beside it in that folder holds the pool of the pick. A version 2
