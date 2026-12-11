@@ -1772,8 +1772,8 @@ resume_idle() {
 }
 
 # T09 (Change 4): resume_paused <saw>: a paused session (its folder holds a paused record) is resumed, the oldest pause first, at most one a tick,
-# when the throttle is open, no policy hold applies, its unit is in scope, SCHED_MAX has room and turn.py took grants the unit a slot (with
-# SCHED_RAMP=0, SCHED_MAX alone). It runs after the tick's node starts and before the queue's asks, so a no-throttle unit wanted this tick goes
+# when the throttle is open, no policy hold applies, its unit is in scope, SCHED_MAX has room and turn.py took grants the unit a slot (a session
+# paused before a restart with SCHED_RAMP=0 is resumed too; no pause happens with SCHED_RAMP=0). It runs after the tick's node starts and before the queue's asks, so a no-throttle unit wanted this tick goes
 # first (it holds the resume back), and the other units come after the resume (queue_round lists only resumed units while SCHED_MAX is full).
 # It is resumed as resume_idle resumes a session: run-session.sh in resume mode in the same worktree and state folder, claude -p with
 # pause-resume.md (and the unit and the time) and --resume <session id from its log> under its own profile and role, the output appended to the
