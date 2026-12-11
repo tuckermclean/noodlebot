@@ -18,7 +18,7 @@ import sys
 import time
 
 NAME = "claude-code"
-CAPS = ["usage", "resume", "bg-wait"]
+CAPS = ["usage", "resume", "bg-wait", "role_sessions"]
 SMALL_MODEL = "haiku"
 LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit", re.I)
 CUTOFF_RE = re.compile(r"background tasks? still running.*after the last turn.*stopping them", re.I)
@@ -51,6 +51,13 @@ ALIASES = ("haiku", "sonnet", "opus", "inherit")
 # The environment stays the profile's (S18's endpoint, credential and aliases). A resume on another route than the session
 # started on is refused by harness.py before this module runs (route_refusal).
 MODELS_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models.py")
+# S33: a state folder with request.json (a role session's, roles/<n>/, written by roles.py) starts as the named agent: --agent
+# <agent> in the argv, after the route's --model and --effort; NOODLEBOT_ROLE is its guard role in the environment (the plugin's
+# hook holds the session to that role, S33-AC-4), and the environment loses ROLE_DROPPED (no forge variable, roles command or
+# model policy). A folder without request.json is an ordinary session, as before.
+ROLE_GUARDS = ("tester", "implementer", "reviewer")
+ROLE_DROPPED = ("NOODLEBOT_FORGE", "NOODLEBOT_FORGE_REPO", "NOODLEBOT_FORGE_TOKEN_SCRIPT", "GH_TOKEN", "GITHUB_TOKEN",
+                "NOODLEBOT_ROLES", "NOODLEBOT_MODELS", "NOODLEBOT_MODEL_ROLE")
 
 
 class ProfileError(Exception):
@@ -58,7 +65,8 @@ class ProfileError(Exception):
 
 
 class PolicyError(Exception):
-    """A session's model policy that cannot be used: its copy unreadable or invalid, or its role without a pair in it."""
+    """A session's model policy that cannot be used: its copy unreadable or invalid, or its role without a pair in it; or
+    (S33) a request.json that names no agent and no guard role."""
 
 
 def capabilities():
@@ -324,6 +332,38 @@ def _route_pair(state_dir):
 def _model_args(pair):
     """--model and --effort of a role's pair (exactly one of each); none without a pair (S18's argv)."""
     return [] if pair is None else ["--model", pair[0], "--effort", pair[1]]
+
+
+def _role_request(state_dir):
+    """(agent, guard role) of the state folder's request.json (S33: a role session's), or None when the folder has none.
+    PolicyError when the file is there but names no agent (a name, not empty and not dashed) or no guard role of
+    ROLE_GUARDS; no text of it is printed."""
+    if not state_dir or not os.path.exists(os.path.join(state_dir, "request.json")):
+        return None
+    try:
+        with open(os.path.join(state_dir, "request.json"), encoding="utf-8") as f:
+            req = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        req = None
+    agent, guard = (req.get("agent"), req.get("guard")) if isinstance(req, dict) else (None, None)
+    if not isinstance(agent, str) or not agent or agent.startswith("-") or guard not in ROLE_GUARDS:
+        raise PolicyError("the session's request.json names no agent and no guard role")
+    return agent, guard
+
+
+def _agent_args(role):
+    """--agent and the role session's agent (S33); none for an ordinary session."""
+    return [] if role is None else ["--agent", role[0]]
+
+
+def _role_env(env, role):
+    """The environment of a role session, changed in place (S33): NOODLEBOT_ROLE is its guard role and the variables of
+    ROLE_DROPPED are gone. None (an ordinary session) changes nothing. Returns env."""
+    if role is not None:
+        for k in ROLE_DROPPED:
+            env.pop(k, None)
+        env["NOODLEBOT_ROLE"] = role[1]
+    return env
 
 
 def _event_profile(state_dir):
@@ -1087,7 +1127,8 @@ def record(state_dir, fresh, pidfile=None):
 def command(op, worktree, state_dir, *args, model=None, effort=None):
     """What to run for start (prompt, system prompt file, plugin) or resume (session id, prompt): (argv, env, cwd), or
     (None, None, None) after the profile's reason is written to stderr (harness.py then exits 2). The credential is read
-    here once and goes in the environment only. model and effort: the session's route (S32), when it has one."""
+    here once and goes in the environment only. model and effort: the session's route (S32), when it has one. A state folder
+    with request.json is a role session (S33): its argv names the agent and its environment is the role's (_role_env)."""
     try:
         env = _session_env(worktree)
     except ProfileError as e:
@@ -1098,10 +1139,12 @@ def command(op, worktree, state_dir, *args, model=None, effort=None):
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     try:
         pair = _session_pair(model, effort)
+        role = _role_request(state_dir)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
         return None, None, None
+    env = _role_env(env, role)   # S33: a role session's environment (none for an ordinary session)
     if op == "start":
         prompt, sp_file, plugin = args
         try:
@@ -1109,9 +1152,9 @@ def command(op, worktree, state_dir, *args, model=None, effort=None):
                 sp = f.read().rstrip("\n")
         except OSError:
             sp = ""
-        return _command(prompt, sp, plugin, pair=pair), env, worktree
+        return _command(prompt, sp, plugin, pair=pair, role=role), env, worktree
     sid, prompt = args
-    return _command(prompt, *_resume_context(state_dir), resume=sid, pair=pair), env, worktree
+    return _command(prompt, *_resume_context(state_dir), resume=sid, pair=pair, role=role), env, worktree
 
 
 def _resume_context(state_dir):
@@ -1124,7 +1167,7 @@ def _resume_context(state_dir):
     return sp, plugin
 
 
-def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
+def _run(worktree, state_dir, argv, fresh, cwd=None, unset=(), role=None):
     try:
         env = _session_env(worktree)
     except ProfileError as e:
@@ -1133,6 +1176,7 @@ def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
         return 2
     for k in unset:
         env.pop(k, None)
+    _role_env(env, role)   # S33: a role session's environment
     if not env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     base = _end_cut_line(state_dir, _out_base())
@@ -1158,31 +1202,34 @@ def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
     return 128 - rc if rc < 0 else rc
 
 
-def _command(prompt, system_prompt, plugin, resume=None, pair=None):
+def _command(prompt, system_prompt, plugin, resume=None, pair=None, role=None):
     return (["claude", "-p", prompt] + (["--resume", resume] if resume else []) +
             ["--plugin-dir", plugin, "--permission-mode", "auto", "--permission-prompts", "none",
-             "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt] + _model_args(pair))
+             "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt] + _model_args(pair) +
+            _agent_args(role))
 
 
 def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort=None):
     try:
         pair = _session_pair(model, effort)
+        role = _role_request(state_dir)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
         return 2
-    return _run(worktree, state_dir, _command(prompt, system_prompt, plugin, pair=pair), True)
+    return _run(worktree, state_dir, _command(prompt, system_prompt, plugin, pair=pair, role=role), True, role=role)
 
 
 def resume(worktree, state_dir, session_id, prompt, model=None, effort=None):
     sp, plugin = _resume_context(state_dir)
     try:
         pair = _session_pair(model, effort)
+        role = _role_request(state_dir)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
         return 2
-    return _run(worktree, state_dir, _command(prompt, sp, plugin, session_id, pair=pair), False)
+    return _run(worktree, state_dir, _command(prompt, sp, plugin, session_id, pair=pair, role=role), False, role=role)
 
 
 def small_capable():

@@ -33,6 +33,10 @@ TESTS = \
 	scheduler/loop-s23-hold.test.sh \
 	scheduler/loop-s30.test.sh \
 	scheduler/loop-s32.test.sh \
+	scheduler/loop-s33.test.sh \
+	scheduler/loop-s33-resume.test.sh \
+	scheduler/loop-s33-end.test.sh \
+	scheduler/loop-s33-limits.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
@@ -143,6 +147,7 @@ TESTS = \
 	plugin/hooks/guard.test.sh \
 	plugin/hooks/guard-git.test.sh \
 	plugin/hooks/guard-shell.test.sh \
+	plugin/hooks/guard-s33.test.sh \
 	scheduler/loop.test.sh \
 	scheduler/loop-s07-kinds.test.sh \
 	scheduler/loop-s07-units.test.sh \
@@ -289,6 +294,7 @@ TESTS = \
 	scheduler/harness-s19.test.sh \
 	scheduler/readme-s19.test.sh \
 	scheduler/capacity-s19.test.sh \
+	scheduler/capacity-s33.test.sh \
 	scheduler/loop-s19-failover.test.sh \
 	scheduler/loop-s19-restart.test.sh \
 	scheduler/loop-s19-error.test.sh \
@@ -302,6 +308,8 @@ TESTS = \
 	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
 	scheduler/harness-s32.test.sh \
+	scheduler/harness-s33.test.sh \
+	scheduler/roles.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
 	scheduler/loop-s27.test.sh \
@@ -359,12 +367,17 @@ TESTS = \
 	scheduler/kill-own.test.sh \
 	scheduler/run-session-s12.test.sh \
 	scheduler/run-session-c03.test.sh \
+	scheduler/run-session-s33.test.sh \
 	scheduler/loop-s12.test.sh \
 	scheduler/disk.test.sh \
 	scheduler/loop-m06-hold.test.sh \
 	scheduler/loop-m06-resume.test.sh \
 	scheduler/loop-m06-prio.test.sh \
 	scheduler/loop-m06-housekeep.test.sh \
+	scheduler/loop-independence-failover.test.sh \
+	scheduler/loop-independence-state.test.sh \
+	scheduler/loop-independence-scope.test.sh \
+	scheduler/loop-independence-preserve.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 
