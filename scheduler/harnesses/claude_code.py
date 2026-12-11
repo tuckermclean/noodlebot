@@ -46,6 +46,10 @@ ALIASES = ("haiku", "sonnet", "opus", "inherit")
 # S23: the owner's model policy. A session that run-session.sh started with NOODLEBOT_MODELS (its copy of the policy file, checked
 # when it was copied) and NOODLEBOT_MODEL_ROLE (its role key) gets that role's tier and effort as --model and --effort, and no
 # CLAUDE_CODE_SUBAGENT_MODEL: the Agent tool's own model parameter of each dispatch is what runs.
+# S32: a session whose state folder has route.json (the router's pick) gets the route's model id and effort as --model and
+# --effort instead of the role's pair: harness.py passes them as model and effort, and the policy copy's pair is not read then.
+# The environment stays the profile's (S18's endpoint, credential and aliases). A resume on another route than the session
+# started on is refused by harness.py before this module runs (route_refusal).
 MODELS_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models.py")
 
 
@@ -291,6 +295,14 @@ def _policy_pair():
         return models.role_pair(path, role)
     except Exception as e:
         raise PolicyError("model policy: no usable pair for role %s in the session's copy (%s)" % (role, type(e).__name__))
+
+
+def _session_pair(model, effort):
+    """(model id, effort) of the session's route (S32: harness.py passes both when the state folder has a route.json), else
+    the pair of its role in the policy copy (_policy_pair, S23); None without either."""
+    if model is not None:
+        return (model, effort)
+    return _policy_pair()
 
 
 def _model_args(pair):
@@ -1056,10 +1068,10 @@ def record(state_dir, fresh, pidfile=None):
     return 0
 
 
-def command(op, worktree, state_dir, *args):
+def command(op, worktree, state_dir, *args, model=None, effort=None):
     """What to run for start (prompt, system prompt file, plugin) or resume (session id, prompt): (argv, env, cwd), or
     (None, None, None) after the profile's reason is written to stderr (harness.py then exits 2). The credential is read
-    here once and goes in the environment only."""
+    here once and goes in the environment only. model and effort: the session's route (S32), when it has one."""
     try:
         env = _session_env(worktree)
     except ProfileError as e:
@@ -1069,7 +1081,7 @@ def command(op, worktree, state_dir, *args):
     if not env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     try:
-        pair = _policy_pair()
+        pair = _session_pair(model, effort)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
@@ -1136,9 +1148,9 @@ def _command(prompt, system_prompt, plugin, resume=None, pair=None):
              "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt] + _model_args(pair))
 
 
-def start(worktree, state_dir, prompt, system_prompt, plugin):
+def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort=None):
     try:
-        pair = _policy_pair()
+        pair = _session_pair(model, effort)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
@@ -1146,10 +1158,10 @@ def start(worktree, state_dir, prompt, system_prompt, plugin):
     return _run(worktree, state_dir, _command(prompt, system_prompt, plugin, pair=pair), True)
 
 
-def resume(worktree, state_dir, session_id, prompt):
+def resume(worktree, state_dir, session_id, prompt, model=None, effort=None):
     sp, plugin = _resume_context(state_dir)
     try:
-        pair = _policy_pair()
+        pair = _session_pair(model, effort)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
