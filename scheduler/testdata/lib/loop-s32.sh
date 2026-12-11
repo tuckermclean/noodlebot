@@ -12,6 +12,7 @@
 #   s32route_ok <tag> <n>   call n's unit folder (read while the call lives) holds route.json with the pick of the model call n's
 #                      argv names (name, pool, model, effort, and the keys rung, tier, harness) and `profile` = its pool
 #   s32started <tag> <k> <name> <pool>   the k-th `started A01 ` status line holds the model's catalog name and the pool
+#   s32end <tag> <n> <perr|question>   call n of the fake ends as a provider error (rc 1) or a question after a tool_result with the refusal phrase (rc 0)
 #   s32held <tag> <name>    model-holds.json holds a hold of that catalog model that has not ended
 S32_ALPHA=cat-alpha:poolalpha:fake-id-alpha
 S32_BETA=cat-beta:poolbeta:fake-id-beta
@@ -38,6 +39,19 @@ while [ ! -e "$rec/release" ] && [ "$t" -lt 3000 ]; do
 	if [ -n "$id" ] && [ -s "$rec/refuse.ids" ] && grep -qxF -- "$id" "$rec/refuse.ids"; then
 		printf '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"There is an issue with the selected model (%s). It may not exist or you may not have access to it: model %s is not available"}\n' "$id" "$id"
 		exit 1
+	fi
+	if [ -s "$rec/end.$n" ]; then   # s32end: this call ends the way the file says
+		case $(cat "$rec/end.$n") in
+		perr)   # the provider fails: an API error is the stream's end
+			printf '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 529 overloaded_error"}\n'
+			exit 1 ;;
+		question)   # a session that read the loop's own source (a tool_result holds the refusal phrase), asked a question and ended well
+			printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"scheduler/loop.sh: grep -qF issue with the selected model session.jsonl"}]}}'
+			tag=$(basename "$(dirname "$rec")")
+			echo "# Which colour?" >"$rec/../data/state/$tag/node/A01/QUESTION.md"
+			printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"asked"}'
+			exit 0 ;;
+		esac
 	fi
 	sleep 0.1; t=$((t + 1))
 done
@@ -77,6 +91,9 @@ s32unit() { echo "$(s23state "$1")/node/A01"; }
 s32jv() { python3 -I -c 'import json, sys
 v = json.load(open(sys.argv[1]))[sys.argv[2]]
 print(v)' "$1" "$2" 2>/dev/null; }
+# s32end <tag> <n> <perr|question>: call n (alive, or not yet called) ends the way the word says: perr, a provider error (rc 1, API Error 529);
+# question, rc 0 with QUESTION.md after a tool_result that holds the refusal phrase (the raw stream only mentions it)
+s32end() { printf '%s\n' "$3" >"$S23/$1/rec/end.$2.tmp" && mv -f "$S23/$1/rec/end.$2.tmp" "$S23/$1/rec/end.$2"; }
 s32refuse() { printf '%s\n' "$2" >>"$S23/$1/rec/refuse.ids"; }
 # s32of <id>: the model's "name pool" of the catalog above
 s32of() { case $1 in fake-id-alpha) echo "cat-alpha poolalpha" ;; fake-id-beta) echo "cat-beta poolbeta" ;; *) return 1 ;; esac; }

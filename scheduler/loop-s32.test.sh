@@ -51,6 +51,7 @@ wait_reasons() {
 	local l; l=$(wait_line "$1")
 	printf '%s\n' "$l" | grep -qE 'cat-alpha[^;]*held' && printf '%s\n' "$l" | grep -qE 'cat-beta[^;]*held'
 }
+no_hold() { ! s32held "$1" cat-alpha && ! s32held "$1" cat-beta && ! grep -qs 'cat-' "$S23/$1/data/state/model-holds.json"; }
 no_secret() {   # there is a started line and it holds no token and no file text
 	s23hasline "$1" 'started A01 ' &&
 		! grep -F 'started A01 ' "$(s23log "$1")" | grep -qE "$S23_OAUTH|fake-token-S23|key-pool|models\.json|route\.json"
@@ -69,6 +70,11 @@ s23loop nocat SCHED_PROFILES=poolalpha,poolbeta
 lnocat=$s23pid
 s23loop vc
 lvc=$s23pid
+# np: a version 2 policy and the catalog with NO SCHED_PROFILES (the plain v2 case), its first call ends on a provider error (S32-AC-2)
+s23new np; s32pools np; s32catalog np; s32policy np
+s32end np 1 perr
+s23loop np
+lnp=$s23pid
 s23ok va "setup: the version 2 policy and the catalog are valid together (models.py check --catalog)" \
 	env HOME="$S23/va/home" python3 -I "$src/models.py" check "$S23/va/home/.config/noodlebot/models.json" --catalog "$S23/va/home/.config/noodlebot/catalog.json"
 
@@ -89,6 +95,17 @@ s23okw va "S32-AC-4: the start's status line names the model's catalog name and 
 s23ok va "S32-AC-4: that line holds no token and no file text" no_secret va
 s23ok va "S32-AC-4: the call's environment has no NOODLEBOT_MODELS and no NOODLEBOT_MODEL_ROLE" s32nomodelvars va 1
 s23ok va "S32-AC-4: the start is counted once (starts 1)" unit_starts va 1
+
+echo "== S32-AC-2: under version 2 with no profile list a provider error gives the start back"
+wait_until 25 s23called np 2
+s23ok np "S32-AC-2: the first call ended on a provider error and the unit starts again (a second call)" s23called np 2
+s23ok np "S32-AC-2: the second call's unit folder holds route.json (a routed start)" s32route_ok np 2
+s23ok np "S32-AC-2: the provider error is no failed start: the unit's starts are 1 with the second call alive" unit_starts np 1
+s23ok np "S32-AC-2: ... and wrote no FAILED" call_unit_absent np 2 FAILED
+s23ok np "S32-AC-2: the status log says the provider error, the start not counted" s23hasline np 'ended \(rc 1\) with a provider error \(server\), start not counted'
+s23ok np "S32-AC-2: the provider error is no refusal (the status log has no refusal line)" sh -c '! grep -qF " refused: " "$1"' sh "$(s23log np)"
+s23ok np "S32-AC-2: the first call's pool is held like any provider error's: the second call names the other model" other_model np 1 2
+s32end np 2 question   # the second call ends rc 0 with QUESTION.md; the checks of that end follow the refusal sections below (more ticks go by)
 
 echo "== S32-AC-3: a refused model is held and the next start runs the other model of the rung, no start used"
 s32refuse va "$id1"
@@ -119,6 +136,14 @@ s23ok va "S32-AC-3: ... the first model" s32held va "${np1% *}"
 s23ok va "S32-AC-3: ... the second model" s32held va "${np2% *}"
 s23ok va "S32-AC-3: no start was used by either refusal (starts 0), no FAILED, no session running, after two calls" waiting_state va
 
+echo "== S32-AC-3: a refusal is the session's result: a stream that only mentions the phrase is no refusal"
+wait_until 20 s23hasline np 'ended \(rc 0\) with QUESTION.md'   # a plain wait: a failure here must not shorten the waits of the checks that follow
+s23ok np "S32-AC-3: the session that ended rc 0 with QUESTION.md is said to end with QUESTION.md (a normal end)" s23hasline np 'ended \(rc 0\) with QUESTION.md'
+s23ok np "S32-AC-3: the phrase in a tool_result holds no model (model-holds.json holds neither catalog model)" no_hold np
+s23ok np "S32-AC-3: ... and the status log says no refusal" nolines np ' refused: '
+s23ok np "S32-AC-3: ... the question's start stays counted (starts 1: no start given back)" unit_starts np 1
+s23ok np "S32-AC-3: ... and no other model is asked for (two calls)" s23ncalls np 2
+
 echo "== S32-AC-1: the catalog appears and the waiting node starts"
 s32catalog nocat
 s23okw nocat "S32-AC-1: with the catalog in place the loop starts node A01" 25 s23called nocat 1
@@ -139,4 +164,6 @@ for t in va nocat vc; do s23release "$t"; done
 s23stop "$lva"
 s23stop "$lnocat"
 s23stop "$lvc"
+s23release np
+s23stop "$lnp"
 loop_end
