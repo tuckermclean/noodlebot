@@ -193,6 +193,24 @@ ck "S32-AC-5: codex, route.json: the fake codex ran" sh -c '[ -s "$1/argv" ]' sh
 ck "S32-AC-5: codex, route.json: its argv has --model with the route's model id" sh -c 'tr "\0" "\n" <"$1/argv" | grep -qxF gpt-route-1' sh "$S/codexlog"
 ck "S32-AC-5: codex, route.json: its argv has the route's effort" sh -c 'tr "\0" "\n" <"$1/argv" | grep -qxF "model_reasoning_effort=high"' sh "$S/codexlog"
 
+
+echo "--- S32-AC-5 (pickup): small-start takes the route's model and effort"
+printf 'PICKUP PROMPT\n' >"$S/pickprompt"
+st p1; route "$d" route.json claude-route-p1 anthropic medium
+rec=$S/rec-p1; rm -rf "$rec"; XENV=
+hp "" "" small-start "$d" "$S/pickprompt"; rc=$?
+ck "S32-AC-5 (pickup): small-start with route.json: exit 0" rcis 0
+ck "S32-AC-5 (pickup): small-start with route.json: the fake claude ran once" calls 1
+ck "S32-AC-5 (pickup): small-start with route.json: --model is the route's model id, once (not haiku)" isval "$rec/argv" --model claude-route-p1
+ck "S32-AC-5 (pickup): small-start with route.json: --effort is the route's effort, once" isval "$rec/argv" --effort medium
+ck "S32-AC-5 (pickup): small-start with route.json: still one turn, no tools (--max-turns 1)" isval "$rec/argv" --max-turns 1
+st p2
+rec=$S/rec-p2; rm -rf "$rec"; XENV=
+hp "" "" small-start "$d" "$S/pickprompt"; rc=$?
+ck "S32-AC-5 (pickup): small-start without a route: the fake claude ran once" calls 1
+ck "S32-AC-5 (pickup): small-start without a route: --model haiku, once (S23's)" isval "$rec/argv" --model haiku
+ck "S32-AC-5 (pickup): small-start without a route: no --effort" noopt "$rec/argv" --effort
+
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; }
 echo "$fails failed"; exit 1
