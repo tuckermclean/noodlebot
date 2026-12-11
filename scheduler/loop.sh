@@ -238,9 +238,12 @@
 # pool is <unit folder>/profile and the session's SCHED_PROFILE. The started line names the model and the pool: "model <catalog name>
 # (<model id>) on pool <pool>". When no model can take the start (router.py exit 1) nothing starts and the unit keeps its place: one status line
 # per change of the reasons, "<unit>: not started, no model can take it: role <role>, rung <k>: <model> <reason>; ...". A session that ends on
-# its route's model refusal (its stream says "issue with the selected model") is not a failed start: router.py refused holds that model for
-# its pool's COOLDOWN, the start is given back (no FAILED), and one status line names the unit, the model and the pool; the next start takes
-# another model of the same rung. A resume stays on its own pool and never changes route.json. The policy check and the resume check pass the
+# its route's model refusal (its last result says "issue with the selected model", and it ended with rc not 0) is not a failed start:
+# router.py refused holds that model for its pool's COOLDOWN, the start is given back (no FAILED), and one status line names the unit, the
+# model and the pool; the next start takes another model of the same rung. A resume stays on its own pool and never changes route.json.
+# A routed start's provider error, start timeout, hang, balance or auth end is an infrastructure end as under profiles (S19): its start is
+# given back and its pool is held as a cooldown or balance hold, which the pick reads (an auth error holds the pool as a cooldown too, as the
+# pick reads no auth hold). The policy check and the resume check pass the
 # catalog (--catalog) when it exists; a version 2 file without one holds starts with S23's line. Without route_on nothing here applies:
 # no route.json, and the S19 and S23 starts as before. The pickup run's pick is copied by pickup.py into the run's folder (small-start reads it).
 # Every forge call goes through forge.py (G04), which
@@ -854,6 +857,8 @@ alive() {
 #           its last one, and no work after it (a text, tool or tool_result, or a result that does not start with "API Error": such
 #           a session recovered, S19 Change 4), else exit 1 (S19-AC-3: the end of a session whose provider failed)
 #   result  exit 0 when the last attempt holds a result and no provider_error that ends it (a session that ended successfully)
+#   refusal exit 0 when the last attempt's last result holds the provider's refusal of the route's model (S32: "issue with the selected
+#           model" in the result's text; a tool's result or the assistant's text is no result of the session), else exit 1
 hev() {
 	python3 -I -B -c '
 import os, sys
@@ -907,6 +912,11 @@ if mode == "limit":
         elif e.get("type") == "result": r = e
     if u and u.get("info_bad"): sys.exit(1)
     sys.exit(0 if (u and limited(u)) or (r and r.get("limit")) else 1)
+if mode == "refusal":   # S32: the last result of the last attempt holds the refusal of the route model
+    at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
+    tail = evs[at[-1] + 1:] if at else evs
+    rs = [e for e in tail if e.get("type") == "result"]
+    sys.exit(0 if rs and "issue with the selected model" in str(rs[-1].get("text") or "") else 1)
 if mode in ("perr", "result"):
     import math
     at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
@@ -1138,7 +1148,7 @@ usec() {
 	return 1
 }
 # stuck_check <dir> <session pid> <saw>: a unit session that is stuck before its work is stopped as infrastructure (S19-AC-11, Change 12;
-# with profiles only): no start event SCHED_START_TIMEOUT seconds after its launch (start), or its raw log silent for SCHED_HANG seconds with
+# with profiles or a route (S32)): no start event SCHED_START_TIMEOUT seconds after its launch (start), or its raw log silent for SCHED_HANG seconds with
 # no live child and not idle by the usage limit (hang). Returns 0 when it stopped the session and ended it. Per tick it runs no python and
 # forks only a stat, and only for a session old enough to be checked (stuck_min): a start event seen is kept (start_ok), the session's
 # launch and its raw log's path are read once per pid, and the hang check runs at most every hang_gap seconds for one session.
@@ -1176,13 +1186,13 @@ infra_stop() {
 	stop_group "$p" || { note "$saw; session $(task_name "$d") (pid $p) survived SIGKILL"; return 1; }
 	ended "$d" "$saw"
 }
-# infra_why <dir> <ID>: the infrastructure reason of a unit's end (S19-AC-3, -11, -12) with profiles: the loop's own stop (start or hang, the infra
-# file) or the provider error its last attempt holds ("<kind> <retry or ->"). None (exit 1) for an end with FAILED, a question, a PR (a node's:
-# stranded_end's, the loop's stop included (slice E, S19 Change 6); a feedback session's PR is its node's and always open, so it is not a PR's end,
-# S19 Change 4), a limit end (slice C's), or with no profiles.
+# infra_why <dir> <ID>: the infrastructure reason of a unit's end (S19-AC-3, -11, -12) with profiles or a route (S32): the loop's own stop
+# (start or hang, the infra file) or the provider error its last attempt holds ("<kind> <retry or ->"). None (exit 1) for an end with FAILED,
+# a question, a PR (a node's: stranded_end's, the loop's stop included (slice E, S19 Change 6); a feedback session's PR is its node's and always
+# open, so it is not a PR's end, S19 Change 4), a limit end (slice C's), or with neither profiles nor a route.
 infra_why() {
 	local d=$1 id=$2 w
-	[ -n "$cap_order" ] || return 1
+	[ -n "$cap_order" ] || [ -e "$d/route.json" ] || return 1   # S32: a routed session's infrastructure ends are S19's too, on its pool
 	[ ! -e "$d/FAILED" ] && [ ! -e "$d/QUESTION.md" ] && [ ! -e "$d/WAITING-PR" ] && [ ! -e "$d/force-limit" ] || return 1
 	if [ "$(basename "$(dirname "$d")")" = node ] && [ "$(cat "$d/session.kind" 2>/dev/null)" != feedback ] && has_pr "$d" "$id"; then return 1; fi
 	w=$(cat "$d/infra" 2>/dev/null)
@@ -1213,11 +1223,16 @@ infra_end() {
 	else
 		case $kind in
 		auth)
-			cred_stamp "$prof"
-			if mkdir -p "$ahdir" && printf '%s\n' "$cred_st" >"$ahdir/$prof"; then
-				text="$prof held until its $cred_what file changes"
+			if [ -e "$d/route.json" ]; then   # S32: a routed start's pick reads capacity holds only (router.py start), so the pool is a cooldown
+				capacity hold --profile "$prof" --kind cooldown || say "$saw; session $name: capacity.py could not hold profile $prof"
+				text="$prof in a cooldown (COOLDOWN) after its auth error: a routed start reads no auth hold, so it is tried again then"
 			else
-				say "$saw; session $name: the auth hold of profile $prof could not be recorded"; text="$prof not held"
+				cred_stamp "$prof"
+				if mkdir -p "$ahdir" && printf '%s\n' "$cred_st" >"$ahdir/$prof"; then
+					text="$prof held until its $cred_what file changes"
+				else
+					say "$saw; session $name: the auth hold of profile $prof could not be recorded"; text="$prof not held"
+				fi
 			fi ;;
 		balance)
 			capacity hold --profile "$prof" --kind balance || say "$saw; session $name: capacity.py could not hold profile $prof for its balance"
@@ -1305,14 +1320,14 @@ sys.exit(0 if ok else 1)' "$head"
 }
 
 # stranded_end <dir> <ID> <rc> <saw> [<stop>]: a node session that ended with its open PR on a hard limit, a provider error, or a stop of the loop's own
-# (stop: start or hang, the reason ended keeps past its rm; S19, Change 6 and Change 12; with profiles) and has no Fresh review at that PR's head is
+# (stop: start or hang, the reason ended keeps past its rm; S19, Change 6 and Change 12; with profiles or a route) and has no Fresh review at that PR's head is
 # stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not hold for it), its start is given back (an
 # infrastructure end, a provider error or the loop's stop, through infra_end, which holds its profile as for any other unit; a limit's profile was
 # held by ended), and the stranded marker (the PR number) keeps it for the restart (stranded_ready). Returns 0 when it is stranded (said here), else
 # 1: the end is a PR's end as before, which the caller says.
 stranded_end() {
 	local d=$1 id=$2 rc=$3 saw=$4 stop=${5:-} pr head why w kind=''
-	[ -n "$cap_order" ] && [ "$(basename "$(dirname "$d")")" = node ] || return 1
+	{ [ -n "$cap_order" ] || [ -e "$d/route.json" ]; } && [ "$(basename "$(dirname "$d")")" = node ] || return 1
 	read -r pr head <<<"$(open_pr_of "$d" "$id")" && [ -n "$pr" ] || return 1
 	if [ "$rc" != 0 ] && limit_exit "$d"; then
 		why='usage limit'
@@ -1422,9 +1437,10 @@ ended_body() {
 	if [ -e "$d/force-limit" ]; then [ "$rc" != 0 ] || rc=143; fi
 	# S19-AC-2: a session that ended on the plan's usage limit holds its profile, whatever its kind and end; a stop of the loop's own is no limit end
 	if { [ -n "$cap_order" ] || [ -e "$d/route.json" ]; } && [ ! -e "$d/force-limit" ] && [ "$rc" != 0 ] && limit_exit "$d"; then limit_hold "$d" "$saw"; fi
-	# S32: a route's model that the provider refused (its stream says so) is held and its start given back (route_refused). Asked before the
+	# S32: a route's model that the provider refused (its last result says so, and the session ended with rc not 0) is held and its start given back
+	# (route_refused). Asked before the
 	# infrastructure ends below, which would hold the whole profile for a refusal of one model.
-	if [ -e "$d/route.json" ] && grep -qF 'issue with the selected model' "$d/session.jsonl" "$d/events.jsonl" 2>/dev/null && route_refused "$d" "$saw" "$rc"; then return; fi
+	if [ -e "$d/route.json" ] && [ "$rc" != 0 ] && refusal_end "$d" && route_refused "$d" "$saw" "$rc"; then rm -f "$d/infra"; return; fi
 	# S19 (Changes 4 and 12): a provider error, a start timeout or a hang is infrastructure, whatever the kind of unit: no start used, the profile held.
 	# infra_why is asked only when the loop stopped the session (the infra file) or its events hold a provider_error: with neither, it finds no
 	# infrastructure end whatever the exit code. The loop's own stop (start or hang) is kept in stop past the rm below: a node's PR end takes it
@@ -1435,7 +1451,7 @@ ended_body() {
 	fi
 	rm -f "$d/infra"
 	# S19-AC-14: a session that ended successfully on a profile ends its balance hold (no hev run unless the record holds a balance hold)
-	if [ -n "$cap_order" ] && [ "$rc" = 0 ] && grep -q '"balance_hold": true' "$root/state/capacities.json" 2>/dev/null &&
+	if { [ -n "$cap_order" ] || [ -e "$d/route.json" ]; } && [ "$rc" = 0 ] && grep -q '"balance_hold": true' "$root/state/capacities.json" 2>/dev/null &&
 		hev result "$d" >/dev/null 2>&1; then
 		balance_clear "$hp" "$saw"
 	fi
@@ -1914,6 +1930,10 @@ route_start() {
 r = json.loads(sys.argv[1])
 print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_out" 2>/dev/null)"
 		if [ -z "$name" ] || [ -z "$pool" ] || [ -z "$model" ] || [ -z "$effort" ]; then
+			# router.py start took the claim on the pick's pool: that pool is read as well as the text allows (its "pool" key) and the claim is
+			# released there; with no pool readable the claim is left to expire (a pending claim counts for SCHED_START_GAP seconds only)
+			[ -n "$pool" ] || pool=$(printf '%s\n' "$rt_out" | sed -n 's/.*"pool" *: *"\([A-Za-z0-9][A-Za-z0-9._-]*\)".*/\1/p' | head -n 1)
+			[ -z "$pool" ] || cap_release "$dir" "$pool"
 			say "${saw:+$saw; }$(task_name "$dir"): not started: the router's pick is not readable"; return 1
 		fi
 		if ! { printf '%s\n' "$rt_out" >"$dir/route.json.tmp" && mv -f "$dir/route.json.tmp" "$dir/route.json" && printf '%s\n' "$pool" >"$dir/profile"; } 2>/dev/null; then
@@ -1955,6 +1975,14 @@ print("\t".join((str(r["name"]), str(r["pool"]))))' "$d/route.json" 2>/dev/null)
 	not_counted "$d"
 	record_stop "$d" "$rc"
 	say "$saw; $(task_name "$d"): model $nm on pool $pl refused: start not counted; its next start takes another model of its rung"
+}
+# refusal_end <dir>: the session of the route in <dir> ended on its model's refusal (S32): the last result of its last attempt holds the provider's
+# refusal phrase (hev refusal reads the result's text, never a tool's result or the assistant's text), and the session left no FAILED, QUESTION.md
+# or WAITING-PR. The grep is a first look only: the events run is made for the sessions whose logs hold the phrase.
+refusal_end() {
+	if [ -e "$1/FAILED" ] || [ -e "$1/QUESTION.md" ] || [ -e "$1/WAITING-PR" ]; then return 1; fi
+	grep -qF 'issue with the selected model' "$1/session.jsonl" "$1/events.jsonl" 2>/dev/null || return 1
+	hev refusal "$1"
 }
 # launch <worktree> <dir> <prompt> <role>: start a session in the background; sets pid and node (the
 # prompt's last word: a node ID or an issue number). S23: <role> is the session's model role (orchestrator or triage); with the
@@ -2713,6 +2741,10 @@ pickup() {
 			python3 -I "$here/models.py" check "$pm" --profile "$prof" >/dev/null 2>&1; mrc=$?
 			if [ "$mrc" != 0 ]; then cap_release "$key" "$prof"; rm -f "$mark"; echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
 		fi
+	fi
+	if [ "$route_on" = 1 ] && [ -n "$pm" ] && [ -n "$prof" ] && [ "$prof" != "$sel_profile" ]; then   # S32: the copy is checked under the pool its pick takes, as the S23 branch does
+		mcheck "$pm" "$prof" >/dev/null 2>&1; mrc=$?
+		if [ "$mrc" != 0 ]; then cap_release "$key" "$prof"; rm -f "$mark" "$key/route.json"; echo "$(date -u +%FT%TZ) pickup: the model policy copy $pm is not valid (models.py check exit $mrc): no pickup run this tick" >>"$state/report.log"; return 0; fi
 	fi
 	rm -f "$state/pickup/answered"
 	out=$(env NOODLEBOT_DATA="$root" ${prof:+SCHED_PROFILE=$prof} "${pmenv[@]}" timeout 150 python3 -I "$here/pickup.py" --repo "$repo" --state "$state" --owner "$owner" --clone "$clone" \
@@ -3522,8 +3554,8 @@ tick_run() {
 		[[ $f == */adopt/* ]] && id=$(dirname "$f")   # an adoption unit is found by its state folder
 		if alive "$p" "$id"; then
 			[[ $f == */node/* ]] && stop_done "$(dirname "$f")" "$p" "$saw" && continue
-			# S19-AC-11 (Change 12): with profiles, a unit session stuck before its work (no start event, or a hang) is stopped as infrastructure
-			if [ -n "$cap_order" ] && stuck_check "$(dirname "$f")" "$p" "$saw"; then continue; fi
+			# S19-AC-11 (Change 12): with profiles or a route (S32), a unit session stuck before its work (no start event, or a hang) is stopped as infrastructure
+			if { [ -n "$cap_order" ] || [ -e "$(dirname "$f")/route.json" ]; } && stuck_check "$(dirname "$f")" "$p" "$saw"; then continue; fi
 			live+=("$p $id")
 			{ [[ $f == */issue/* ]] || [[ $f == */adopt/* ]] || { [[ $f == */pr/* ]] && [ ! -e "$(dirname "$f")/node" ]; }; } && triaging=$id
 		else
