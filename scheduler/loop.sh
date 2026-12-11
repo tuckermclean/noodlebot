@@ -259,8 +259,8 @@
 # (python3 -I <scheduler>/roles.py, the command roles.py start, wait and ladder run as) from launch and from its resumes (role_env). At each
 # tick (role_tick, in tick_run: after the running sessions are listed and their ends handled and the start hold is known, before prio_sync and
 # resume_idle) a request of a live unit (roles/<n>/request.json) that has no route.json and no result.json is the router's pick for its role and
-# rung: router.py pick --needs role_sessions, the unit as --unit, the models it was refused on at its rung and the models held by a refusal (router.py
-# pick does not exclude holds) excluded. Its claim is taken under the
+# rung: router.py pick --needs role_sessions --needs role_session:<guard role>, the unit as --unit, the models it was refused on at its
+# rung and the models held by a refusal (router.py pick does not exclude holds) excluded. Its claim is taken under the
 # unit's ID by the pick and moved to the request folder, the role session's own key (capacity.py counts it while its session.pid runs), then
 # route.json and profile are the pick and run-session.sh starts the role session in the unit's worktree as SCHED_PROFILE only: no start, no
 # queue turn, no SCHED_MAX slot. The status says running; one status line names the unit, the request, the model and the pool. No model can
@@ -2216,19 +2216,19 @@ for k, h in (v.items() if isinstance(v, dict) else []):
 # rung (its refused file, "<rung> <name>" lines, which router.py refused writes at a sideways restart) and the models held by a refusal (held_models).
 # Returns 0 when the session started.
 role_serve() {
-	local q=$1 d=$2 u=$3 wt=$4 n role rung pol rr nm rc=0 name pool model effort l text
+	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 name pool model effort l text
 	local -a pa=() ex=() rl=()
-	IFS=$'\t' read -r n role rung <<<"$(python3 -I -c 'import json, sys
+	IFS=$'\t' read -r n role rung guard <<<"$(python3 -I -c 'import json, sys
 r = json.load(open(sys.argv[1]))
-print("\t".join(str(r[k]) for k in ("id", "role", "rung")))' "$q/request.json" 2>/dev/null)"
-	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] ||
-		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role and rung"; return 1; }
+print("\t".join(str(r[k]) for k in ("id", "role", "rung", "guard")))' "$q/request.json" 2>/dev/null)"
+	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] && [[ $guard =~ ^(tester|implementer|reviewer)$ ]] ||
+		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role, rung and guard role"; return 1; }
 	pol=$d/models.json; [ -f "$pol" ] || pol=$HOME/.config/noodlebot/models.json
 	[ -z "$cap_order" ] || pa=(--pools "$cap_order")
 	{ while read -r rr nm; do [ "$rr" = $((rung - 1)) ] && ex+=(--exclude-model "$nm"); done <"$q/refused"; } 2>/dev/null
 	while IFS= read -r nm; do [ -n "$nm" ] && ex+=(--exclude-model "$nm"); done < <(held_models)   # S33-AC-5: the models held by a refusal
 	router_call pick --policy "$pol" --catalog "$HOME/.config/noodlebot/catalog.json" --role "$role" --rung $((rung - 1)) \
-		--needs role_sessions --unit "$u" "${pa[@]}" "${ex[@]}" || rc=$?
+		--needs role_sessions --needs "role_session:$guard" --unit "$u" "${pa[@]}" "${ex[@]}" || rc=$?
 	case $rc in
 	0) ;;
 	1)
