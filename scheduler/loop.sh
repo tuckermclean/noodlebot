@@ -194,6 +194,15 @@
 # it keeps its place: its waiting record is left alone (by the queue's sweep and by the no-queue one: a node/ or pr/ record
 # stays for a loop that has roles) and its RELEASE marker is not consumed (it stays in place, as an out-of-scope node's does,
 # with one status line per node per streak). Triage and adoption sessions (scaffold, area, plan) start as usual.
+# Kinds and roles with profiles (S28): each selection (capacity.py select) is for a session kind (cap_kind: a start's node, followup, update,
+# feedback, triage or adopt; a resume's by its folder; pickup; probe; the throttle's none), so a profile whose harness lacks roles (codex) is
+# passed over for a role-dispatching kind (node, followup, update, feedback) and still takes triage, adoption, pickup and probe starts. The
+# loop's own harness having roles and a profile of the order lacking them (roles_lack, asked at start), roles_check asks once a tick whether any
+# profile of the order can run a node build (no routed start), by the selection launch makes for an open throttle (no explicit priority): when
+# none can while the throttle is open, roles_ok is 0 and every such unit (node, follow-up, PR update or feedback) waits as S25's units do, with
+# no turn, start or FAILED, its records and RELEASE marker kept, and one status line per streak names the reasons (roles_held: "<unit>: not
+# started, no eligible profile runs it: <reasons>"). An idle session is never held by roles_ok: resume_idle resumes it on its own profile when
+# that is selected for its kind, else moves it to a profile of its kind, else says why and waits. The throttle's own line stays when the throttle holds.
 # Work scope (S20): SCHED_SCOPE_ISSUES is a comma- or space-separated allowlist of positive issue numbers (each with
 # an optional '#'). Only an unset setting means no scope; one present but empty or whitespace-only, or malformed with
 # no valid number, holds every start (fail closed) with one status line naming it, and a malformed token beside a
@@ -410,7 +419,7 @@ cred_st='' cred_what=''   # cred_stamp: the stamp of a profile's credential file
 # holds for soft holds only (a priority selection takes a profile), cap_soft_prof that profile; cap_said_t[line]: when each status line of
 # capacity.py was last said; cap_said[unit]: the reasons a unit's refused start said; lprof: the profile launch gave the session started last;
 # probe_on (without profiles; with them probe_small, S27): -1 not asked yet, else whether the probe can run (usage-probe.md and the harness's small start); probe_failed: the last probe failed.
-cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof=''
+cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof='' cap_kind=''   # cap_kind (S28): the session kind of the selection a call makes (a prefix assignment), '' for none
 lprof='' probe_on=-1 probe_failed=0
 probe_skipped=''   # S27: the profile whose skip line the current streak of probe_step said ('' when none)
 declare -A probe_small=()   # S27: per profile, whether its harness has the small-model start (1 or 0), asked once by probe_step
@@ -653,6 +662,13 @@ has_cap bg-wait || say "harness $hname lacks bg-wait: cut-off check off"
 # The roles check (S25 D7): harness.py roles exits 1 for a harness whose sessions do not dispatch role agents; see the header.
 roles_on=1
 python3 -I -B "$nb/scheduler/harness.py" roles >/dev/null 2>&1 || roles_on=0
+roles_ok=$roles_on roles_why=''   # S28: roles_check's answer for each tick (1 unless no profile of the order can run a role-dispatching kind)
+# roles_lack (S28): 1 when a profile of the order has a harness without roles (SCHED_PROFILE=<it> harness.py roles, asked once here, as
+# harness.py's selection resolves it): only then does roles_check make its selections, so a loop of profiles that all have roles is unchanged.
+roles_lack=0
+if [ "$roles_on" = 1 ] && [ -n "$cap_order" ]; then
+	for p in ${cap_order//,/ }; do SCHED_PROFILE=$p python3 -I -B "$nb/scheduler/harness.py" roles >/dev/null 2>&1 || roles_lack=1; done
+fi
 [ "$roles_on" = 1 ] || say "harness $hname lacks roles: node builds, updates and feedback off"
 # The pickup step (S09): on unless PICKUP=0, the harness lacks the small-model start, or pickup.py is missing (then silently as before).
 pickup_on=0
@@ -1023,19 +1039,23 @@ capacity() {
 # SCHED_THROTTLE is not 1 (SCHED_THROTTLE=0 turns off the soft holds only; a hard-held profile is never selected). With held the loop is
 # the claim's holder (--holder): the claim counts as a running session until it is settled or released, for a run the loop makes in the
 # foreground (a probe, a pickup run) has no session.pid to count it by (T06-AC-14).
+# S28: a selection is for a session kind when cap_kind is set for that one call (a prefix assignment: `cap_kind=node cap_sel "$d"`): it
+# gives capacity.py select --kind, so a profile whose harness lacks roles is passed over for node, followup, update and feedback. Unset
+# (the throttle's selection), no --kind is given and the selection is as before.
 cap_sel() { cap_sel_in "$cap_order" "$@"; }
 # cap_sel_in <profiles> <claim key> [priority [held]]: cap_sel over that order (S19-AC-4: a session's own profile is selected alone first). A profile
 # whose auth hold stands is left out of the order it gives capacity.py (S19-AC-14): with none left, no selection is asked and the reason is said.
 cap_sel_in() {
-	local order=$1 pr=() ho=() p keep=''
+	local order=$1 pr=() ho=() kd=() p keep=''
 	shift
 	for p in ${order//,/ }; do auth_held "$p" || keep=${keep:+$keep,}$p; done
 	if [ -z "$keep" ]; then cap_prof='' cap_why='every profile of the order is held by an auth error until its credential file changes'; return 1; fi
 	order=$keep
 	{ [ "${2:-}" = priority ] || [ "${SCHED_THROTTLE:-1}" != 1 ]; } && pr=(--priority)
 	[ "${3:-}" != held ] || ho=(--holder "$$")
+	[ -z "${cap_kind:-}" ] || kd=(--kind "$cap_kind")   # S28: the session kind of this selection
 	cap_prof='' cap_why=''
-	capacity select --profiles "$order" --claim "$1" "${pr[@]}" "${ho[@]}" || { cap_why='capacity.py failed'; return 1; }
+	capacity select --profiles "$order" --claim "$1" "${pr[@]}" "${ho[@]}" "${kd[@]}" || { cap_why='capacity.py failed'; return 1; }
 	case $cap_out in
 	"none: "*) cap_why=${cap_out#none: }; return 1 ;;
 	esac
@@ -1706,7 +1726,7 @@ stop_idle() {
 # No other eligible profile: the session stays as it is, one status line per streak. A reset ahead is never a waiting unit (the stop
 # needs no turn; the restart does). One profile in the order: nothing before the reset, as before.
 resume_idle() {
-	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp rl
+	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp kd rl
 	[ "$throttled" = 1 ] && [ "$ramp" != 1 ] && return
 	# S23: under a policy hold no limit-idle session is stopped, resumed or handed to the queue (running ones go on)
 	if [ "$pol_hold" = 1 ]; then [ -n "$only" ] && return 1; return 0; fi
@@ -1733,7 +1753,7 @@ resume_idle() {
 		case $d in "$state"/issue/*) k="#$id" ;; "$state"/pr/*) k="PR#$id" ;; "$state"/adopt/*) k="adopt-$(basename "$d")" ;; *) k=$id ;; esac
 		name=$(task_name "$d")
 		scope_check "$k" "$name" "resume|$d" || continue
-		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles
+		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles (S28: roles_held never holds an idle session; its own profile and kind decide below)
 		if [ "$ramp" = 1 ] && [ -z "$only" ] && [ "$pre" = 0 ] && has_cap resume; then
 			want "$k" resumed - "$d" "resume|$d"
 			continue
@@ -1761,9 +1781,10 @@ resume_idle() {
 		# only a hard hold counts, S19-AC-2's "hard-held"): free, the session is left as it is; held, cap_sel gives another eligible profile of
 		# the order and the session moves below, after the policy check; none, one status line per streak says why. The stop needs no turn:
 		# the restart it leads to is an ordinary start.
+		kd=$(unit_kind "$d")   # S28: every selection of this resume is for the unit's kind (a node never moves to a profile that lacks roles)
 		if [ "$pre" = 1 ]; then
-			if cap_sel_in "$sp" "$d" priority; then unset "cap_said[resume|$d]"; continue; fi
-			if ! cap_sel "$d"; then
+			if cap_kind=$kd cap_sel_in "$sp" "$d" priority; then unset "cap_said[resume|$d]"; continue; fi
+			if ! cap_kind=$kd cap_sel "$d"; then
 				[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
 				[ -n "$only" ] && return 1
 				continue
@@ -1786,7 +1807,7 @@ resume_idle() {
 		# as it is (not stopped, not resumed, no start used), one line per streak says why, and the next tick asks again.
 		if [ -n "$cap_order" ]; then
 			if [ "$pre" = 0 ]; then
-				if ! cap_sel "$d"; then
+				if ! cap_kind=$kd cap_sel "$d"; then
 					[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
 					[ -n "$only" ] && return 1
 					continue
@@ -1795,7 +1816,7 @@ resume_idle() {
 				if [ "$cap_prof" != "$sp" ]; then
 					new=$cap_prof
 					cap_release "$d" "$new"
-					cap_sel_in "$sp" "$d" && [ "$cap_prof" = "$sp" ] && new=''
+					cap_kind=$kd cap_sel_in "$sp" "$d" && [ "$cap_prof" = "$sp" ] && new=''
 				fi
 			fi
 			if [ -n "$new" ]; then
@@ -1896,7 +1917,7 @@ resume_paused() {
 		if [ -n "$cap_order" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! mcheck "$HOME/.config/noodlebot/models.json" "$sp" >/dev/null 2>&1; then
 			pol_held "$d" "$sp" "$(unit_role "$d")" "$saw; session $name is paused and is not resumed"; continue
 		fi
-		if [ -n "$cap_order" ] && ! cap_sel_in "$sp" "$d" priority; then resume_wait "$saw" "$d" "$name" "$unit" "$cap_why"; continue; fi
+		if [ -n "$cap_order" ] && ! cap_kind=$(unit_kind "$d") cap_sel_in "$sp" "$d" priority; then resume_wait "$saw" "$d" "$name" "$unit" "$cap_why"; continue; fi
 		if [ "$ramp" = 1 ]; then
 			nt_took "$k" 0; trc=$?
 			if [ "$trc" != 0 ]; then
@@ -2009,6 +2030,11 @@ route_kind() {
 	"$state"/adopt/*) echo adopt ;;
 	*) echo node ;;
 	esac
+}
+# unit_kind <unit dir>: the kind of a unit's selection when it is resumed or moved (S28): feedback when its session.kind says so (a feedback
+# session of a node or a PR), else route_kind's.
+unit_kind() {
+	if [ "$(cat "$1/session.kind" 2>/dev/null)" = feedback ]; then echo feedback; else route_kind "$1"; fi
 }
 # role_env <unit dir> <kind>: S33: rl becomes the words a role-dispatching session gets: NOODLEBOT_STATE (the unit folder) and NOODLEBOT_ROLES (python3 -I
 # <scheduler>/roles.py, the command the role requests run as), for a node, follow-up, update or feedback kind, under route_on and for a unit with a
@@ -2138,7 +2164,7 @@ launch() {
 		route_start "$2" "$mrole" "$rk" "$pri" || return 1   # S32: the router's pick, which takes the claim cap_sel takes below
 	elif [ -n "$cap_order" ]; then
 		[ "$throttled" != 1 ] || pri=priority
-		cap_sel "$2" $pri || {
+		cap_kind=${5:-$(route_kind "$2")} cap_sel "$2" $pri || {   # S28: the start's kind (a feedback start passes feedback)
 			unset "pol_unit_said[$2]"   # S7: no claim is made, so the next held check says its line again
 			[ "${cap_said[$2]:-}" = "$cap_why" ] || { cap_said[$2]=$cap_why; say "${saw:+$saw; }$(task_name "$2"): not started, no profile can take it: $cap_why"; }
 			return 1
@@ -3114,7 +3140,7 @@ probe_step() {
 			return 0
 		fi
 		probe_skipped=''
-		cap_sel "$key" priority held || return 0
+		cap_kind=probe cap_sel "$key" priority held || return 0
 		prof=$cap_prof
 	elif [ "$probe_on" = -1 ]; then   # once: the prompt is here and the harness has the small-model start
 		probe_on=0
@@ -3168,7 +3194,7 @@ pickup() {
 		prof=$lprof
 		: >"$mark"
 	elif [ -n "$cap_order" ]; then
-		cap_sel "$key" priority held || {
+		cap_kind=pickup cap_sel "$key" priority held || {
 			[ "${cap_said[$key]:-}" = "$cap_why" ] || { cap_said[$key]=$cap_why; say "pickup: no run, no profile can take it: $cap_why"; }
 			return 0
 		}
@@ -3841,7 +3867,7 @@ queue_round() {
 		# a failed issues.py next says nothing about the issues: their records stay
 		[ "$inext_failed" = 1 ] && [[ $f == */issue/* ]] && continue
 		# S25 D7: without roles a node or PR unit is not listed, but it keeps its place: its record stays
-		case $f in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac
+		case $f in "$state"/node/* | "$state"/pr/*) [ "$roles_ok" = 1 ] || continue ;; esac   # S28: roles_ok is roles_on unless roles_check holds them
 		[ -e "$f" ] && [[ " ${keep[*]} " != *" $(dirname "$f") "* ]] && rm -f "$f"
 	done
 	# the start hold off and a priority unit waiting: the turn is asked for that unit alone (the first in priority.json's order)
@@ -3872,6 +3898,7 @@ queue_round() {
 	# the disk hold with no resumed unit that has a live session: nothing is asked
 	if [ "$dhold" = 1 ] && [ "${#lines[@]}" = 0 ]; then return 0; fi
 	if [ "${#lines[@]}" = 0 ] && full; then return 0; fi   # T09: SCHED_MAX full and no resumed unit listed: nothing is asked
+	[ "${#lines[@]}" != 0 ] || return 0   # S28: no unit is waiting (none wanted, or each held before the queue): turn.py ask is not run
 	local max=$(( ${#wlist[@]} + 1 ))
 	while [ $((tries += 1)) -le "$max" ]; do
 		scope_hb
@@ -3985,6 +4012,31 @@ spec_scope() {
 	done
 }
 
+# roles_check (S28): once a tick, before the RELEASE markers are taken, roles_ok is 0 when no profile of the order can run a node build (the
+# node selection, capacity.py select --kind node, finds none, so codex, which lacks roles, is passed over) while the plain selection
+# the throttle makes finds one: a profile that can take a start of another kind, so the throttle is open. The node selection has no explicit
+# priority: it is the selection launch makes while the throttle is open (launch adds priority only when the throttle holds; cap_sel_in adds it
+# when SCHED_THROTTLE is not 1, for both). roles_why is the node selection's reasons. Only when a profile of the order lacks roles (roles_lack)
+# and there is no routed start (route_on: the router picks by role, S32). The claims these selections make are released at once.
+roles_check() {
+	roles_ok=$roles_on roles_why=''
+	[ "$roles_lack" = 1 ] && [ "$route_on" != 1 ] || return 0   # roles_lack implies roles here and an order (set at start)
+	if cap_kind=node cap_sel_in "$cap_order" "$state/throttle-roles"; then cap_release "$state/throttle-roles" "$cap_prof"; return 0; fi
+	roles_why=$cap_why
+	if cap_sel_in "$cap_order" "$state/throttle-roles"; then cap_release "$state/throttle-roles" "$cap_prof"; roles_ok=0; fi
+	return 0
+}
+# roles_held <unit dir> <saw>: S28: a role-dispatching unit (a node build, a follow-up, a PR update or feedback) waits, with no turn, start or FAILED,
+# while roles_check found roles_ok 0 and the throttle does not hold (the throttle's line says why then). One status line per streak and unit:
+# roles_said[<dir>] is set when the line is said, with that tick's reasons, and is unset when the unit is not held. A change of the reasons
+# within a streak is not said again: a soft hold's projection (capacity.py) moves every tick, and the throttle's line is said once per streak
+# the same way. Returns 0 when the unit waits, 1 when it may go on.
+declare -A roles_said=()
+roles_held() {
+	if [ "$roles_on" != 1 ] || [ "$roles_ok" = 1 ] || [ "$throttled" = 1 ]; then unset "roles_said[$1]"; return 1; fi
+	[ -n "${roles_said[$1]:-}" ] || { roles_said[$1]=1; say "${2:+$2; }$(task_name "$1"): not started, no eligible profile runs it: $roles_why"; }
+	return 0
+}
 # take_releases: move the RELEASE markers into rels. An out-of-scope node's marker is not consumed: it stays in
 # place, is not acted on, and is said once per streak. Nor is any node's marker while the harness lacks roles (S25 D7):
 # no node starts then, so the marker stays for a loop that has roles, with one line per node per streak (rolesheld).
@@ -4003,6 +4055,7 @@ take_releases() {
 			rolesheld[$id]=1
 			continue
 		fi
+		[ "$roles_ok" = 1 ] || continue   # S28: no profile of the order runs a node: the marker stays, and the node's own line says why
 		rels+=("$id"); rm -f "$f"
 	done
 	for id in "${!rolesheld[@]}"; do [ -n "${rseen[$id]:-}" ] || unset "rolesheld[$id]"; done   # a marker that is gone: its next hold is a new line
@@ -4056,6 +4109,7 @@ tick_run() {
 	if [ "$pol_hold" = 0 ] && [ -e "$HOME/.config/noodlebot/catalog.json" ] && policy_v2; then route_on=1; fi
 	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
 	# With the work scope they are taken after the fetch, on the fetched origin/main (a failed fetch leaves them).
+	roles_check   # S28: before the markers are taken (take_releases keeps a marker while no profile runs a node)
 	rels=()
 	[ "$scope_set" = 1 ] || take_releases
 	git -C "$clone" fetch -q origin || { note "git fetch failed; nothing started"; return; }
@@ -4221,6 +4275,7 @@ tick_run() {
 			[ -n "$un" ] || continue
 			[ -n "$ui" ] || [ -z "$triaging" ] || continue
 			full && continue   # each start counts toward SCHED_MAX, whatever the kind
+			roles_held "$state/pr/$un" "$saw" && continue   # S28: no profile of the order runs an update: it waits, with no turn
 			# a failed start does not keep the later PRs from their turn
 			if [ "$ramp" = 1 ]; then want "PR#$un" update - "$state/pr/$un" "update|$un|$ub|$um|$uh|$ui"; continue; fi
 			start_update "$un" "$ub" "$um" "$uh" "$saw" "$ui" && { live+=("$pid $un"); [ -n "$ui" ] || triaging=$un; }
@@ -4278,6 +4333,7 @@ tick_run() {
 		[ -n "${fbnew[$fn]:-}" ] || [ -e "$fdir/FEEDBACK.md" ] || continue
 		fb_blocked "$fdir" "$fn" && continue
 		{ full || [ "$pol_hold" = 1 ]; } && continue   # S23: no feedback session under a policy hold
+		roles_held "$fdir" "$saw" && continue   # S28: no profile of the order runs a feedback session: it waits, its FEEDBACK.md kept
 		if [ "$fk" = spec ]; then
 			[ -z "$triaging" ] && [ -z "${wspec[PR#$fn]:-}" ] || continue
 			if [ "$ramp" = 1 ]; then want "PR#$fn" update - "$fdir" "fbspec|$fn|$fbr"; else start_feedback spec "$fn" "$fn" "$fbr" "$saw"; fi
@@ -4323,6 +4379,7 @@ tick_run() {
 		[ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]] && continue
 		node_updating "$id" && continue   # an update of its PR runs
 		[ "$roles_on" = 1 ] || continue   # S25 D7: a node build (fresh, resumed or follow-up) needs roles: not queued, no start
+		roles_held "$state/node/$id" "$saw" && continue   # S28: no profile of the order runs a node build: not queued, no turn, no start
 		# S19-AC-5 (Change 6): a stranded node under the hard throttle (no profile can take it) says why and its PR, once per streak; it waits
 		if [ "$throttled" = 1 ] && [ -e "$state/node/$id/stranded" ]; then
 			[ -n "${strd_said[$id]:-}" ] || { strd_said[$id]=1; say "$saw; $id: PR #$(cat "$state/node/$id/stranded") has no Fresh review at its head and waits for an inference profile: ${usage#hold: }"; }
