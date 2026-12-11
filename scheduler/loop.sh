@@ -272,8 +272,10 @@
 # tick on another model of its rung (its rung never changes; no result is written; no start of the unit is used; one status line names the request,
 # the model and the pool). A unit whose session has ended (no live session.pid in its folder, at any tick, under no hold) stops its requests
 # (role_stop): a running role session is stopped as a unit's session is (its process group), its route gets outcome stopped, and result.json says
-# stopped (a request that waits has no route in it). A provider error or a usage limit ends a role session as failed: there is no sideways restart
-# for them in this version (a restart on the same model would be picked again).
+# stopped (a request that waits has no route in it). A usage limit or a provider error (rc not 0, with the route: limit_exit, hev perr) is no end
+# either (role_sideways): the route goes into routes.json with outcome limit or error, the model is excluded at its rung in the request's refused file
+# (router.py refused is not called: it is for a refusal only), a limit holds its pool until its reset as a unit's session does, and the request is
+# served again at the next tick on another model of its rung (its rung never changes; no result is written; no start of the unit is used).
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -1096,9 +1098,10 @@ limit_exit() {
 # "<reset epoch> <session id of the last start, or ->". A log that moved on is not idle.
 idle_by_limit() { hev idle "$1"; }
 
-# limit_hold <dir> <saw>: a session that ended on the plan's usage limit holds its profile (S19-AC-2, with profiles): capacity.py
+# limit_hold <dir> <saw> [<name>]: a session that ended on the plan's usage limit holds its profile (S19-AC-2, with profiles): capacity.py
 # hold until the reset its log names (the last limited reading), or for COOLDOWN when no reset is known. A reset already past
-# holds nothing: the profile's own reading has passed it.
+# holds nothing: the profile's own reading has passed it. The name in its failure line is <name> (default: the task name of dir; a
+# role session's folder passes its unit's).
 limit_hold() {
 	local d=$1 saw=$2 p reset
 	p=$(hev profile "$d" 2>/dev/null) || p=''
@@ -1108,7 +1111,7 @@ limit_hold() {
 		capacity hold --profile "$p" --kind cooldown --until "$reset"
 	else
 		capacity hold --profile "$p" --kind cooldown
-	fi || say "${saw:+$saw; }$(task_name "$d"): capacity.py could not hold profile $p after the usage limit"
+	fi || say "${saw:+$saw; }${3:-$(task_name "$d")}: capacity.py could not hold profile $p after the usage limit"
 	return 0
 }
 
@@ -2175,11 +2178,13 @@ launch() {
 # S33: role requests (roles/<n> of a unit's state folder, written by roles.py start). role_tick serves them at each tick: a request of a live
 # unit with no route yet is picked and started (role_serve), and a request whose role session is gone is ended (role_end). Neither takes a
 # start, a queue turn or a SCHED_MAX slot, and neither touches the unit's own session.
-# role_live <request dir>: 0 while the request's role session runs (its session.pid names a live run-session.sh).
+# role_live <request dir>: 0 while the request's role session runs (its session.pid names a live run-session.sh whose command line has the
+# request folder as one of its words: role_serve starts it with that folder as its second argument, so a reused pid of another session is never signalled).
 role_live() {
-	local p
-	p=$(cat "$1/session.pid" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null &&
-		tr '\0' ' ' 2>/dev/null <"/proc/$p/cmdline" | grep -q 'run-session\.sh'
+	local p c
+	p=$(cat "$1/session.pid" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null || return 1
+	c=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/cmdline") || return 1
+	grep -q 'run-session\.sh' <<<"$c" && grep -qxF -- "$1" <<<"$c"
 }
 # role_put <file> <line>: the file becomes the line, by a temporary file renamed over it (roles.py reads the file's first line)
 role_put() { printf '%s\n' "$2" >"$1.tmp" && mv -f "$1.tmp" "$1"; }
@@ -2312,7 +2317,8 @@ except OSError:
     sys.exit(1)' "$q" "$2" "$3" "$rep"
 }
 # role_end <request dir>: the request's role session is gone (its session.pid names no live run-session.sh). Its pid goes. A model refusal (rc not 0,
-# and the last result says so: refusal_end) is no end: role_refused records it and the request is served again at the next tick. Otherwise the end
+# and the last result says so: refusal_end), a usage limit (limit_exit) or a provider error (hev perr), each with rc not 0 and a route, is no end:
+# role_refused or role_sideways records it and the request is served again at the next tick. Otherwise the end
 # is written (role_finish): the report, and result.json with its routes, the route it ran on with outcome ended for rc 0, else failed; then its claim
 # is settled on its pool (cap_end, as a unit's end is). A request with a result is never ended again (role_tick), so a repeat is only a failed write.
 role_end() {
@@ -2322,7 +2328,11 @@ role_end() {
 	rc=$(cat "$q/session.rc" 2>/dev/null || echo '?')
 	rm -f "$q/session.pid"
 	outcome=failed; [ "$rc" = 0 ] && outcome=ended
-	if [ "$rc" != 0 ] && [ -e "$q/route.json" ] && refusal_end "$q" && role_refused "$q"; then return 0; fi
+	if [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
+		if refusal_end "$q" && role_refused "$q"; then return 0; fi
+		if limit_exit "$q" && role_sideways "$q" limit; then return 0; fi
+		if hev perr "$q" >/dev/null 2>&1 && role_sideways "$q" error; then return 0; fi
+	fi
 	if ! role_finish "$q" "$outcome" "$outcome"; then
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, its end is tried again at the next tick"
 		return 1
@@ -2350,6 +2360,47 @@ print("\t".join((str(r["name"]), str(r["pool"]))))' "$q/route.json" 2>/dev/null)
 	cap_end "$q" "$pl" "$q"
 	role_put "$q/status" "waiting: restarting after a refusal"
 	say "${saw:+$saw; }$(task_name "$d"): role request $n: model $nm on pool $pl refused, it restarts on another model of its rung"
+}
+# role_sideways <request dir> <limit|error>: S33-AC-5 (Change 5): the request's role session ended by the plan's usage limit (limit) or by a provider
+# error (error) (role_end asked: rc not 0, with its route). The route's model is excluded at its rung for this request: its "<rung> <name>" line goes to
+# the request's refused file, which role_serve honours. router.py refused is not called: it holds the model for its pool's COOLDOWN, which a refusal
+# earns and a limit or an error does not. A limit holds the pool until its reset, as a unit's session does (limit_hold: a reset already past holds
+# nothing); an error holds nothing. The route goes into routes.json with outcome limit or error (role_recorded: not twice, after a crash between that
+# record and the removal below), route.json and profile go, and the claim is settled (cap_end): role_refused's order, so a crash between the record and
+# the removal repeats nothing, and one between the removal and the settlement leaves the claim unsettled, never settled twice. The request has no route,
+# so the next tick's role_serve picks another model of the same rung for a fresh session. Its rung never changes, no result is written and no start of
+# the unit is used. Returns 1 when the route cannot be read or recorded: the end is then a failed one, as before.
+role_sideways() {
+	local q=$1 kind=$2 d n nm pl rung why
+	d=${1%/roles/*} n=${1##*/}
+	IFS=$'\t' read -r nm pl rung <<<"$(python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+print("\t".join((str(r["name"]), str(r["pool"]), str(r["rung"]))))' "$q/route.json" 2>/dev/null)"
+	[ -n "$nm" ] && [ -n "$pl" ] && [[ $rung =~ ^[0-9]+$ ]] || return 1
+	if [ "$kind" = limit ]; then why='the usage limit'; limit_hold "$q" "${saw:-}" "$(task_name "$d")"; else why='a provider error'; fi
+	grep -qxF -- "$rung $nm" "$q/refused" 2>/dev/null || printf '%s %s\n' "$rung" "$nm" >>"$q/refused" || return 1
+	role_recorded "$q" "$kind" || role_finish "$q" '' "$kind" || return 1
+	rm -f "$q/route.json" "$q/profile"   # the route is gone before its claim is settled (see above)
+	cap_end "$q" "$pl" "$q"
+	role_put "$q/status" "waiting: restarting after $why"
+	say "${saw:+$saw; }$(task_name "$d"): role request $n: model $nm on pool $pl ended by $why, it restarts on another model of its rung"
+}
+# role_recorded <request dir> <outcome>: 0 when the last route of routes.json is the route of route.json with that outcome, which a repeat of
+# role_sideways after a crash finds (its record made, its route.json not yet removed): the route is then not written twice.
+role_recorded() {
+	python3 -I -c 'import json, sys
+q, outcome = sys.argv[1:3]
+try:
+    with open(q + "/route.json", encoding="utf-8") as f:
+        r = json.load(f)
+    with open(q + "/routes.json", encoding="utf-8") as f:
+        routes = json.load(f)
+except (OSError, ValueError):
+    sys.exit(1)
+last = routes[-1] if isinstance(routes, list) and routes else None
+ok = isinstance(last, dict) and isinstance(r, dict) and last.get("outcome") == outcome and \
+    all(str(last.get(k, "")) == str(r.get(k, "")) for k in ("name", "pool", "model", "effort"))
+sys.exit(0 if ok else 1)' "$1" "$2" 2>/dev/null
 }
 # role_stop <request dir>: S33-AC-5: the unit's session has ended, so the request is stopped. Its stopping file goes first: role_tick stops a request with
 # one at each tick until its result is written, so a stop that did not finish (its kill, or its result) is finished at the next tick, never taken for a
@@ -2381,7 +2432,7 @@ role_stop() {
 }
 # role_tick: S33's pass of each tick. It is not held by the start hold for its stops and ends: a request whose role session runs while its unit's
 # session has ended is stopped (role_stop); a request whose role session is gone is ended (role_end: its result, or the restart after a refusal,
-# which the next tick serves); a request with no route and no session of a unit whose session has ended is stopped (role_stop). A unit's liveness is
+# a limit or an error, which the next tick serves); a request with no route and no session of a unit whose session has ended is stopped (role_stop). A unit's liveness is
 # read from its folder (session.pid), never from memory, so a restarted loop stops them too. A request with a stopping file is stopped again, under
 # any unit state, until its result is written. A request with no route of a live unit is served (role_serve) unless the start hold stands (the
 # throttle, the disk hold) or the routed starts are off (route_on). A request that has a result is done.
