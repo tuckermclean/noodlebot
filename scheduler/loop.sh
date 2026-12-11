@@ -255,6 +255,17 @@
 # pick reads no auth hold). The policy check and the resume check pass the
 # catalog (--catalog) when it exists; a version 2 file without one holds starts with S23's line. Without route_on nothing here applies:
 # no route.json, and the S19 and S23 starts as before. The pickup run's pick is copied by pickup.py into the run's folder (small-start reads it).
+# Role sessions (S33): under route_on a node, follow-up, update or feedback session gets NOODLEBOT_STATE (its unit folder) and NOODLEBOT_ROLES
+# (python3 -I <scheduler>/roles.py, the command roles.py start, wait and ladder run as) from launch. At each tick (role_tick, after the running
+# sessions) a request of a live unit (roles/<n>/request.json) that has no route.json and no result.json is the router's pick for its role and
+# rung: router.py pick --needs role_sessions, the unit as --unit, the models and pools it was refused on excluded. Its claim is taken under the
+# unit's ID by the pick and moved to the request folder, the role session's own key (capacity.py counts it while its session.pid runs), then
+# route.json and profile are the pick and run-session.sh starts the role session in the unit's worktree as SCHED_PROFILE only: no start, no
+# queue turn, no SCHED_MAX slot. The status says running; one status line names the unit, the request, the model and the pool. No model can
+# take it (router.py exit 1): the status says "waiting: no model can take it: <reasons>" and one status line per change of the reasons.
+# A role session that is gone (session.pid not a live run-session.sh) gets its report (report.md, the last result's text), routes.json (the
+# route with its outcome: ended for rc 0, else failed) and result.json, which is written last of the files, and its claim is settled (cap_end).
+# Sideways restarts and the stop of a unit's role sessions at its end are S33's next slice.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -397,6 +408,7 @@ route_on=0   # S32: 1 under a valid version 2 policy with the catalog (tick_run)
 lnote=''   # launch: the start's status-line text (the profile, or the model and the pool of a routed start)
 rt_out=''   # router_call: the stdout of the last router.py call
 declare -A route_said=()   # S32: the wait line, and the router's failure, said last per unit dir (unset when the unit starts)
+declare -A role_said=()   # S33: the wait reason said last per request folder (role_wait; unset when the request starts)
 declare -A cap_said=()
 # cap_said_t holds one entry per distinct line: a small set per profile and reason, so it has no prune (an unset of a line's text would evaluate it as a subscript)
 declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
@@ -871,6 +883,7 @@ alive() {
 #   result  exit 0 when the last attempt holds a result and no provider_error that ends it (a session that ended successfully)
 #   refusal exit 0 when the last attempt's last result holds the provider's refusal of the route's model (S32: "issue with the selected
 #           model" in the result's text; a tool's result or the assistant's text is no result of the session), else exit 1
+#   report  print the text of the last attempt's last result (S33: a role session's final report; nothing when it has none)
 hev() {
 	python3 -I -B -c '
 import os, sys
@@ -935,6 +948,11 @@ if mode == "refusal":   # S32: the last result of the last attempt holds the ref
     tail = evs[at[-1] + 1:] if at else evs
     rs = [e for e in tail if e.get("type") == "result"]
     sys.exit(0 if rs and "issue with the selected model" in str(rs[-1].get("text") or "") else 1)
+if mode == "report":   # S33: the text of the last result of the last start, the final report of a role session (empty when it has none)
+    at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
+    tail = evs[at[-1] + 1:] if at else evs
+    rs = [e for e in tail if e.get("type") == "result"]
+    print(str(rs[-1].get("text") or "") if rs else ""); sys.exit(0)
 if mode in ("perr", "result"):
     import math
     at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
@@ -2088,13 +2106,14 @@ refusal_end() {
 # folder's (route_kind) or <kind> when given (launch <wt> <dir> <prompt> <role> <kind>: a feedback start passes feedback), and the S7 check and
 # the give-back are the same. Without route_on the start is as above, with no route.json.
 launch() {
-	local mrole=${4:-} oldprof pri=''
+	local mrole=${4:-} oldprof pri='' rk='' rl=()
 	lprof='' lnote=''
 	oldprof=$(tail -n 1 "$2/profiles" 2>/dev/null | awk '{ print $2 }')   # S19-AC-4: the profile of the unit's last attempt, read before $2/profile is written
 	rm -f "$2/route.json"   # S32: a start never keeps the route of an earlier one; a routed start writes its own (route_start) below
 	if [ "$route_on" = 1 ]; then
 		[ "$throttled" != 1 ] || pri=1
-		route_start "$2" "$mrole" "${5:-$(route_kind "$2")}" "$pri" || return 1   # S32: the router's pick, which takes the claim cap_sel takes below
+		rk=${5:-$(route_kind "$2")}   # S33: the kind says whether the session names its role requests (below)
+		route_start "$2" "$mrole" "$rk" "$pri" || return 1   # S32: the router's pick, which takes the claim cap_sel takes below
 	elif [ -n "$cap_order" ]; then
 		[ "$throttled" != 1 ] || pri=priority
 		cap_sel "$2" $pri || {
@@ -2126,11 +2145,153 @@ launch() {
 	# session's attempts only (cap_end)
 	[ -z "$lprof" ] || { : >"$2/session.jsonl"; hev starts "$2" >"$2/claim.starts"; } 2>/dev/null
 	# 9>&-: the session must not hold the loop's lock.
-	env ${lprof:+SCHED_PROFILE=$lprof} SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
+	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (rk is set only under route_on)
+	case $rk in node | followup | update | feedback) rl=(NOODLEBOT_STATE="$2" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
+	env ${lprof:+SCHED_PROFILE=$lprof} "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
 	pid=$! node=${3##* }
 	echo "$pid" >"$2/session.pid"
 	set_starts "$2" $(($(starts_of "$2") + 1))
 	return 0
+}
+# S33: role requests (roles/<n> of a unit's state folder, written by roles.py start). role_tick serves them at each tick: a request of a live
+# unit with no route yet is picked and started (role_serve), and a request whose role session is gone is ended (role_end). Neither takes a
+# start, a queue turn or a SCHED_MAX slot, and neither touches the unit's own session.
+# role_live <request dir>: 0 while the request's role session runs (its session.pid names a live run-session.sh).
+role_live() {
+	local p
+	p=$(cat "$1/session.pid" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null &&
+		tr '\0' ' ' 2>/dev/null <"/proc/$p/cmdline" | grep -q 'run-session\.sh'
+}
+# role_put <file> <line>: the file becomes the line, by a temporary file renamed over it (roles.py reads the file's first line)
+role_put() { printf '%s\n' "$2" >"$1.tmp" && mv -f "$1.tmp" "$1"; }
+# role_wait <request dir> <unit name> <id> <reason>: the request waits for the reason: its status says "waiting: <reason>" and one status line
+# says "role request <id>: not started, <reason>" per change of the reason (role_said keeps the one said last; unset when the request starts).
+role_wait() {
+	[ "${role_said[$1]:-}" = "$4" ] && return 0
+	role_said[$1]=$4
+	role_put "$1/status" "waiting: $4"
+	say "${saw:+$saw; }$2: role request $3: not started, $4"
+}
+# role_serve <request dir> <unit dir> <unit KIND/ID> <worktree>: the router's pick for the request and its start (S33). router.py pick takes its claim
+# under its --unit, the unit's ID, which is no folder: that claim is released and the pool is claimed again under the request folder, the role
+# session's own key (capacity.py counts it while its session.pid runs). A pick is route.json and profile (its pool), and run-session.sh starts the
+# role session in the unit's worktree with SCHED_PROFILE only: no SCHED_MODEL_ROLE, so no policy copy (the backend takes the model from route.json
+# and the agent from request.json). The pick reads the unit's policy copy when it has one, and excludes the models the request was refused on at its
+# rung (its refused file, "<rung> <name>" lines; roles.py writes none, the sideways restart will). Returns 0 when the session started.
+role_serve() {
+	local q=$1 d=$2 u=$3 wt=$4 n role rung pol rr nm rc=0 name pool model effort l text
+	local -a pa=() ex=() rl=()
+	IFS=$'\t' read -r n role rung <<<"$(python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+print("\t".join(str(r[k]) for k in ("id", "role", "rung")))' "$q/request.json" 2>/dev/null)"
+	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] || return 1
+	pol=$d/models.json; [ -f "$pol" ] || pol=$HOME/.config/noodlebot/models.json
+	[ -z "$cap_order" ] || pa=(--pools "$cap_order")
+	{ while read -r rr nm; do [ "$rr" = $((rung - 1)) ] && ex+=(--exclude-model "$nm"); done <"$q/refused"; } 2>/dev/null
+	router_call pick --policy "$pol" --catalog "$HOME/.config/noodlebot/catalog.json" --role "$role" --rung $((rung - 1)) \
+		--needs role_sessions --unit "$u" "${pa[@]}" "${ex[@]}" || rc=$?
+	case $rc in
+	0) ;;
+	1)
+		text=''
+		mapfile -t rl <<<"$rt_out"
+		for l in "${rl[@]:1}"; do text+=${text:+; }$l; done
+		[ -n "$text" ] || text="no catalog model qualifies (its tier and effort, a harness with role_sessions, a pool with capacity)"
+		role_wait "$q" "$(task_name "$d")" "$n" "no model can take it: role $role, rung $rung: $text"
+		return 1 ;;
+	*)
+		role_wait "$q" "$(task_name "$d")" "$n" "the router could not pick (exit $rc)"
+		return 1 ;;
+	esac
+	IFS=$'\t' read -r name pool model effort <<<"$(python3 -I -c 'import json, sys
+r = json.loads(sys.argv[1])
+print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_out" 2>/dev/null)"
+	if [ -z "$name" ] || [ -z "$pool" ] || [ -z "$model" ] || [ -z "$effort" ]; then
+		[ -z "$pool" ] || cap_release "$u" "$pool"
+		role_wait "$q" "$(task_name "$d")" "$n" "the router's pick is not readable"
+		return 1
+	fi
+	cap_release "$u" "$pool"   # the pick's claim, under the unit's ID, is given up here: the pool is claimed under the request below
+	if ! cap_sel_in "$pool" "$q" || [ "$cap_prof" != "$pool" ]; then
+		role_wait "$q" "$(task_name "$d")" "$n" "pool $pool refuses the claim: ${cap_why:-no profile}"
+		return 1
+	fi
+	if ! { printf '%s\n' "$rt_out" >"$q/route.json.tmp" && mv -f "$q/route.json.tmp" "$q/route.json" && printf '%s\n' "$pool" >"$q/profile"; } 2>/dev/null; then
+		rm -f "$q/route.json.tmp" "$q/route.json"; cap_release "$q" "$pool"
+		role_wait "$q" "$(task_name "$d")" "$n" "the route cannot be recorded in its folder"
+		return 1
+	fi
+	unset "role_said[$q]"
+	rm -f "$q/session.rc"
+	role_put "$q/status" running
+	env SCHED_PROFILE=$pool SCHED_MODEL_ROLE= SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$q" "$(cat "$q/prompt.md" 2>/dev/null)" </dev/null 9>&- >"$q/session.jsonl" 2>"$q/session.stderr" &
+	echo "$!" >"$q/session.pid"
+	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n (role $role, rung $rung) started as $name ($model) on pool $pool"
+	return 0
+}
+# role_end <request dir>: the request's role session is gone. Its pid goes; its report is written (report.md, the last result's text, when there is
+# one); routes.json gets the route it ran on with its outcome (ended for rc 0, else failed); result.json is written last of the files; then its claim
+# is settled on its pool (cap_end, as a unit's end is). A request with a result is never ended again (role_tick), so a repeat is only a failed write.
+role_end() {
+	local q=$1 d=${1%/roles/*} n=${1##*/} p rc pool outcome t rep=''
+	p=$(cat "$q/session.pid" 2>/dev/null)
+	[ -z "$p" ] || wait "$p" 2>/dev/null
+	rc=$(cat "$q/session.rc" 2>/dev/null || echo '?')
+	rm -f "$q/session.pid"
+	outcome=failed; [ "$rc" = 0 ] && outcome=ended
+	t=$(hev report "$q" 2>/dev/null) || t=''
+	if [ -n "$t" ] && printf '%s\n' "$t" >"$q/report.md.tmp" && mv -f "$q/report.md.tmp" "$q/report.md"; then rep=$q/report.md; fi
+	python3 -I -c 'import json, os, sys
+q, outcome, rep = sys.argv[1:4]
+try:
+    with open(os.path.join(q, "route.json"), encoding="utf-8") as f:
+        r = json.load(f)
+except (OSError, ValueError):
+    r = {}
+route = {k: str(r.get(k, "")) for k in ("name", "pool", "model", "effort")}
+route["outcome"] = outcome
+try:
+    with open(os.path.join(q, "routes.json"), encoding="utf-8") as f:
+        routes = json.load(f)
+except (OSError, ValueError):
+    routes = []
+if not isinstance(routes, list):
+    routes = []
+routes.append(route)
+def put(path, value):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(value) + "\n")
+    os.replace(tmp, path)
+put(os.path.join(q, "routes.json"), routes)
+put(os.path.join(q, "result.json"), {"outcome": outcome, "report": rep, "routes": routes})' "$q" "$outcome" "$rep" ||
+		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written"
+	pool=$(cat "$q/profile" 2>/dev/null)
+	cap_end "$q" "${pool:-anthropic}" "$q"
+	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n ended (rc $rc): $outcome"
+}
+# role_tick: S33's pass of each tick (after the start hold is known): a request whose role session is gone is ended (role_end); a request with no
+# route yet of a unit whose session is live is served (role_serve) unless the start hold stands (the throttle, the disk hold) or the routed starts
+# are off (route_on). A request that has a result is done.
+role_tick() {
+	local rf q d id p
+	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json; do
+		[ -e "$rf" ] || continue
+		q=${rf%/request.json} d=${q%/roles/*} id=${d##*/}
+		[ -e "$q/result.json" ] && continue
+		if [ -s "$q/session.pid" ]; then
+			role_live "$q" || role_end "$q"
+			continue
+		fi
+		[ -e "$q/route.json" ] && { role_end "$q"; continue; }   # routed, and no session of it runs: the end that was not written is written now
+		[ "$route_on" = 1 ] && [ "$starthold" = 0 ] || continue
+		p=$(cat "$d/session.pid" 2>/dev/null)
+		[ -n "$p" ] && alive "$p" "$id" || continue
+		case ${d%/*} in
+		*/node) role_serve "$q" "$d" "node/$id" "$wtroot/$id" ;;
+		*/pr) role_serve "$q" "$d" "pr/$id" "$wtroot/pr-$id" ;;
+		esac
+	done
 }
 # unit_role <unit dir>: S23: the role a resumed session of the unit keeps: the one launch recorded in <dir>/model.role; a unit started
 # before that record existed has its kind's role (an issue's triage, else the orchestrator, as its start gives).
@@ -3857,6 +4018,7 @@ tick_run() {
 	# the start hold: the throttle's or the disk hold's (hwhy names the one that holds, in the lines that start a released node)
 	starthold=0 hwhy='the disk hold'
 	if [ "$throttled" = 1 ]; then starthold=1 hwhy='the throttle'; elif [ "$dhold" = 1 ]; then starthold=1; fi
+	role_tick   # S33: the role sessions that are gone are ended; the requests of the live units are served (not under the start hold)
 	prio_sync "$saw"
 	# the soft hold's priority start (T05) is the throttle's: the disk hold has none, so no priority unit starts under it (M06-AC-4)
 	[ "$dhold" = 1 ] && pstart=0
