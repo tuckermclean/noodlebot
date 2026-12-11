@@ -281,6 +281,7 @@ TESTS = \
 	scheduler/loop-independence-failover.test.sh \
 	scheduler/loop-independence-state.test.sh \
 	scheduler/loop-independence-scope.test.sh \
+	scheduler/loop-independence-preserve.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \

@@ -228,3 +228,127 @@ except Exception:
 for k in sorted(w):
     print(k, w[k].get("status"), w[k].get("resetsAt"))' "$1/state/capacities.json" "$2"
 }
+# ---- slice 4 (loop-independence-preserve.test.sh): the fake session that finishes the work, and the helpers of its cases
+# The fake harness once more (fake_ind.py = the wrapper above): two more settings, each a list of profiles like IND_COMMIT, acting after the
+# start returns, on the unit's worktree and the fake forge IND_FORGE (a folder $T06/fk/NAME):
+#   IND_GREEN   the session finishes the slice: a GREEN commit (impl.txt, on top of the RED commit the earlier attempt left), and the PR of
+#               the branch (opened if there is none) gets a body whose criterion -> evidence table has one row for the earlier attempt
+#               (the RED commit, its profile from the unit's profiles file, the first line of out/node/ID/red.log) and one for this one
+#               (the GREEN commit, this profile), and the head of the PR is the new HEAD
+#   IND_REVIEW  the session posts `Fresh review (approve) at <head>` on the open PR of the node, as the final review would
+#   ind_prbody NAME                 the body of the open node PR of the forge NAME
+#   ind_table_ok NAME RED GREEN     the PR body's table has exactly two rows: the RED attempt (the commit RED, "RED", claude) and the GREEN
+#                                   attempt (the commit GREEN, "GREEN", deepseek)
+#   ind_reviewed NAME               a `Fresh review (approve) at <head>` comment is on the open node PR of the forge NAME, at its head
+mv "$nb06/scheduler/testdata/harness/fake.py" "$nb06/scheduler/testdata/harness/fake_ind.py"
+cat >"$nb06/scheduler/testdata/harness/fake.py" <<'EOT'
+"""The S22 fixture's fake harness, slice 4: fake_ind.py (the wrapper of independence.sh), wrapped. After the session's start returns:
+IND_GREEN (a GREEN commit and the PR body with both attempts), IND_REVIEW (the Fresh review comment); profile names, comma separated."""
+import importlib.util
+import json
+import os
+import subprocess
+
+_here = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location("fake_ind", os.path.join(_here, "fake_ind.py"))
+ind = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ind)
+
+for _name in dir(ind):
+    if not _name.startswith("_"):
+        globals()[_name] = getattr(ind, _name)
+
+BOT = {"login": "noodlebot[bot]", "is_bot": True, "is_owner": False}
+
+
+def _git(worktree, *a):
+    return subprocess.run(["git", "-C", worktree, "-c", "user.name=t", "-c", "user.email=t@t"] + list(a),
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.strip()
+
+
+def _load(name):
+    with open(os.path.join(os.environ["IND_FORGE"], name + ".json")) as fh:
+        return json.load(fh)
+
+
+def _save(name, data):
+    with open(os.path.join(os.environ["IND_FORGE"], name + ".json"), "w") as fh:
+        json.dump(data, fh)
+
+
+def _green(worktree, state_dir):
+    ident = os.path.basename(state_dir.rstrip("/"))
+    red = _git(worktree, "log", "-1", "--format=%H", "--grep", "^test(%s): RED" % ident)
+    with open(os.path.join(worktree, "out", "node", ident, "red.log")) as fh:
+        redline = (fh.read().strip().splitlines() or ["?"])[0]
+    try:
+        with open(os.path.join(state_dir, "profiles")) as fh:
+            first = [ln.split()[1] for ln in fh if len(ln.split()) > 1][0]
+    except (OSError, IndexError):
+        first = "?"
+    with open(os.path.join(worktree, "impl.txt"), "w") as fh:
+        fh.write("impl\n")
+    _git(worktree, "add", "impl.txt")
+    _git(worktree, "commit", "-q", "-m", "feat(%s): GREEN" % ident)
+    green = _git(worktree, "rev-parse", "HEAD")
+    branch = _git(worktree, "rev-parse", "--abbrev-ref", "HEAD")
+    body = ("| Criterion | Attempt | Evidence |\n|---|---|---|\n"
+            "| %s slice | RED, on %s | %s: %s |\n"
+            "| %s slice | GREEN, on %s | %s: impl.txt on top of the RED commit |\n"
+            % (ident, first, red, redline, ident, os.environ.get("SCHED_PROFILE"), green))
+    prs, iss = _load("prs"), _load("issues")
+    pr = next((p for p in prs if p["head"] == branch and p["state"] == "open"), None)
+    if pr is None:
+        num = 30 + len(prs)
+        pr = {"number": num, "title": "PR %d" % num, "body": "", "state": "open", "head": branch, "head_sha": green, "base": "main",
+              "author": BOT, "mergeable": "MERGEABLE", "created_at": "2026-06-01T09:00:00Z", "merged_at": None, "closed_at": None}
+        prs.append(pr)
+        iss.append({"number": num, "title": "PR %d" % num, "body": "", "state": "open", "labels": [], "is_pr": True, "author": BOT,
+                    "created_at": "2026-06-01T08:00:00Z"})
+    pr["body"] = body
+    pr["head_sha"] = green
+    _save("prs", prs)
+    _save("issues", iss)
+
+
+def _review(worktree, state_dir):
+    ident = os.path.basename(state_dir.rstrip("/"))
+    pr = next(p for p in _load("prs") if p["state"] == "open" and p["head"].startswith("node/%s-" % ident))
+    com = _load("comments")
+    lst = com.setdefault(str(pr["number"]), [])
+    lst.append({"id": len(lst) + 1, "body": "Fresh review (approve) at %s\n\nNothing left to act on." % pr["head_sha"], "author": BOT,
+                "created_at": "2026-06-01T10:00:00Z"})
+    _save("comments", com)
+
+
+def start(worktree, state_dir, prompt, system_prompt, plugin):
+    rc = ind.start(worktree, state_dir, prompt, system_prompt, plugin)
+    prof = os.environ.get("SCHED_PROFILE") or ""
+    if prof and prof in (os.environ.get("IND_GREEN") or "").split(","):
+        _green(worktree, state_dir)
+    if prof and prof in (os.environ.get("IND_REVIEW") or "").split(","):
+        _review(worktree, state_dir)
+    return rc
+EOT
+ind_prbody() {
+	python3 -I -c 'import json, sys
+prs = json.load(open(sys.argv[1] + "/prs.json"))
+print(next(p for p in prs if p["state"] == "open" and p["head"].startswith("node/N01-"))["body"])' "$T06/fk/$1"
+}
+ind_table_ok() {   # ind_table_ok NAME RED GREEN
+	python3 -I -c 'import json, sys
+prs = json.load(open(sys.argv[1] + "/prs.json"))
+body = next(p for p in prs if p["state"] == "open" and p["head"].startswith("node/N01-"))["body"]
+rows = [ln for ln in body.splitlines() if ln.startswith("|") and not ln.startswith("| Criterion") and not ln.startswith("|---")]
+red, green = sys.argv[2], sys.argv[3]
+ok = (len(rows) == 2 and red in rows[0] and "| RED, on claude |" in rows[0] and "RED: tests/red.test.sh fails" in rows[0]
+      and green in rows[1] and "| GREEN, on deepseek |" in rows[1] and red != green)
+sys.exit(0 if ok else 1)' "$T06/fk/$1" "$2" "$3"
+}
+ind_reviewed() {
+	python3 -I -c 'import json, sys
+f = sys.argv[1]
+pr = next(p for p in json.load(open(f + "/prs.json")) if p["state"] == "open" and p["head"].startswith("node/N01-"))
+com = json.load(open(f + "/comments.json")).get(str(pr["number"]), [])
+sys.exit(0 if any(c["body"].startswith("Fresh review (approve) at " + pr["head_sha"]) for c in com) else 1)' "$T06/fk/$1"
+}
