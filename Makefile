@@ -136,6 +136,7 @@ TESTS = \
 	scheduler/loop-t05-triage2.test.sh \
 	scheduler/loop-t05-latemark.test.sh \
 	scheduler/loop-t05-next.test.sh \
+	scheduler/report-d30.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/report-t05.test.sh \
 	scheduler/report-t07.test.sh \
