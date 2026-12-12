@@ -541,3 +541,158 @@ def _g12_thread_author(self, thread):
 
 
 Backend._thread_author = _g12_thread_author
+
+
+# --- G14: a PR's auto-merge state, labels and changed files; pr auto-merge, pr auto-merge-off, pr files (added) ---
+# prs.json: a PR may hold "auto_merge" ({"method": "squash", "enabled_by": login} or null), "labels" ([name], any order),
+# "merge_state" ("CLEAN" = the forge would merge it now: auto-merge is refused; absent = not mergeable yet) and "changed_files"
+# (the number of files the PR changes; absent = the number files.json lists). files.json (new): {"<pr number>": [{"path",
+# "status", "previous_path"}]} the files the forge lists for a PR. `pr view`/`pr list` give "auto_merge" and "labels" (sorted)
+# for every PR. The fake forge keeps auto_merge as a capability like the four of world.py: forge.json "capabilities" must
+# list it (absent = the four of world.ALL_CAPS, which do not include it).
+_g14_pr_before = Backend._pr
+
+
+def _g14_pr(self, w, p):
+    out = _g14_pr_before(self, w, p)
+    am = p.get("auto_merge")
+    out["auto_merge"] = {"method": am["method"], "enabled_by": am["enabled_by"]} if am else None
+    out["labels"] = sorted(p.get("labels") or [])
+    return out
+
+
+def _g14_files(w, number):
+    path = os.path.join(w.path, "files.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return json.load(f).get(str(int(number)), [])
+
+
+def _g14_pr_auto_merge(self, number, head):
+    w = self._w("auto_merge")
+    p = self._do(w.find_pr, number)
+    if head != p["head_sha"]:
+        raise forge.ForgeError("fake forge: pull request %s is at %s, not at %s" % (p["number"], p["head_sha"], head))
+    if str(p.get("merge_state") or "").upper() == "CLEAN":
+        raise forge.ForgeError("fake forge: Pull request is in clean status")
+    p["auto_merge"] = {"method": "squash", "enabled_by": w.bot()["login"]}
+    w.save("prs")
+    return {"number": p["number"], "auto_merge": dict(p["auto_merge"])}
+
+
+def _g14_pr_auto_merge_off(self, number):
+    w = self._w("auto_merge")
+    p = self._do(w.find_pr, number)
+    p["auto_merge"] = None
+    w.save("prs")
+    return {"number": p["number"], "auto_merge": None}
+
+
+def _g14_pr_files(self, number):
+    w = self._w()
+    p = self._do(w.find_pr, number)
+    files = _g14_files(w, p["number"])
+    rows = [{"path": f["path"], "status": f["status"], "previous_path": f.get("previous_path")} for f in files]
+    return {"files": rows, "complete": int(p.get("changed_files", len(files))) <= len(files)}
+
+
+Backend._pr = _g14_pr
+Backend.pr_auto_merge, Backend.pr_auto_merge_off, Backend.pr_files = _g14_pr_auto_merge, _g14_pr_auto_merge_off, _g14_pr_files
+
+
+# --- G14 (slice 2): commit status, commit statuses, branch protection (added) ---
+# Files of the state folder read by these functions only (not in world.FILES):
+#   statuses.json  {"<sha>": [{"context", "state", "description", "created_at", "creator": {"login", "is_bot"}}]} each list newest
+#                  first (the forge's per-status list); commit status puts the new entry first, with created_at "2026-05-04T12:00:00Z"
+#                  and the forge's bot (forge.json "bot", default noodlebot[bot]) as its creator, and prints it.
+#   rules.json     {"<branch>": [<rule>]}: the branch's active rules in GitHub's shape ({"type": "required_status_checks",
+#                  "parameters": {"required_status_checks": [{"context", "integration_id"?}]}}, {"type": "pull_request",
+#                  "parameters": {"required_approving_review_count", "dismiss_stale_reviews_on_push"}}, ...); a branch not listed has none.
+#   apps.json      {"<slug>": {"id": N}}: the Apps whose id can be read (a slug not listed cannot be read).
+#   forge.json     "allow_auto_merge" / "allow_squash_merge" (False: not allowed; absent: allowed), "forbidden": a list of what the
+#                  token may not read, among "rules", "settings" and "apps" (each such part is "unknown" in branch protection).
+# commit statuses gives the first entry of each context, in the order the contexts first appear; branch protection gives
+# {"required_checks": [{"context", "app_id", "app"}], "required_approvals", "dismiss_stale", "allow_auto_merge", "allow_squash_merge"}.
+_G14B_TIME = "2026-05-04T12:00:00Z"
+
+
+def _g14b_read(w, name):
+    path = os.path.join(w.path, name + ".json")
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return json.load(f)
+
+
+def _g14b_commit_status(self, sha, context, state, description):
+    w = self._w("commit_status")
+    statuses = _g14b_read(w, "statuses")
+    row = {"context": context, "state": state, "description": description, "created_at": _G14B_TIME,
+           "creator": {"login": w.bot()["login"], "is_bot": True}}
+    statuses.setdefault(sha, []).insert(0, row)
+    with open(os.path.join(w.path, "statuses.json"), "w") as f:
+        json.dump(statuses, f, indent=1)
+    return dict(row)
+
+
+def _g14b_commit_statuses(self, sha):
+    w = self._w()
+    out, seen = [], set()
+    for s in _g14b_read(w, "statuses").get(sha, []):
+        if s["context"] not in seen:
+            seen.add(s["context"])
+            out.append({"context": s["context"], "state": s["state"], "description": s["description"],
+                        "created_at": s["created_at"], "creator": dict(s["creator"])})
+    return out
+
+
+def _g14b_branch_protection(self, branch, app=None):
+    w = self._w()
+    forbidden = w.forge.get("forbidden") or []
+    out = {"required_checks": "unknown", "required_approvals": "unknown", "dismiss_stale": "unknown",
+           "allow_auto_merge": "unknown", "allow_squash_merge": "unknown"}
+    if "settings" not in forbidden:
+        out["allow_auto_merge"] = w.forge.get("allow_auto_merge") is not False
+        out["allow_squash_merge"] = w.forge.get("allow_squash_merge") is not False
+    if "rules" not in forbidden:
+        rules = _g14b_read(w, "rules").get(branch, [])
+        app_id = None
+        if app is not None and "apps" not in forbidden:
+            app_id = (_g14b_read(w, "apps").get(app) or {}).get("id")
+        checks, approvals, dismiss = [], 0, False
+        for r in rules:
+            if r["type"] == "required_status_checks":
+                for c in r["parameters"]["required_status_checks"]:
+                    iid = c.get("integration_id")
+                    checks.append({"context": c["context"], "app_id": iid,
+                                   "app": None if (app is None or iid is None) else (app if app_id == iid else "unknown" if app_id is None else None)})
+            elif r["type"] == "pull_request":
+                approvals = r["parameters"].get("required_approving_review_count", 0)
+                dismiss = bool(r["parameters"].get("dismiss_stale_reviews_on_push", False))
+        out.update(required_checks=checks, required_approvals=approvals, dismiss_stale=dismiss)
+    return out
+
+
+Backend.commit_status, Backend.commit_statuses, Backend.branch_protection = (
+    _g14b_commit_status, _g14b_commit_statuses, _g14b_branch_protection)
+
+
+# --- G14 (slice 2 fix): the fake forge's branch protection lists a required check once (added) ---
+# each (context, app_id) pair once, in the order of first appearance across the active rules; the same context with two app ids stays twice.
+_g14e_bp_before = Backend.branch_protection
+
+
+def _g14e_branch_protection(self, branch, app=None):
+    out = _g14e_bp_before(self, branch, app=app)
+    if isinstance(out.get("required_checks"), list):
+        seen, checks = set(), []
+        for c in out["required_checks"]:
+            if (c["context"], c["app_id"]) not in seen:
+                seen.add((c["context"], c["app_id"]))
+                checks.append(c)
+        out["required_checks"] = checks
+    return out
+
+
+Backend.branch_protection = _g14e_branch_protection
