@@ -83,7 +83,7 @@ done
 
 echo "--- S29-AC-2: the Codex backend's capabilities"
 caps() { "$@" capabilities 2>/dev/null | sort | tr '\n' ,; }
-ck "S29-AC-2: codex capabilities are exactly resume and usage" sh -c "[ \"$(caps hcodex)\" = resume,usage, ]"
+ck "S29-AC-2: codex capabilities are exactly resume, role_session:reviewer, role_sessions and usage" sh -c "[ \"$(caps hcodex)\" = resume,role_session:reviewer,role_sessions,usage, ]"
 ck "S29-AC-2: harness.py roles exits 1 under codex (the record: no role was dispatched)" sh -c "[ \"$(rc hcodex roles)\" = 1 ]"
 ck "S29-AC-2: harness.py small exits 1 under codex" sh -c "[ \"$(rc hcodex small)\" = 1 ]"
 for b in hcodex hclaude hfake; do
@@ -137,10 +137,13 @@ ck "S29-AC-2: scheduler/harnesses/README.md has the section Roles and session ki
 [ "$(rc hcodex roles)" = 0 ] && rolewant=runs || rolewant=not
 [ "$(rc hcodex small)" = 0 ] && smallwant=runs || smallwant=not
 if hcodex capabilities 2>/dev/null | grep -qi skills; then skillwant=not; else skillwant=runs; fi
-for n in tester implementer reviewer 'resolution review' 'node build and follow-up' 'node-PR update and feedback' \
+for n in tester implementer 'resolution review' 'node build and follow-up' 'node-PR update and feedback' \
 	'spec- and adoption-PR update and feedback'; do
 	ck "S29-AC-2: the section's line for $n says $rolewant under Codex, as harness.py roles, with a reason" secline "$hr" "$n" "$rolewant"
 done
+hcodex capabilities 2>/dev/null | grep -qx "role_session:reviewer" && revwant=runs || revwant=not
+ck "S29-AC-2: the section's line for reviewer says $revwant under Codex, as the role_session:reviewer capability, with a reason" \
+	secline "$hr" reviewer "$revwant"
 for n in 'issue triage' 'adoption mapping'; do
 	ck "S29-AC-2: the section's line for $n says $skillwant under Codex, as the skills capability, with a reason" secline "$hr" "$n" "$skillwant"
 done
