@@ -2217,13 +2217,31 @@ role_live() {
 	c=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/cmdline") || return 1
 	grep -q 'run-session\.sh' <<<"$c" && grep -qxF -- "$1" <<<"$c"
 }
-# role_group_own <pid> <request dir> <worktree>: 0 while the process group <pid> is the request's own (S36 rework R1): one of its members (a process whose
-# pgrp field in /proc/<n>/stat is <pid>) names the request folder or the worktree in its command line, its environment or its working directory. The harness
-# and the role call of run-session.sh do (the harness's arguments name both, and the role call runs in the worktree). A group that a stale session.pid names
-# (a reused pid, a pid from before a reboot) names neither, so it is never signalled, as role_live never signals a reused pid.
+# role_names <file> <path>...: 0 when an entry of <file> (a process's NUL-separated command line or environment) holds one of the paths as a whole path (S36
+# rework R3): the entry, or what follows its first `=` (VAR=path), is the path or lies under it (path/...). A sibling such as <path>-spec or <path>0, or a
+# folder whose name extends the request's (roles/12 for roles/1), is another path.
+role_names() {
+	local f=$1 e v p
+	shift
+	while IFS= read -r -d '' e || [ -n "$e" ]; do
+		v=${e#*=}
+		for p; do
+			case $e in "$p" | "$p"/*) return 0 ;; esac
+			case $v in "$p" | "$p"/*) return 0 ;; esac
+		done
+	done 2>/dev/null <"$f"
+	return 1
+}
+# role_group_own <pid> <request dir> <worktree>: 0 while the process group <pid> is the request's own (S36 rework R1, R3): the group a run-session.sh that is
+# gone left. Its leader is gone or a zombie (the kernel never reuses a pid while it is a live process's group id, so a live process with that pid is a
+# stale or reused session.pid, never the leader), and one of its members (a process whose pgrp field in /proc/<n>/stat is <pid>) holds the request folder
+# or the worktree as a whole path (role_names) in its command line or its environment, or runs in one of them. The harness and the role call of run-session.sh
+# do (the harness's arguments name both, and the role call runs in the worktree). A group that a stale session.pid names (a reused pid, a pid from before a
+# reboot) has a live leader, or names neither, so it is never signalled, as role_live never signals a reused pid.
 role_group_own() {
 	local p=$1 q=$2 wt=$3 s st id f cwd wtp
 	[ -n "$q" ] && [ -n "$wt" ] || return 1
+	{ read -r st <"/proc/$p/stat"; } 2>/dev/null && { set -- ${st##*) }; [ "${1:-Z}" = Z ] || return 1; }   # a live leader: not run-session.sh's group
 	wtp=$(cd "$wt" 2>/dev/null && pwd -P) || wtp=$wt
 	for s in /proc/[0-9]*/stat; do
 		{ read -r st <"$s"; } 2>/dev/null || continue
@@ -2231,7 +2249,7 @@ role_group_own() {
 		[ "${3:-}" = "$p" ] || continue
 		id=${s#/proc/}; id=${id%/stat}
 		for f in cmdline environ; do
-			tr '\0' '\n' 2>/dev/null <"/proc/$id/$f" | grep -qF -e "$q" -e "$wt" && return 0
+			role_names "/proc/$id/$f" "$q" "$wt" && return 0
 		done
 		cwd=$(readlink "/proc/$id/cwd" 2>/dev/null)
 		case $cwd in "$q" | "$q"/* | "$wt" | "$wt"/* | "$wtp" | "$wtp"/*) return 0 ;; esac

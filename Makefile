@@ -42,6 +42,7 @@ TESTS = \
 	scheduler/loop-s36-kill.test.sh \
 	scheduler/loop-s36-orphan.test.sh \
 	scheduler/loop-s36-pid.test.sh \
+	scheduler/loop-s36-pid2.test.sh \
 	scheduler/run-session-s36.test.sh \
 	scheduler/role-check-s36b.test.sh \
 	scheduler/role-check-s36c.test.sh \
