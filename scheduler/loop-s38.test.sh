@@ -13,6 +13,7 @@ unset GH_TOKEN
 . "$(dirname "$0")/testdata/lib/loop-prelude.sh"
 . "$src/testdata/lib/loop-t06.sh"
 . "$src/testdata/lib/loop-s19.sh"
+. "$src/testdata/lib/loop-s19-error.sh"
 . "$src/testdata/lib/loop-s38.sh"
 
 s19profile a
@@ -28,6 +29,33 @@ premise() { [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null && [ ! -e "$U/session.rc
 t6ok "S38-AC-1: premise: a live session of N01, a final result in its raw log, no exit code, silent past SCHED_HANG (fi)" premise
 
 s19sloop "$R" fi SCHED_HANG=3 T06_HOLD_START="$NEVER"
+
+# ---- S38-AC-2: a bare hang (no final result, no provider_error) is the unit's own failed start. A node of the one-node remote (N01, no PR)
+# starts on a and is held silent by the fake harness of loop-s19-error.sh (T06_HOLD_START is a gate nobody opens), so every start is a bare
+# hang after SCHED_HANG: the first is stopped with its start counted and no profile held, it restarts on a (the same, first eligible profile),
+# and the second hangs: two counted starts write FAILED, whose write resets starts, and no third start follows. The restart in the same tick
+# as the end is why "starts 1 after the first end" is seen in the end's status line (start counted); the second hang's FAILED shows both
+# starts were counted (one counted start left would say "may start again" instead). The loop runs beside case 1's so the file keeps its budget.
+NEVER2=$T06/s38-never   # a gate nobody opens: each start stays running and silent until the loop stops it
+s19script "$T06/s38-start.events"   # a start event and nothing else: no final result, no provider_error
+R2=$(t6root fi2)
+s19eloop "$R2" hg2 "$T06/s38-start.events" 0 SCHED_PROFILES=a,b SCHED_HANG=3 T06_HOLD_START="$NEVER2" USAGE_PROBE=0
+U2=$(s19unit "$R2" hg2 N01) S2=$(t6st "$R2" hg2)
+pid2_alive() { [ -s "$U2/session.pid" ] && kill -0 "$(cat "$U2/session.pid" 2>/dev/null)" 2>/dev/null; }
+premise2() { pid2_alive && [ ! -e "$U2/session.rc" ] && ! grep -q '"type":"result"' "$U2/session.jsonl" 2>/dev/null &&
+	! grep -q provider_error "$U2/events.jsonl" 2>/dev/null; }
+first_hang() { t6logq "$S2" 'N01.*[Hh]ang'; }
+hang_counted() { grep -qE 'N01.*[Hh]ang.*[Ss]tart (is |stays )?counted' "$S2/status.log" 2>/dev/null; }
+hang_no_profile() { grep -qE 'N01.*[Hh]ang.*no profile' "$S2/status.log" 2>/dev/null; }
+no_hold_record() {
+	! s19rec "$R2" a '"cooldown_until": [0-9]' && ! s19rec "$R2" a '"balance_hold": true' &&
+	! s19rec "$R2" b '"cooldown_until": [0-9]' && ! s19rec "$R2" b '"balance_hold": true' &&
+	[ ! -e "$R2/state/auth-hold/a" ] && [ ! -e "$R2/state/auth-hold/b" ] &&
+	! grep -qF -- "$R2 hold " "$T06/cap.log" 2>/dev/null
+}
+wait_until 20 pid2_alive
+t6ok "S38-AC-2: premise: a live session of N01 on a, silent, no final result and no provider_error in its log (fi2)" premise2
+
 DL=$(($(date +%s) + 40))
 
 end_seen() { grep -qE 'session N01 ended \(rc [^)]*\)' "$S/status.log" 2>/dev/null; }
@@ -58,4 +86,18 @@ t6ok "S38-AC-1: its start is as a finished session's: starts is 1 (fi)" start_as
 t6ok "S38-AC-1: the unit is not started again: no fake-harness start, no 'started N01' line (fi)" no_restart
 t6ok "S38-AC-1: stopped and stranded are removed, as the exit-0 PR path does (fi)" markers_gone
 t6ok "S38-AC-1: the loop ended the session it stopped: its session.pid is cleared (fi)" ended_pid
+
+# ---- S38-AC-2's waits and checks (its loop was started above, beside case 1's)
+DL=$(($(date +%s) + 40))
+dl first_hang
+t6ok "S38-AC-2: the loop's status line calls the stop a hang (fi2)" first_hang
+t6ok "S38-AC-2: ... and says the start is counted (fi2)" hang_counted
+t6ok "S38-AC-2: ... and that no profile is held (fi2)" hang_no_profile
+dl test -e "$U2/FAILED"
+hbwait "$S2" 1   # one more tick: a third start, or a hold the end might still make, would show by now
+t6ok "S38-AC-2: the first start ran on a and the unit restarted on the same, first eligible profile a (fi2)" [ "$(s19profs hg2)" = "a a" ]
+t6ok "S38-AC-2: no profile is in a cooldown or any hold in the capacity record, and no capacity.py hold was asked (fi2)" no_hold_record
+t6ok "S38-AC-2: the second hang in a row writes FAILED (fi2)" test -e "$U2/FAILED"
+t6ok "S38-AC-2: and no third start follows: two starts only (fi2)" [ "$(s19ncalls hg2)" = 2 ]
+t6ok "S38-AC-2: writing FAILED resets the starts: starts is 0 (fi2)" [ "$(cat "$U2/starts" 2>/dev/null)" = 0 ]
 t6done

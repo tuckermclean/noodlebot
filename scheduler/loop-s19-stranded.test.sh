@@ -174,14 +174,15 @@ echo "== S19-AC-5, S19-AC-11: a session the loop stopped (hang, start timeout) w
 U_HG=$(s19unit "$R_HG" hg N01) U_ST=$(s19unit "$R_ST" st N01) U_HW=$(s19unit "$R_HW" hw N01)
 S_HG=$(t6st "$R_HG" hg) S_ST=$(t6st "$R_ST" st) S_HW=$(t6st "$R_HW" hw)
 cooling_g() { s19rec "$1" "$2" '"cooldown_until": [0-9]'; }
+not_cooling_g() { ! cooling_g "$1" "$2"; }   # not_cooling_g ROOT PROFILE: the record has no cooldown for PROFILE
 back_once() { [ "$(t6starts "$1")" -ge 1 ] && [ "$(cat "$2/starts" 2>/dev/null)" = 1 ]; }   # back_once NAME UNIT: restarted, starts is the 1 of the restart (the old start given back)
 nofailed_g() { [ ! -e "$1/FAILED" ]; }
 t6ok "S19-AC-11: a hang with a PR and no review: the loop's status line says a hang (hg)" dl logs "$S_HG" 'N01.*[Hh]ang'
-t6ok "S19-AC-11: ... profile a is in a cooldown in the capacity record (hg)" dl cooling_g "$R_HG" a
-t6ok "S19-AC-5: ... the node is started again on b, the next eligible profile (hg)" dl first_is hg N01 b
-t6ok "S19-AC-5: ... the old start was given back: starts is 1 after the restart, not 2 (hg)" back_once hg "$U_HG"
+t6ok "S19-AC-11: ... profile a is in no cooldown in the capacity record: the hang holds no profile (hg)" not_cooling_g "$R_HG" a
+t6ok "S19-AC-5: ... the node is started again on a, the first eligible profile (hg)" dl first_is hg N01 a
+t6ok "S19-AC-5: ... the old start stays counted: starts is 2 after the restart, not 1 (hg)" test "$(cat "$U_HG/starts" 2>/dev/null)" = 2
 t6ok "S19-AC-5: ... no FAILED (hg)" nofailed_g "$U_HG"
-t6ok "S19-AC-5: ... and the status log says the node started on profile b (hg)" logs "$S_HG" 'started N01 .*profile b'
+t6ok "S19-AC-5: ... and the status log says the node started on profile a (hg)" logs "$S_HG" 'started N01 .*profile a'
 t6ok "S19-AC-11: a start timeout with a PR and no review: the loop's status line says so (st)" dl logs "$S_ST" 'N01.*([Ss]tart timeout|no start event|SCHED_START_TIMEOUT)'
 t6ok "S19-AC-11: ... profile a is in a cooldown in the capacity record (st)" dl cooling_g "$R_ST" a
 t6ok "S19-AC-5: ... the node is started again on b (st)" dl first_is st N01 b
@@ -193,7 +194,8 @@ s19tickwait hw 4
 hw_items=$(s19waiting "$R_HW" hw)
 hw_has() { printf '%s\n' "$hw_items" | grep -qiE -- "$1"; }
 hw_count() { [ "$(printf '%s\n' "$hw_items" | grep -c '^- ')" = 1 ]; }
-t6ok "S19-AC-11: a hang with a and b held: the loop stopped the session (hw)" logs "$S_HW" 'N01.*[Hh]ang'
+t6ok "S19-AC-11: a hang with a and b held: the loop stopped the session, its start counted (hw)" logs "$S_HW" 'N01.*[Hh]ang.*[Ss]tart (is |stays )?counted'
+t6ok "S19-AC-11: ... and the status line says no profile is held (hw)" logs "$S_HW" 'N01.*[Hh]ang.*no profile'
 t6ok "S19-AC-5: ... no start, however many ticks pass (hw)" no_start hw
 t6ok "S19-AC-5: ... no FAILED (hw)" nofailed_g "$U_HW"
 t6ok "S19-AC-5: ... the Waiting-on-you section has exactly one item (hw)" hw_count
