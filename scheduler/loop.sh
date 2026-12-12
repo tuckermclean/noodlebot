@@ -1733,6 +1733,20 @@ stop_idle() {
 # needs no turn; the restart does). One profile in the order: nothing before the reset, as before.
 resume_idle() {
 	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp kd rl
+	# Every running session's unit exists this tick, its scope gate asked or not: the early returns below (a throttled
+	# tick without the queue, a policy hold) then keep a held unit's streak. live is the tick's pass over the
+	# session.pid files (tick_run), so this adds no process.
+	for e in "${live[@]}"; do
+		k=${e#* }
+		case $k in
+		/*) sseen["adopt-${k##*/}"]=1 ;;   # an adoption unit's entry is its state folder
+		*)
+			[ -e "$state/issue/$k/session.pid" ] && sseen["#$k"]=1
+			[ -e "$state/pr/$k/session.pid" ] && sseen["PR#$k"]=1
+			[ -e "$state/node/$k/session.pid" ] && sseen["$k"]=1
+			;;
+		esac
+	done
 	[ "$throttled" = 1 ] && [ "$ramp" != 1 ] && return
 	# S23: under a policy hold no limit-idle session is stopped, resumed or handed to the queue (running ones go on)
 	if [ "$pol_hold" = 1 ]; then [ -n "$only" ] && return 1; return 0; fi
@@ -2697,8 +2711,8 @@ adopt_step() {
 	case $adopt_mode in
 	nogo) asay nogo "$saw; adoption not started: origin/main does not resolve"; return 0 ;;
 	giterr) asay giterr "$saw; adoption not started: git could not tell whether origin/main has docs/graph.yaml"; return 0 ;;
-	bad) adopt_on=1; asay bad "$saw; adoption not started: docs/graph.yaml on origin/main cannot be read"; return 0 ;;
-	refuse) adopt_on=1; asay refuse "$saw; adoption not started: the area '$adopt_key' in docs/graph.yaml has a name the adoption uses for its own unit (plan, scaffold); rename it"; return 0 ;;
+	bad) adopt_on=1; key=$adopt_key; sseen[adopt-$key]=1; asay bad "$saw; adoption not started: docs/graph.yaml on origin/main cannot be read"; return 0 ;;
+	refuse) adopt_on=1; key=$adopt_key; sseen[adopt-$key]=1; asay refuse "$saw; adoption not started: the area '$adopt_key' in docs/graph.yaml has a name the adoption uses for its own unit (plan, scaffold); rename it"; return 0 ;;
 	none) asay_clear nogo; asay_clear giterr; asay_clear bad; asay_clear refuse; asay_clear tpl; adopt_release_done ''; return 0 ;;
 	esac
 	asay_clear nogo; asay_clear giterr; asay_clear bad; asay_clear refuse
@@ -4163,7 +4177,11 @@ declare -A rolesheld=()
 take_releases() {
 	local f id
 	local -A rseen=()
-	[ "$pol_hold" = 1 ] && return 0   # S23: under a policy hold the markers wait for the tick after the fix
+	if [ "$pol_hold" = 1 ]; then
+		# every RELEASE marker names a node that exists this tick, its scope gate asked or not (the hold skips the gates)
+		for f in "$state"/node/*/RELEASE; do [ -e "$f" ] || continue; id=${f%/RELEASE}; sseen[${id##*/}]=1; done
+		return 0   # S23: under a policy hold the markers wait for the tick after the fix
+	fi
 	for f in "$state"/node/*/RELEASE; do
 		[ -e "$f" ] || continue
 		id=$(basename "$(dirname "$f")")
@@ -4388,18 +4406,22 @@ tick_run() {
 	fi
 	# A bot's spec PR that needs an update: one session at a time, sharing the triage's slot. A bot's node PR
 	# that needs one does not take the slot: it counts toward SCHED_MAX like a node session.
+	local un ub um uh ui ulist
+	ulist=$(next_update)   # read once here: each listed update PR exists this tick, its gate asked or not
+	while read -r un ub um uh ui; do
+		[ -n "$un" ] || continue
+		sseen[PR#$un]=1   # a full tick, the triage slot, a policy hold or no roles skips its gate below
+	done <<<"$ulist"
 	if ! full && [ "$pol_hold" != 1 ] && [ "$roles_on" = 1 ]; then   # S23: no update under a policy hold; S25 D7: none (spec, node or adoption PR) without roles
-		local un ub um uh ui
 		while read -r un ub um uh ui; do
 			[ -n "$un" ] || continue
-			sseen[PR#$un]=1   # an update PR listed this tick exists, its gate asked or not (a full tick or the triage slot skips it)
 			[ -n "$ui" ] || [ -z "$triaging" ] || continue
 			full && continue   # each start counts toward SCHED_MAX, whatever the kind
 			roles_held "$state/pr/$un" "$saw" && continue   # S28: no profile of the order runs an update: it waits, with no turn
 			# a failed start does not keep the later PRs from their turn
 			if [ "$ramp" = 1 ]; then want "PR#$un" update - "$state/pr/$un" "update|$un|$ub|$um|$uh|$ui"; continue; fi
 			start_update "$un" "$ub" "$um" "$uh" "$saw" "$ui" && { live+=("$pid $un"); [ -n "$ui" ] || triaging=$un; }
-		done < <(next_update)
+		done <<<"$ulist"
 	fi
 
 	# Feedback: the owner's new comments and reviews on the bot's open PRs (feedback.py reads and records nothing until a
@@ -4451,7 +4473,8 @@ tick_run() {
 		elif [[ $fbr =~ ^node/([A-Z][0-9][0-9])- ]]; then fk=node fid=${BASH_REMATCH[1]} fdir=$state/node/${BASH_REMATCH[1]}
 		else continue; fi
 		[ -n "${fbnew[$fn]:-}" ] || [ -e "$fdir/FEEDBACK.md" ] || continue
-		[ "$fk" = spec ] && sseen[PR#$fn]=1   # a spec PR with feedback work exists this tick, its gate asked or not
+		# a unit with feedback work exists this tick, its gate asked or not (the full, held or roles-held skips below)
+		if [ "$fk" = spec ]; then sseen[PR#$fn]=1; else sseen[$fid]=1; fi   # a node's key is its node ID; its PR is not a unit of its own
 		fb_blocked "$fdir" "$fn" && continue
 		{ full || [ "$pol_hold" = 1 ]; } && continue   # S23: no feedback session under a policy hold
 		roles_held "$fdir" "$saw" && continue   # S28: no profile of the order runs a feedback session: it waits, its FEEDBACK.md kept
