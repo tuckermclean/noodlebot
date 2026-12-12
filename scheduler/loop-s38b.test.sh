@@ -55,7 +55,6 @@ premise2() { [ -n "$P2" ] && kill -0 "$P2" 2>/dev/null && [ ! -e "$U2/session.rc
 hang_lines() {   # the first hang: the loop says a hang, its start counted and no profile held
 	grep -qE 'N01.*[Hh]ang.*[Ss]tart (is |stays )?counted' "$S2/status.log" 2>/dev/null &&
 	grep -qE 'N01.*[Hh]ang.*no profile' "$S2/status.log" 2>/dev/null; }
-first_restart() { [ "$(cat "$U2/starts" 2>/dev/null)" = 2 ] && [ ! -e "$U2/FAILED" ]; }
 wait_until 20 premise2
 t6ok "S38-AC-3: premise: a live session of N01, silent, no final result and no provider_error in its log (s38pr)" premise2
 
@@ -87,11 +86,10 @@ t6ok "S38-AC-3: no FAILED is written (s38perr)" [ ! -e "$U1/FAILED" ]
 
 # ---- S38-AC-3 (2)'s waits and checks
 dl first_is s38pr N01 a
-wait_until 20 first_restart   # starts 2 before the second hang, which resets it when it writes FAILED
 t6ok "S38-AC-3: a hang of a PR with no Fresh review: the status line says a hang, its start counted and no profile held (s38pr)" hang_lines
 t6ok "S38-AC-3: ... the unit restarts on a, the first eligible profile (s38pr)" first_is s38pr N01 a
 t6ok "S38-AC-3: ... the status log says it started on profile a (s38pr)" t6logq "$S2" 'started N01 .*profile a'
-t6ok "S38-AC-3: ... the old start stays counted: starts is 2 after the restart, not 1 (s38pr)" first_restart
+t6ok "S38-AC-3: ... the old start stayed counted: the loop started it again as start 2 of 2 (s38pr)" t6logq "$S2" 'started N01 .*start 2 of 2'
 t6ok "S38-AC-3: ... no profile is in a cooldown or any hold, and no capacity.py hold was asked (s38pr)" no_hold "$R2"
 dl test -e "$U2/FAILED"
 hbwait "$S2" 1   # one more tick: a third start, were one coming, would show by now
