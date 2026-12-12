@@ -4,19 +4,19 @@
 |---|---|---|---|
 | now | D03, S12, T05, M06, D31 | none | M |
 
-**Owns:** the waits and necessary setup of the named checks in `scheduler/loop-s12.test.sh`, `scheduler/loop-t05*.test.sh`, `scheduler/loop.test.sh` and `scheduler/loop-m06-hold.test.sh`; environment isolation in `scheduler/loop-m06-hold.test.sh` and `scheduler/loop-s20.test.sh`; only the helpers those checks need in `scheduler/testdata/lib/`; the diagnosis and run records in the PR.
+**Owns:** the waits and necessary setup of the named checks in `scheduler/loop-s12.test.sh`, `scheduler/loop-t05*.test.sh`, `scheduler/loop.test.sh` and `scheduler/loop-m06-hold.test.sh`; environment isolation in `scheduler/loop-m06-hold.test.sh` and `scheduler/loop-s20.test.sh`; only the helpers those checks need in `scheduler/testdata/lib/`; the deferred-end re-fetch in `scheduler/loop.sh`; the diagnosis and run records in the PR.
 **Resolves:** #397
 
 ## Purpose
 The S12 two end lines, T05-AC-8 priority starts, session-exit wake and M06-AC-4 release starts have failed in CI on changes unrelated to those checks. Each check remains meaningful under a loaded runner, and the two named test files run with inherited scheduler settings scrubbed as issue #393 records.
 
 ## Tests
-- The existing cases in the named files remain the end-to-end coverage; no new end-to-end case is needed. Record loaded base and head runs and compare their assertion names and expected outcomes.
+- The existing cases in the named files remain the end-to-end coverage of the named checks; the deferred-end fix adds one scheduler case (`scheduler/loop-d32-deferral.test.sh`): a node session whose `session.rc` lands just after a tick's fetch marker is reported at once, not at the next poll. Record loaded base and head runs and compare their assertion names and expected outcomes.
 - Exercise the two environment-isolated files with representative inherited `SCHED_*` settings and verify they also pass with those settings unset.
 
 ## Changes
 1. Fetch the issue's CI logs where available and record the observed failure and cause for each named check, with up to ten loaded base runs of its file. Record unavailable logs. If a failure does not recur in the logs or the ten runs, record that outcome instead of inventing a cause. *D32-AC-1.*
-2. For waits implicated by the evidence, wait for the observed condition within a bound that earlier checks cannot exhaust; do not use fixed sleeps where a condition can be observed. Preserve the wake check's requirement that a session exit wakes the loop well inside its 30-second poll. Scrub inherited `SCHED_*` settings from the S20 and M06 files as the S19 files do. *D32-AC-2, D32-AC-3.*
+2. For waits implicated by the evidence, wait for the observed condition within a bound that earlier checks cannot exhaust; do not use fixed sleeps where a condition can be observed. Preserve the wake check's requirement that a session exit wakes the loop well inside its 30-second poll: when the running pass defers a node session's end because its `session.rc` is newer than the tick's fetch marker, the tick skips its pause and runs once more, so the end is judged with lists fetched after it. Scrub inherited `SCHED_*` settings from the S20 and M06 files as the S19 files do. *D32-AC-2, D32-AC-3.*
 3. Record ten consecutive loaded head runs of each changed file, the quick gate and CI. List every changed frozen line with its base location, before and after, and ask for the owner's approval; preserve every assertion, expected value, order and count. *D32-AC-2, D32-AC-3.*
 
 ## Gate
