@@ -318,6 +318,9 @@ TESTS = \
 	scheduler/loop-s19-error2.test.sh \
 	scheduler/loop-s19-wait.test.sh \
 	scheduler/loop-s19-stranded.test.sh \
+	scheduler/loop-s38.test.sh \
+	scheduler/loop-s38b.test.sh \
+	scheduler/loop-s38c.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \

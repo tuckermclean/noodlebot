@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S33, S24 | S40 | M |
+| now | S33, S24 | S40, S42 | M |
 
 **Owns:** in `plugin/skills/node/SKILL.md`, the routed dispatch under `$NOODLEBOT_ROLES` (a paragraph of the role
 section, and the sentences of the slice procedure, the fresh review, the feedback and update procedures and the

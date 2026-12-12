@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S19, S27 | none | S |
+| now | S19, S27 | S42 | S |
 
 **Owns:** in `scheduler/capacity.py`, the `--kind` option of `select` (a profile whose harness lacks `roles` is not
 eligible for a role-dispatching session kind) and its reason; in `scheduler/loop.sh`, the session kind each selection
