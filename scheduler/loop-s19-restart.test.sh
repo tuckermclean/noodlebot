@@ -121,7 +121,9 @@ t6cap "$R8" hold --profile pb --kind balance 2>/dev/null
 s19loopr "$s19remote" "$R7" r7 SCHED_PROFILES=pa,pb USAGE_PROBE=0 SCHED_THROTTLE=0 T06_HOLD_START="$T06/hold-r7"
 s19loopr "$s19remote" "$R8" r8 SCHED_PROFILES=pa,pb USAGE_PROBE=0 SCHED_THROTTLE=0 T06_HOLD_START="$T06/hold-r8"
 s19loopr "$s19remote" "$R9" r9 SCHED_PROFILES=pa,pb USAGE_PROBE=0 SCHED_THROTTLE=0 T06_HOLD_START="$T06/hold-r9"
-DL=$(($(date +%s) + 26))
+# DL is a limit, not a sleep: each check ends as soon as its condition holds. The checks of r1 count from the loop starts (r1's
+# first restart took 11-13 s under load in the base runs, S19 #380); r2's checks count from their own state change, below.
+DL=$(($(date +%s) + 60))
 
 firstp() { [ "$(s19calln "$1" N01 1 profile)" = "$2" ]; }   # firstp NAME PROFILE
 pword() { printf '(^|[^A-Za-z0-9._-])%s([^A-Za-z0-9._-]|$)' "$1"; }
@@ -174,6 +176,17 @@ t6ok "S19-AC-13: the prompt says a committed and reviewed slice is not redone (r
 both_attempts() { flat "$UM1" | grep -qE 'evidence[^.]{0,120}both attempts|both attempts[^.]{0,120}evidence'; }
 t6ok "S19-AC-13: one sentence says the PR body's criterion -> evidence table carries the rows of both attempts (r1)" dl both_attempts
 
+# r9 (alone9) is read here, once its five ticks have passed, not at the end of this file: S06 resumes a session at its reset +
+# 120 s, r9's reset was a minute before its loop started, so that resume is due about a minute after the loop starts, and under
+# load this file runs past it (S19 #380). Here the read is about 15 s after the loop starts (the first check above takes 11-13 s
+# under load) and the loop has ticked by now, so the wait is short. The check's line stays where it is and tests $a9.
+U9=$(s19unit "$R9" r9 N01)
+alone9() {
+	[ -n "$OLD9" ] && kill -0 "$OLD9" 2>/dev/null && [ ! -e "$U9/session.rc" ] && [ "$(s19resumes r9 N01)" = 0 ] &&
+		[ "$(t6starts r9 N01)" = 0 ] && [ ! -e "$U9/FAILED" ] && [ "$(cat "$U9/starts")" = 1 ] && ! t6logq "$R9/state/r9" 'restarts fresh'
+}
+t6quiet r9 5
+if alone9; then a9=1; else a9=0; fi
 echo "== S19-AC-2: with no other eligible profile the idle session waits, then S06's --resume; a same-profile restart has no switch"
 t6quiet r2 5
 OLD2=$(cat "$U2/session.pid" 2>/dev/null)
@@ -183,6 +196,9 @@ waits() {
 }
 if waits; then w_ok=1; else w_ok=0; fi
 t6cap "$R2" refresh --profile pa 2>/dev/null
+# DL is a limit, not a sleep: pa's refresh is the state change that r2's resume and its restart count from; the r3 and r4
+# checks that follow share this bound (S19 #380).
+DL=$(($(date +%s) + 60))
 t6ok "S19-AC-2: pa and pb held, five ticks: the session is not stopped, resumed or restarted, no FAILED, starts 1 (r2)" [ "$w_ok" = 1 ]
 resumed_once() { [ "$(s19resumes r2 N01)" = 1 ] && grep -qE "^resume [^ ]*/state/r2/node/N01 sid-old " "$(s19hlog r2)"; }
 t6ok "S19-AC-4: once pa is eligible again the session is resumed with its own conversation (the harness's resume of sid-old), once (r2)" dl resumed_once
@@ -217,7 +233,7 @@ t6ok "S19-AC-2: ... pa's capacity record has a cooldown (r4)" cool_rec
 t6ok "S19-AC-2: ... no FAILED for N01 and N02's session on pa is not stopped (r4)" sh -c \
 	"[ ! -e '$(s19unit "$R4" r4 N01)/FAILED' ] && kill -0 '$N2B' 2>/dev/null && ! grep -qE 'N02.*(stopped|ended)' '$R4/state/r4/status.log'"
 
-DL=$(($(date +%s) + 25))   # the loops of r5 and r6 started with the others; this is the budget of their checks
+DL=$(($(date +%s) + 40))   # the loops of r5 and r6 started with the others; this is the budget of their checks (a limit: second6 took 10-13 s under load, S19 #380)
 echo "S19-AC-4: a resume under MAX_SESSIONS=1 on its own profile keeps the conversation (the session's own count is not counted against it)"
 U5=$(s19unit "$R5" r5 N01)
 resumed5() { [ "$(s19resumes r5 N01)" = 1 ] && grep -qE "^resume [^ ]*/state/r5/node/N01 sid-old " "$(s19hlog r5)"; }
@@ -244,9 +260,9 @@ sys.exit(0 if isinstance(v, (int, float)) and v >= float(sys.argv[2]) - 1 else 1
 cool6_after() { second6 && cool6; }   # not vacuous: only once the limit end has happened (the unit started again)
 t6ok "S19-AC-2: pq's cooldown_until is still the hour away it was: the limit end with no reading did not shorten it (r6)" cool6_after
 
-DL=$(($(date +%s) + 20))   # r7, r8 and r9 started with the others
+DL=$(($(date +%s) + 40))   # r7, r8 and r9 started with the others (a limit, as for r5 and r6: each check ends as soon as it holds, S19 #380)
 echo "== S19-AC-2: an idle session on a held profile moves at once, before its reset; with no other eligible profile it waits (slice H)"
-U7=$(s19unit "$R7" r7 N01) U8=$(s19unit "$R8" r8 N01) U9=$(s19unit "$R9" r9 N01) UM7=$U7/unattended.md
+U7=$(s19unit "$R7" r7 N01) U8=$(s19unit "$R8" r8 N01) UM7=$U7/unattended.md
 restart7() { firstp r7 pb && [ "$(s19resumes r7 N01)" = 0 ]; }
 t6ok "S19-AC-2: pa held until a reset 3 hours away, pb eligible: the unit restarts on pb at once, the first start call is under pb, no resume (r7)" dl restart7
 old7_stopped() { _s19gone "$OLD7" && [ "$(s19resumes r7 N01)" = 0 ]; }
@@ -264,15 +280,10 @@ switch7() {
 }
 t6ok "S19-AC-4: ... unattended.md has the resume section and one line naming pa and pb that says the old conversation is not available (r7)" dl switch7
 t6quiet r8 5
-t6quiet r9 5
 waits8() {
 	[ -n "$OLD8" ] && kill -0 "$OLD8" 2>/dev/null && [ ! -e "$U8/session.rc" ] && [ "$(s19resumes r8 N01)" = 0 ] &&
 		[ "$(t6starts r8 N01)" = 0 ] && [ ! -e "$U8/FAILED" ] && [ "$(cat "$U8/starts")" = 1 ]
 }
 t6ok "S19-AC-2: pa held until its reset, pb held too, five ticks: the session is not stopped, resumed or restarted, no FAILED, starts 1 (r8)" waits8
-alone9() {
-	[ -n "$OLD9" ] && kill -0 "$OLD9" 2>/dev/null && [ ! -e "$U9/session.rc" ] && [ "$(s19resumes r9 N01)" = 0 ] &&
-		[ "$(t6starts r9 N01)" = 0 ] && [ ! -e "$U9/FAILED" ] && [ "$(cat "$U9/starts")" = 1 ] && ! t6logq "$R9/state/r9" 'restarts fresh'
-}
-t6ok "S19-AC-2: pa not held, its reset a minute ago: five ticks, S06 leaves the session alone: not stopped, resumed or restarted (r9)" alone9
+t6ok "S19-AC-2: pa not held, its reset a minute ago: five ticks, S06 leaves the session alone: not stopped, resumed or restarted (r9)" [ "$a9" = 1 ]
 t6done

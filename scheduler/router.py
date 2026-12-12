@@ -1,18 +1,36 @@
 #!/usr/bin/env python3
-"""The inference market's router (S31): router.py pick chooses the best-value qualified catalog model for a role's rung
+"""The inference market's router (S31, S32): router.py pick chooses the best-value qualified catalog model for a role's rung
 whose pool has capacity now, claims that pool through T06's selection and records the decision in state/routes.jsonl.
+router.py start (S32) is the pick for a session start of one unit, and router.py refused holds a model a provider refused.
 
   router.py pick --policy FILE --catalog FILE --role ROLE --rung K [--exclude-model NAME]... [--exclude-pool POOL]...
                  [--pools A,B] [--needs CAPABILITY]... [--priority] [--unit KIND/ID]
                                   the pick, one JSON object (name, pool, harness, model, tier, effort, rung), exit 0; or
                                   "none", then one line per qualified candidate with its reason, exit 1 (no claim held);
                                   exit 2 with a message on stderr when an argument, a file, a role or a rung is no good
+  router.py start --state DIR --role ROLE --kind KIND [--policy FILE] [--catalog FILE] [--priority] [--unit KIND/ID]
+                                  the pick for the unit whose state folder is DIR (absolute): its rung is k, the integer in
+                                  DIR/starts (its failed starts; missing, empty or not a number is 0) plus one, capped at
+                                  the ladder's length, and the pick is asked for the rung k-1. Its pools are SCHED_PROFILES
+                                  (a comma list) when set and not empty, else SCHED_PROFILE when set and not empty, else
+                                  every catalog pool; --needs roles for the kinds node, followup, update and feedback;
+                                  --priority when given. Excluded: the models held in state/model-holds.json (a hold that
+                                  has not ended) and the models DIR/refused names at that rung. The claim key is DIR and
+                                  the record's unit is --unit. The output is pick's, except that after "none" come one line
+                                  per catalog model of the rung's tiers and effort, with its reason: "held until TIME",
+                                  "refused by this unit at this rung", or pick's reason. DIR/starts is not changed.
+  router.py refused --state DIR [--catalog FILE]
+                                  the model of DIR/route.json (the pick of the unit's last start) was refused: "<rung>
+                                  <name>" is appended to DIR/refused, and the model is held in state/model-holds.json until
+                                  now plus its pool's COOLDOWN (the profile's COOLDOWN, else 300 s); exit 0. A route.json
+                                  that is missing, empty or not a route: exit 2 with a message, nothing changed.
 
 FILE is a version 2 policy (scheduler/models.py, S31), checked against CATALOG, the S30 catalog (scheduler/catalog.py).
+The defaults of start's and refused's files are $HOME/.config/noodlebot/models.json and catalog.json.
 A catalog model qualifies when its tier is in the rung's range, its efforts include the rung's effort, neither the model
 nor its pool is excluded, its pool is in --pools when that is given, and its pool's harness has every --needs capability
-(the backend's capabilities(), scheduler/harness.py). Every catalog model has an order key, and the models are ordered by
-it with a stable sort, so that a tie keeps the catalog's order:
+(the backend's capabilities(), scheduler/harness.py; "roles" is the backend's roles_capable()). Every catalog model has an
+order key, and the models are ordered by it with a stable sort, so that a tie keeps the catalog's order:
   - a subscription model first, by its pool's most used window: the highest utilization among the pool's windows in
     $NOODLEBOT_DATA/state/capacities.json (T06's ledger, read before any selection). A pool with no reading counts as 0.0,
     and a missing or unreadable ledger gives no readings;
@@ -21,13 +39,18 @@ it with a stable sort, so that a tie keeps the catalog's order:
 The candidates are asked in that order, capacity.py select --profiles POOL --claim KEY (with --priority when given), once
 per pool. The first pool selected keeps its claim and its reservation, and the model asked for it is the pick; no pool
 after it is asked. A refused pool's reason (capacity.py's text after "none: ") is the reason of each of its other
-candidates. KEY is the --unit value, which holds the unit's ID; with no --unit it is router/PID.
+candidates. KEY is the --unit value, which holds the unit's ID; with no --unit it is router/PID; start's KEY is DIR.
 
 Each decision appends one line to state/routes.jsonl under an exclusive lock on state/routes.lock: time, unit, role, rung,
 tiers, effort, candidates (the name, key and outcome of every catalog model, in the order above: chosen, refused: REASON,
 or not qualified: REASON) and pick (the pick's object, or "none"). A record that cannot be written is a message on stderr;
-the decision stands. Standard library only. The sibling modules are loaded by path, as python3 -I leaves this folder off
-sys.path.
+the decision stands.
+
+A hold is one entry of state/model-holds.json, {"NAME": {"pool": P, "until": EPOCH}}, in force while EPOCH is later than
+now. The file is read under no lock; refused writes it under an exclusive lock on state/model-holds.lock, by a temporary
+file renamed over it, and drops the holds that have ended. The COOLDOWN is the pool's catalog.profile() setting, in seconds.
+
+Standard library only. The sibling modules are loaded by path, as python3 -I leaves this folder off sys.path.
 """
 import argparse
 import datetime
@@ -39,12 +62,16 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True   # the modules loaded below leave no __pycache__ in a deployed checkout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UNIT = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 REFUSED = "none:"   # the start of capacity.py's line when it selects no profile: "none: " and the reasons
+KINDS = ("node", "followup", "update", "feedback", "adopt", "triage", "pickup", "review")
+ROLE_KINDS = ("node", "followup", "update", "feedback")   # the kinds whose sessions dispatch role agents (S25 D1, S32)
+DEFAULT_COOLDOWN = 300   # seconds: a refused model's hold when its pool's profile gives no COOLDOWN
 
 
 class Bad(Exception):
@@ -64,8 +91,8 @@ def sibling(name):
 
 
 models = sibling("models.py")    # the version 2 policy: read_policy, version_2, check_v2, V2_ROLES, show, not_regular
-catalog = sibling("catalog.py")  # the S30 catalog: load, pools_of, harness_of
-harness = sibling("harness.py")  # the backends, by name, for their capabilities()
+catalog = sibling("catalog.py")  # the S30 catalog: load, pools_of, harness_of, POOL, word
+harness = sibling("harness.py")  # the backends, by name, for their capabilities() and roles_capable()
 
 
 def rung_arg(s):
@@ -80,8 +107,13 @@ def unit_arg(s):
     return s
 
 
+def pool_names(s):
+    """The pool names of a comma list, blanks and empty items left out."""
+    return frozenset(p.strip() for p in s.split(",") if p.strip())
+
+
 def pools_arg(s):
-    pools = frozenset(p.strip() for p in s.split(",") if p.strip())
+    pools = pool_names(s)
     if not pools:
         raise argparse.ArgumentTypeError("the pools are a comma list of pool names")
     return pools
@@ -91,6 +123,11 @@ def runtime_root():
     """$NOODLEBOT_DATA, else ~/.local/share/noodlebot (as capacity.py finds it)."""
     default = os.path.join(os.path.expanduser("~"), ".local/share/noodlebot")
     return os.path.abspath(os.environ.get("NOODLEBOT_DATA") or default)
+
+
+def home_file(name):
+    """$HOME/.config/noodlebot/NAME: the default policy and catalog of start and refused."""
+    return os.path.join(os.path.expanduser("~"), ".config", "noodlebot", name)
 
 
 def finite(v):
@@ -135,6 +172,18 @@ def order_key(m, used, mix):
     return (1, price), "metered, blended %g USD per million tokens" % price
 
 
+def harness_caps(name):
+    """The capabilities of the backend called name: its capabilities(), and "roles" when its roles_capable() says so. That
+    is harness.roles_capable()'s rule, asked of this backend rather than of the environment's (roles is no line of
+    capabilities(), S25 D1); a backend without roles_capable() has the role agents."""
+    be = harness._load(name)
+    have = set(be.capabilities())
+    roles = bool(be.roles_capable()) if hasattr(be, "roles_capable") else True
+    if roles:
+        have.add("roles")
+    return have
+
+
 def reasons(m, harness_name, a, lo, hi, effort, caps):
     """The reasons the catalog model m does not qualify for the rung (none: it qualifies). caps: the capabilities of the
     harnesses looked up so far, by name."""
@@ -151,7 +200,7 @@ def reasons(m, harness_name, a, lo, hi, effort, caps):
         why.append("effort %s is not among its efforts (%s)" % (effort, ", ".join(m["efforts"])))
     if a.needs:
         if harness_name not in caps:
-            caps[harness_name] = set(harness._load(harness_name).capabilities())
+            caps[harness_name] = harness_caps(harness_name)
         lacks = [c for c in dict.fromkeys(a.needs) if c not in caps[harness_name]]
         if lacks:
             why.append("harness %s lacks %s" % (harness_name, ", ".join(lacks)))
@@ -189,8 +238,8 @@ def record(data, rec):
 
 
 def load(a):
-    """(the parsed catalog, the rung's LO, HI and effort). Bad when the catalog, the policy, the role or the rung cannot be
-    used; models.Unreadable and catalog.Unusable when a file or a profile cannot be read."""
+    """(the parsed catalog, the role's ladder). Bad when the catalog, the policy or the role cannot be used; models.Unreadable
+    and catalog.Unusable when a file or a profile cannot be read."""
     parsed, problems = catalog.load(a.catalog)
     if problems:
         raise Bad(["catalog: %s" % p for p in problems])
@@ -204,15 +253,22 @@ def load(a):
         raise Bad(problems)
     if a.role not in models.V2_ROLES:
         raise Bad(["unknown role %s (roles: %s)" % (models.show(a.role), ", ".join(models.V2_ROLES))])
-    ladder = d[a.role]["ladder"]
-    if a.rung >= len(ladder):
-        raise Bad(["%s has rungs 0 to %d, so rung %d is past its end" % (a.role, len(ladder) - 1, a.rung)])
-    lo, hi = ladder[a.rung]["tiers"]
-    return parsed, lo, hi, ladder[a.rung]["effort"]
+    return parsed, d[a.role]["ladder"]
 
 
-def pick(a):
-    parsed, lo, hi, effort = load(a)
+def tiers(role, ladder, rung):
+    """(LO, HI, effort) of the ladder's rung (from 0). Bad when the rung is past the ladder's end."""
+    if rung >= len(ladder):
+        raise Bad(["%s has rungs 0 to %d, so rung %d is past its end" % (role, len(ladder) - 1, rung)])
+    lo, hi = ladder[rung]["tiers"]
+    return lo, hi, ladder[rung]["effort"]
+
+
+def choose(a, parsed, ladder, claim, notes):
+    """The pick for a's role and rung under the claim key CLAIM: the candidates asked in order, the record, and the output.
+    notes: None for pick; for start, {model name: its reason} for the models held or refused, whose reason the listing
+    after "none" gives in place of pick's."""
+    lo, hi, effort = tiers(a.role, ladder, a.rung)
     data = runtime_root()
     settings = catalog.pools_of(parsed["models"])
     used = readings(data)   # read before any selection: the selections below change the ledger
@@ -223,9 +279,9 @@ def pick(a):
         h = catalog.harness_of(m["pool"], settings[m["pool"]])
         rank, text = order_key(m, used, mix)
         entries.append({"name": m["name"], "pool": m["pool"], "harness": h, "model": m["model"], "tier": m["tier"],
-                        "rank": rank, "text": text, "why": reasons(m, h, a, lo, hi, effort, caps)})
+                        "efforts": m["efforts"], "rank": rank, "text": text,
+                        "why": reasons(m, h, a, lo, hi, effort, caps)})
     order = sorted(range(len(entries)), key=lambda i: entries[i]["rank"])   # stable: a tie keeps the catalog's order
-    claim = a.unit or "router/%d" % os.getpid()
     outcome = {}
     chosen = None
     refused = {}   # pool -> the reason its selection gave
@@ -258,10 +314,182 @@ def pick(a):
     if result is None:
         sys.stdout.write("none\n")
         for i in order:
-            if not entries[i]["why"]:
-                sys.stdout.write("%s %s\n" % (entries[i]["name"], outcome[i]))
+            e = entries[i]
+            if notes is None:
+                if not e["why"]:
+                    sys.stdout.write("%s %s\n" % (e["name"], outcome[i]))
+            elif lo <= e["tier"] <= hi and effort in e["efforts"]:
+                sys.stdout.write("%s %s\n" % (e["name"], notes.get(e["name"]) or outcome[i]))
         return 1
     sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")
+    return 0
+
+
+def pick(a):
+    parsed, ladder = load(a)
+    return choose(a, parsed, ladder, a.unit or "router/%d" % os.getpid(), None)
+
+
+def allowed_pools():
+    """The --pools of a start: SCHED_PROFILES (a comma list) when set and not empty, else SCHED_PROFILE when set and not
+    empty, else None (every catalog pool)."""
+    for var in ("SCHED_PROFILES", "SCHED_PROFILE"):
+        text = os.environ.get(var, "")
+        if text:
+            pools = pool_names(text)
+            if not pools:
+                raise Bad(["%s names no pool" % var])
+            return pools
+    return None
+
+
+def starts_of(state):
+    """The unit's failed starts, S07's count: the integer in DIR/starts. A missing, empty or non-numeric file is 0."""
+    try:
+        with open(os.path.join(state, "starts"), encoding="utf-8", errors="replace") as f:
+            text = f.read().strip()
+    except OSError:
+        return 0
+    return int(text) if text.isascii() and text.isdigit() else 0
+
+
+def refused_names(state, rung):
+    """The models DIR/refused names at the rung (from 0): its lines "<rung> <name>". A missing file names none, and a line
+    that is not of that form is left out."""
+    try:
+        with open(os.path.join(state, "refused"), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    names = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isascii() and parts[0].isdigit() and int(parts[0]) == rung:
+            names.append(parts[1])
+    return names
+
+
+def read_holds(data):
+    """{model name: {"pool": P, "until": EPOCH}} from state/model-holds.json, the holds as written (the ended ones too). A
+    missing file gives none; a file that cannot be read gives none, and that is said on stderr. An entry that is no hold
+    is left out."""
+    path = os.path.join(data, "state", "model-holds.json")
+    try:
+        if models.not_regular(path):
+            raise OSError("not a regular file")
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as e:
+        sys.stderr.write("router.py: %s gives no holds (%s)\n" % (path, getattr(e, "strerror", None) or e))
+        return {}
+    if not isinstance(raw, dict):
+        sys.stderr.write("router.py: %s gives no holds (not an object)\n" % path)
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(v, dict) and finite(v.get("until"))}
+
+
+def hold(data, name, pool, until, now):
+    """Holds model NAME on POOL until UNTIL in state/model-holds.json, under an exclusive lock on state/model-holds.lock. The
+    holds that have ended by NOW are dropped. The file is written as a temporary file that is renamed over it."""
+    state = os.path.join(data, "state")
+    os.makedirs(state, exist_ok=True)
+    with open(os.path.join(state, "model-holds.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        holds = {k: v for k, v in read_holds(data).items() if v["until"] > now}
+        holds[name] = {"pool": pool, "until": until}
+        path = os.path.join(state, "model-holds.json")
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(holds, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+
+
+def cooldown(pool, settings):
+    """The pool's COOLDOWN in seconds: the value of its profile's settings (catalog.profile), DEFAULT_COOLDOWN when it has
+    none. Bad when the value is not a finite number, zero or more (the value itself is not repeated)."""
+    text = (settings or {}).get("COOLDOWN", "")
+    if text == "":
+        return DEFAULT_COOLDOWN
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = math.nan
+    if not math.isfinite(seconds) or seconds < 0:
+        raise Bad(["profile %s: COOLDOWN must be a finite number, zero or more" % pool])
+    return seconds
+
+
+def read_route(state):
+    """DIR/route.json, the pick of the unit's last start: {"name", "pool", "rung"}. Bad when the file is missing, cannot be
+    read, is empty, is not JSON or is no route."""
+    path = os.path.join(state, "route.json")
+    try:
+        if models.not_regular(path):
+            raise OSError("not a regular file")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, ValueError) as e:
+        raise Bad(["%s cannot be read (%s)" % (path, getattr(e, "strerror", None) or e)])
+    if not text.strip():
+        raise Bad(["%s is empty: the unit has no route" % path])
+    try:
+        route = json.loads(text)
+    except (ValueError, RecursionError):
+        raise Bad(["%s is not JSON" % path])
+    if not isinstance(route, dict):
+        route = {}
+    name, pool, rung = route.get("name"), route.get("pool"), route.get("rung")
+    if not (catalog.word(name) and isinstance(pool, str) and catalog.POOL.fullmatch(pool)
+            and type(rung) is int and rung >= 0):
+        raise Bad(["%s is no route: it needs the name, the pool and the rung of a pick" % path])
+    return {"name": name, "pool": pool, "rung": rung}
+
+
+def utc_text(epoch):
+    """An epoch second written as the record's UTC time (the number itself when the calendar cannot show it)."""
+    try:
+        return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return str(epoch)
+
+
+def start(a):
+    """router.py start: the pick for the unit's next session start (the module's header says what it asks)."""
+    if not os.path.isdir(a.state):
+        raise Bad(["--state %s is not a folder" % a.state])
+    parsed, ladder = load(a)
+    rung = min(starts_of(a.state) + 1, len(ladder)) - 1
+    now = int(time.time())
+    held = {k: v for k, v in read_holds(runtime_root()).items() if v["until"] > now}
+    here = refused_names(a.state, rung)
+    names = sorted(set(held) | set(here))
+    notes = {}
+    for name in names:
+        parts = []
+        if name in held:
+            parts.append("held until %s" % utc_text(held[name]["until"]))
+        if name in here:
+            parts.append("refused by this unit at this rung")
+        notes[name] = "; ".join(parts)
+    pa = argparse.Namespace(role=a.role, rung=rung, exclude_model=names, exclude_pool=[], pools=allowed_pools(),
+                            needs=["roles"] if a.kind in ROLE_KINDS else [], priority=a.priority, unit=a.unit)
+    return choose(pa, parsed, ladder, a.state, notes)
+
+
+def refuse(a):
+    """router.py refused: the model of the unit's last start is held for its pool's COOLDOWN, and its refusal is the unit's
+    at the route's rung. Nothing changes when DIR/route.json cannot be used or the catalog is not valid (Bad)."""
+    route = read_route(a.state)
+    parsed, problems = catalog.load(a.catalog)
+    if problems:
+        raise Bad(["catalog: %s" % p for p in problems])
+    now = int(time.time())
+    seconds = cooldown(route["pool"], catalog.pools_of(parsed["models"]).get(route["pool"]))
+    hold(runtime_root(), route["name"], route["pool"], int(now + seconds), now)
+    with open(os.path.join(a.state, "refused"), "a", encoding="utf-8") as f:
+        f.write("%d %s\n" % (route["rung"], route["name"]))
     return 0
 
 
@@ -281,9 +509,25 @@ def main(argv):
     p.add_argument("--needs", action="append", default=[], metavar="CAPABILITY")
     p.add_argument("--priority", action="store_true", help="a soft hold does not refuse (capacity.py --priority)")
     p.add_argument("--unit", type=unit_arg, metavar="KIND/ID", help="the unit the claim and the record name")
+    s = sub.add_parser("start", allow_abbrev=False,
+                       help="the pick for a session start of a unit (its rung from its starts)")
+    s.add_argument("--state", required=True, metavar="DIR", help="the unit's state folder")
+    s.add_argument("--role", required=True)
+    s.add_argument("--kind", required=True, choices=KINDS)
+    s.add_argument("--policy", default=home_file("models.json"),
+                   help="the version 2 policy file (default: ~/.config/noodlebot/models.json)")
+    s.add_argument("--catalog", default=home_file("catalog.json"),
+                   help="the S30 catalog file (default: ~/.config/noodlebot/catalog.json)")
+    s.add_argument("--priority", action="store_true", help="a soft hold does not refuse (capacity.py --priority)")
+    s.add_argument("--unit", type=unit_arg, metavar="KIND/ID", help="the unit the record names")
+    r = sub.add_parser("refused", allow_abbrev=False, help="hold the model of the unit's last start, which was refused")
+    r.add_argument("--state", required=True, metavar="DIR", help="the unit's state folder")
+    r.add_argument("--catalog", default=home_file("catalog.json"),
+                   help="the S30 catalog file (default: ~/.config/noodlebot/catalog.json)")
     a = ap.parse_args(argv)
+    run = {"pick": pick, "start": start, "refused": refuse}[a.command]
     try:
-        return pick(a)
+        return run(a)
     except Bad as e:
         for line in e.lines:
             sys.stderr.write("router.py: %s\n" % line)
