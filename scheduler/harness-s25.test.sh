@@ -72,7 +72,7 @@ ck "S25-AC-2: resumed: the rebuilt events.jsonl equals the live one" rebuilt "$d
 
 echo "--- S25-AC-3: capabilities, small, roles"
 caps() { hcodex capabilities 2>/dev/null | sort | tr '\n' ,; }
-ck "S25-AC-3: codex capabilities are exactly resume and usage (no bg-wait, no roles)" sh -c "[ \"$(caps)\" = resume,usage, ]"
+ck "S25-AC-3: codex capabilities are exactly resume, role_session:reviewer, role_sessions and usage (no bg-wait)" sh -c "[ \"$(caps)\" = resume,role_session:reviewer,role_sessions,usage, ]"
 rc() { "$@" >/dev/null 2>&1; echo $?; }
 ck "S25-AC-3: harness.py small exits 1 under codex" sh -c "[ \"$(rc hcodex small)\" = 1 ]"
 ck "S25-AC-3: harness.py roles exits 1 under codex" sh -c "[ \"$(rc hcodex roles)\" = 1 ]"
