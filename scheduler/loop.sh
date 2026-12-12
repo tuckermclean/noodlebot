@@ -169,7 +169,8 @@
 # stays counted, no profile is held, and it restarts on the first eligible profile, a second hang in a row writing FAILED. The liveness pass stops a
 # unit session when it has no start event SCHED_START_TIMEOUT seconds after its launch (default 120), or its raw log has been silent for SCHED_HANG
 # seconds (default 900) with no live child under its agent (run-session.sh's children other than its record stage, and their children) and is not idle
-# by the limit: a start timeout, with its start given back and its profile held; a hang with no provider_error in its log as the unit's own failed start
+# by the limit, and whose process is not stopped (state T: a stopped process is no hang, nothing held, its silence window starting again when it runs,
+# S38-AC-4): a start timeout, with its start given back and its profile held; a hang with no provider_error in its log as the unit's own failed start
 # (S38-AC-2); a hang whose log holds one as infrastructure, its profile held (S19-AC-3). A session whose raw log already holds its final result and it
 # is not a limit (hev result, hev limit) is no hang: the loop stops
 # it and ends it as the exit-0 end of that session, with no profile held and no FAILED (S38-AC-1). Its cost per tick is bash only (stuck_check): a
@@ -418,9 +419,10 @@ start_s=${SCHED_START_TIMEOUT:-120} hang_s=${SCHED_HANG:-900}
 ahdir=$root/state/auth-hold
 declare -A start_ok=()
 # stuck_check (S19 Change 12) keeps, per session dir: sc_pid the pid its other entries belong to, sc_launch its session.pid's mtime (µs), sc_hang
-# the time of its last hang check (s), sc_log its raw log's path (log_stat's, read once per pid). stuck_min: a session launched less than that
+# the time of its last hang check (s), sc_log its raw log's path (log_stat's, read once per pid), and for a stopped process (S38-AC-4) sc_stop when
+# it was last seen stopped (µs) and sc_win the silence window's start (µs, set at the check that first finds it running). stuck_min: a session launched less than that
 # long ago is neither stuck nor hung; hang_gap: the seconds between two hang checks of one session (max(5, SCHED_HANG / 20)).
-declare -A sc_pid=() sc_launch=() sc_hang=() sc_log=()
+declare -A sc_pid=() sc_launch=() sc_hang=() sc_log=() sc_stop=() sc_win=()
 stuck_min=$start_s; [ "$hang_s" -lt "$stuck_min" ] && stuck_min=$hang_s
 hang_gap=$((hang_s / 20)); [ "$hang_gap" -ge 5 ] || hang_gap=5
 lim_dir='' lim_rc=''   # ended(): the session whose limit_exit answer is asked once for its end, and the answer (0: a limit end)
@@ -1227,16 +1229,18 @@ usec() {
 }
 # stuck_check <dir> <session pid> <saw>: a unit session that is stuck before its work is stopped as infrastructure (S19-AC-11, Change 12;
 # with profiles or a route (S32)): no start event SCHED_START_TIMEOUT seconds after its launch (start), or its raw log silent for SCHED_HANG seconds with
-# no live child and not idle by the usage limit (hang). A session whose log already holds its final non-error result (finished_log) is not a hang: it
+# no live child and not idle by the usage limit (hang). A process in the stopped state (T, or t) is no hang (S38-AC-4): nothing is stopped, and its
+# silence window starts again at the check that first finds it running (sc_stop: when it was last seen stopped; sc_win: the window's start). A session
+# whose log already holds its final non-error result (finished_log) is not a hang: it
 # is stopped and ended as its exit-0 end (finished_stop, S38-AC-1). Returns 0 when it stopped the session and ended it. Per tick it runs no python and
 # forks only a stat, and only for a session old enough to be checked (stuck_min): a start event seen is kept (start_ok), the session's
 # launch and its raw log's path are read once per pid, and the hang check runs at most every hang_gap seconds for one session.
 stuck_check() {
-	local d=$1 p=$2 saw=$3 now mt why='' launch last m
+	local d=$1 p=$2 saw=$3 now mt why='' launch last m st=''
 	usec "$EPOCHREALTIME"; now=$usec_v
 	if [ "${sc_pid[$d]:-}" != "$p" ]; then   # a new pid: its launch time is read once
 		mt=$(stat -c %.6Y -- "$d/session.pid" 2>/dev/null) && usec "$mt" || return 1
-		sc_pid[$d]=$p sc_launch[$d]=$usec_v sc_hang[$d]='' sc_log[$d]=''
+		sc_pid[$d]=$p sc_launch[$d]=$usec_v sc_hang[$d]='' sc_log[$d]='' sc_stop[$d]='' sc_win[$d]=''
 	fi
 	launch=${sc_launch[$d]}
 	[ $((now - launch)) -ge $((stuck_min * 1000000)) ] || return 1   # launched less than stuck_min ago: neither stuck nor hung
@@ -1246,12 +1250,20 @@ stuck_check() {
 		last=${sc_hang[$d]:-}
 		if [ -z "$last" ] || [ $((now / 1000000 - last)) -ge "$hang_gap" ]; then
 			sc_hang[$d]=$((now / 1000000))
-			[ -n "${sc_log[$d]:-}" ] || sc_log[$d]=$(python3 -I -B -c 'import sys
+			{ read -r st <"/proc/$p/stat"; } 2>/dev/null && st=${st##*) } && st=${st:0:1}
+			case $st in
+			T|t) sc_stop[$d]=$now sc_win[$d]='' ;;   # a stopped process is no hang; when it runs its silence window starts again (S38-AC-4)
+			*)
+				[ -z "${sc_stop[$d]:-}" ] || { sc_win[$d]=$now sc_stop[$d]=''; }
+				[ -n "${sc_log[$d]:-}" ] || sc_log[$d]=$(python3 -I -B -c 'import sys
 sys.path.insert(0, sys.argv[1])
 import harness
 print(harness.log_stat(sys.argv[2]).get("path") or "")' "$here" "$d" 2>/dev/null)
-			m=$(stat -c %.6Y -- "${sc_log[$d]:-/nonexistent}" 2>/dev/null) && usec "$m" &&
-				[ $((now - usec_v)) -ge $((hang_s * 1000000)) ] && ! has_child "$p" && ! idle_by_limit "$d" >/dev/null && why=hang
+				if m=$(stat -c %.6Y -- "${sc_log[$d]:-/nonexistent}" 2>/dev/null) && usec "$m"; then
+					[ -z "${sc_win[$d]:-}" ] || [ "${sc_win[$d]}" -le "$usec_v" ] || usec_v=${sc_win[$d]}
+					[ $((now - usec_v)) -ge $((hang_s * 1000000)) ] && ! has_child "$p" && ! idle_by_limit "$d" >/dev/null && why=hang
+				fi ;;
+			esac
 		fi
 	fi
 	[ -n "$why" ] || return 1
@@ -1281,16 +1293,22 @@ infra_stop() {
 	ended "$d" "$saw"
 }
 # infra_why <dir> <ID>: the infrastructure reason of a unit's end (S19-AC-3, -11, -12) with profiles or a route (S32): the loop's own stop
-# (start or hang, the infra file) or the provider error its last attempt holds ("<kind> <retry or ->"). None (exit 1) for an end with FAILED,
+# (start or hang, the infra file) or the provider error its last attempt holds ("<kind> <retry or ->"; a hang whose log holds a provider_error keeps
+# that kind's handling and names the provider, S38-AC-3). None (exit 1) for an end with FAILED,
 # a question, a PR (a node's: stranded_end's, the loop's stop included (slice E, S19 Change 6); a feedback session's PR is its node's and always
 # open, so it is not a PR's end, S19 Change 4), a limit end (slice C's), or with neither profiles nor a route.
 infra_why() {
-	local d=$1 id=$2 w
+	local d=$1 id=$2 w m
 	[ -n "$cap_order" ] || [ -e "$d/route.json" ] || return 1   # S32: a routed session's infrastructure ends are S19's too, on its pool
 	[ ! -e "$d/FAILED" ] && [ ! -e "$d/QUESTION.md" ] && [ ! -e "$d/WAITING-PR" ] && [ ! -e "$d/force-limit" ] || return 1
 	if [ "$(basename "$(dirname "$d")")" = node ] && [ "$(cat "$d/session.kind" 2>/dev/null)" != feedback ] && has_pr "$d" "$id"; then return 1; fi
 	w=$(cat "$d/infra" 2>/dev/null)
-	if [ -n "$w" ]; then echo "$w"; return 0; fi
+	if [ -n "$w" ]; then
+		# S38-AC-3: a hang whose log holds a provider_error keeps that kind's handling (hev perr, its recovered-error rule included): the evidence
+		# names the provider, the start is given back and the profile held as that kind has it.
+		if [ "$w" = hang ]; then m=$(hev perr "$d" 2>/dev/null) && [ -n "$m" ] && { echo "$m"; return 0; }; fi
+		echo "$w"; return 0
+	fi
 	limit_exit "$d" && return 1
 	w=$(hev perr "$d" 2>/dev/null) && [ -n "$w" ] || return 1
 	echo "$w"
@@ -1418,10 +1436,11 @@ sys.exit(0 if ok else 1)' "$head"
 # stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not hold for it), its start is given back (a start
 # timeout, a provider error or a limit, through infra_end, which holds its profile as for any other unit; a limit's profile was held by ended), except
 # for a hang with no provider_error in its log, the unit's own failed start whose start stays counted and whose profile nothing holds (S38-AC-2), and the
-# stranded marker (the PR number) keeps it for the restart (stranded_ready). Returns 0 when it is stranded (said here), else 1: the end is a PR's end as
-# before, which the caller says.
+# stranded marker (the PR number) keeps it for the restart (stranded_ready). A second such hang in a row writes FAILED and starts no third time (S38-AC-2),
+# and a hang whose log holds a provider_error keeps that kind's hold and names the provider (S38-AC-3). Returns 0 when it is stranded (said here), else 1:
+# the end is a PR's end as before, which the caller says.
 stranded_end() {
-	local d=$1 id=$2 rc=$3 saw=$4 stop=${5:-} pr head why w kind='' bare=''
+	local d=$1 id=$2 rc=$3 saw=$4 stop=${5:-} pr head why w kind='' bare='' m
 	{ [ -n "$cap_order" ] || [ -e "$d/route.json" ]; } && [ "$(basename "$(dirname "$d")")" = node ] || return 1
 	read -r pr head <<<"$(open_pr_of "$d" "$id")" && [ -n "$pr" ] || return 1
 	if [ "$rc" != 0 ] && limit_exit "$d"; then
@@ -1437,9 +1456,17 @@ stranded_end() {
 		return 1
 	fi
 	if pr_review_at "$d" "$pr" "$head"; then return 1; fi   # a Fresh review at its head: the end is a PR's end, as before
-	if [ "$kind" = hang ] && ! hev perr "$d" >/dev/null 2>&1; then
+	if [ "$kind" = hang ] && ! m=$(hev perr "$d" 2>/dev/null); then
+		if [ "$(starts_of "$d")" -ge 2 ]; then   # S38-AC-2: a second hang in a row is a failure no kind names; FAILED, and 2 fresh starts once it is deleted
+			record_stop "$d" "$rc"
+			echo "$(date -u +%FT%TZ) second hang (rc $rc) with a PR and no Fresh review at its head" >"$d/FAILED"
+			set_starts "$d" 0
+			say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why); 2 starts used: wrote FAILED"
+			return 0
+		fi
 		bare=1   # S38-AC-2: a hang with no provider_error is the unit's own failed start: its start stays counted, no profile held
 	elif [ -n "$kind" ]; then
+		[ "$kind" != hang ] || w=$m   # S38-AC-3: a hang whose log holds a provider_error keeps that kind's handling and names the provider
 		infra_end "$d" "$saw" "$rc" "$w"   # its profile held and its start given back (infra_end says so)
 	else
 		not_counted "$d"
@@ -1506,7 +1533,7 @@ record_stop() {
 # (lim_dir), and the session's stuck_check cache goes (a pid can be taken again by a later session); a PR's end drops pr-review too (S19, Change 6).
 ended() {
 	local rc_ended
-	unset "sc_pid[$1]" "sc_launch[$1]" "sc_hang[$1]" "sc_log[$1]"
+	unset "sc_pid[$1]" "sc_launch[$1]" "sc_hang[$1]" "sc_log[$1]" "sc_stop[$1]" "sc_win[$1]"
 	lim_dir=$1 lim_rc=''
 	ended_body "$@"
 	rc_ended=$?
