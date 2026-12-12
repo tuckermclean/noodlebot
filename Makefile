@@ -37,6 +37,20 @@ TESTS = \
 	scheduler/loop-s33-resume.test.sh \
 	scheduler/loop-s33-end.test.sh \
 	scheduler/loop-s33-limits.test.sh \
+	scheduler/loop-s36.test.sh \
+	scheduler/loop-s36-end.test.sh \
+	scheduler/loop-s36-kill.test.sh \
+	scheduler/loop-s36-orphan.test.sh \
+	scheduler/loop-s36-pid.test.sh \
+	scheduler/loop-s36-pid2.test.sh \
+	scheduler/run-session-s36.test.sh \
+	scheduler/role-check-s36b.test.sh \
+	scheduler/role-check-s36c.test.sh \
+	scheduler/role-check-s36d.test.sh \
+	scheduler/role-check-s36e.test.sh \
+	scheduler/role-check-s36f.test.sh \
+	scheduler/role-check-s36g.test.sh \
+	scheduler/loop-s36-limit.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
@@ -310,7 +324,9 @@ TESTS = \
 	scheduler/harness-s29.test.sh \
 	scheduler/harness-s32.test.sh \
 	scheduler/harness-s33.test.sh \
+	scheduler/harness-s36.test.sh \
 	scheduler/roles.test.sh \
+	scheduler/role-check.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
 	scheduler/loop-s27.test.sh \
@@ -334,6 +350,7 @@ TESTS = \
 	plugin/skills/adopt/inventory.test.sh \
 	plugin/skills/triage/nodes.test.sh \
 	plugin/skills/node/skill.test.sh \
+	plugin/skills/node/ladder.test.sh \
 	plugin/skills/node/skill-g07.test.sh \
 	plugin/skills/node/skill-u05.test.sh \
 	plugin/skills/node/skill-a10.test.sh \

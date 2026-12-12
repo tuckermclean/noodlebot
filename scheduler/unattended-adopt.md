@@ -18,6 +18,10 @@ the graph regime: the unit adopt/@UNIT@. No human is watching.
   "As recommended" means the recommendation in the matching question. Files named <ts>-SPEC-PR mean the PR you
   opened was merged, <ts>-SPEC-PR-CLOSED that it was closed without merging (read why on its page, then decide what
   to open instead).
+- Model policy: the model policy file the run names is "$NOODLEBOT_MODELS", the session's validated copy of the owner's
+  model policy, when that variable is set. With the file, each role dispatch passes its policy pair as the dispatch's
+  model and effort parameters (the implementer's attempt k passes rung k of its ladder), as the skill says. When
+  "$NOODLEBOT_MODELS" is unset or empty, the run names no model policy file and the skill's rules for that case apply.
 - Forge: every forge operation (a PR, an issue, a comment, a label, a CI run, a push) goes through the forge CLI,
   "$NOODLEBOT_FORGE" <family> <op> --opt value, which fetches credentials itself and prints JSON (a failed call
   exits non-zero). Examples: "$NOODLEBOT_FORGE" pr create --head @BRANCH@ --base main --title T --body-file F;

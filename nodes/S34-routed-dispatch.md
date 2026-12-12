@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S33, S24 | none | M |
+| now | S33, S24 | S40 | M |
 
 **Owns:** in `plugin/skills/node/SKILL.md`, the routed dispatch under `$NOODLEBOT_ROLES` (a paragraph of the role
 section, and the sentences of the slice procedure, the fresh review, the feedback and update procedures and the
@@ -31,7 +31,8 @@ as the table in Changes 5 says. Version 1 and no file keep S24's rules exactly.
   rung change; S24's rules without `$NOODLEBOT_ROLES`; each row of the table. No mutation sweep (D27).
 - The existing `plugin/skills/node/skill.test.sh` and `plugin/skills/node/ladder.test.sh`, unchanged, at the node's
   base and head: every `PASS:` line the same.
-- A recorded real run (S34-AC-6).
+- The recorded real run (one node build under a version 2 policy and a catalog, with role runs on more than one pool
+  including Codex) is S40's, not this node's: S40-AC-1.
 
 ## Changes
 1. **The routed dispatch (`plugin/skills/node/SKILL.md`).** When the session has `$NOODLEBOT_ROLES` (the loop gives it
@@ -70,11 +71,9 @@ as the table in Changes 5 says. Version 1 and no file keep S24's rules exactly.
 
    The triage and adopt skills' resolution review and every session template that repeats a dispatch say the same in
    one sentence each. *S34-AC-5.*
-6. **The demonstration.** One real node (or one slice of it) on this repository is built under a version 2 policy and
-   a catalog, and its PR's evidence table gives, for every tester, implementer and reviewer run, its role, rung, model
-   and pool from the role request's result. If the machine has only one pool configured when the node is built, the PR
-   says so and the run shows the routing within that pool; crossing pools is then shown by S33's loop case alone, and
-   the PR says that too. *S34-AC-6.*
+6. **The demonstration moved.** The recorded real build, one node under a version 2 policy and a catalog whose role
+   runs land on more than one pool with Codex among them, is S40's Change 1, as the owner decided on issue #345 (Q1,
+   option (a)). This node changes no text for it. *S34-AC-6 (moved to S40-AC-1).*
 
 ## Gate
 - **S34-AC-1** — The node skill says that with `$NOODLEBOT_ROLES` every role dispatch is a role request with its role, rung, agent and the prompt the Agent tool would get, waited on until it has a result, and that a waiting or running answer is not a failure. *Verify:* `sh plugin/skills/node/skill-s34.test.sh`.
@@ -82,10 +81,10 @@ as the table in Changes 5 says. Version 1 and no file keep S24's rules exactly.
 - **S34-AC-3** — The skill says a role's failed last rung is followed by one `difficult` request with the same agent and history, and then step 7. *Verify:* `sh plugin/skills/node/skill-s34.test.sh`.
 - **S34-AC-4** — Without `$NOODLEBOT_ROLES` the skill's dispatch and budget sentences are S24's: every `PASS:` line of `plugin/skills/node/ladder.test.sh` and `plugin/skills/node/skill.test.sh` at the base is the same at the head. *Verify:* `sh plugin/skills/node/ladder.test.sh`, `sh plugin/skills/node/skill.test.sh` and `sh plugin/skills/node/skill-s34.test.sh`.
 - **S34-AC-5** — The node skill states the table of Changes 5, row by row, and the triage and adopt skills' resolution review and each session template that repeats a dispatch carry the routed sentence. *Verify:* `sh plugin/skills/node/skill-s34.test.sh`.
-- **S34-AC-6** — A recorded real build of one node or slice under a version 2 policy and a catalog completes the regime (RED, GREEN, review, the PR with its evidence table) and its table gives the role, rung, model and pool of every role run, or the PR's statement that only one pool was configured. *Verify:* a recorded run: the node's PR and its evidence table, linked in issue #345.
+- **S34-AC-6** — Moved: the recorded real build under a version 2 policy and a catalog is not a criterion of this node. It is S40-AC-1, with the owner's added requirements on the build (role runs on more than one pool with Codex among them), as the owner decided on issue #345 (Q1, option (a)); the numbering of this node's other criteria is kept. *Verify:* superseded by S40-AC-1.
 
 ## Risks
-- The wording checks prove the skill says the rules, not that the orchestrator follows them; S34-AC-6's one run is the
+- The wording checks prove the skill says the rules, not that the orchestrator follows them; S40's one run is the
   behaviour's evidence.
 - A role session starts a new harness process and reloads the worktree's context, which a subagent did not; small
   slices pay that overhead on every run.

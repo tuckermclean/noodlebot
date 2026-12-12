@@ -268,8 +268,8 @@
 # (python3 -I <scheduler>/roles.py, the command roles.py start, wait and ladder run as) from launch and from its resumes (role_env). At each
 # tick (role_tick, in tick_run: after the running sessions are listed and their ends handled and the start hold is known, before prio_sync and
 # resume_idle) a request of a live unit (roles/<n>/request.json) that has no route.json and no result.json is the router's pick for its role and
-# rung: router.py pick --needs role_sessions, the unit as --unit, the models it was refused on at its rung and the models held by a refusal (router.py
-# pick does not exclude holds) excluded. Its claim is taken under the
+# rung: router.py pick --needs role_sessions --needs role_session:<guard role>, the unit as --unit, the models it was refused on at its
+# rung and the models held by a refusal (router.py pick does not exclude holds) excluded. Its claim is taken under the
 # unit's ID by the pick and moved to the request folder, the role session's own key (capacity.py counts it while its session.pid runs), then
 # route.json and profile are the pick and run-session.sh starts the role session in the unit's worktree as SCHED_PROFILE only: no start, no
 # queue turn, no SCHED_MAX slot. The status says running; one status line names the unit, the request, the model and the pool. No model can
@@ -285,6 +285,11 @@
 # either (role_sideways): the route goes into routes.json with outcome limit or error, the model is excluded at its rung in the request's refused file
 # (router.py refused is not called: it is for a refusal only), a limit holds its pool until its reset as a unit's session does, and the request is
 # served again at the next tick on another model of its rung (its rung never changes; no result is written; no start of the unit is used).
+# S36-AC-5: a role session whose result check found a change its guard role forbids (run-session.sh's violation file) is no end to restart, whatever
+# its rc or route: the request ends failed with `role violation: <reason>` and no report (role_finish), and one status line names the unit, the request,
+# the guard role, the route and the reason. A role session that run-session.sh did not end by itself (run-session.sh was killed, or role_stop ended the
+# session's process group with its unit's session) leaves no session.rc, so the loop makes that check (role_recheck, from role_end and role_stop) once
+# the session is gone: role_end ends the request failed with the violation as above; role_stop keeps outcome stopped and says the violation in its line.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -2212,6 +2217,45 @@ role_live() {
 	c=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/cmdline") || return 1
 	grep -q 'run-session\.sh' <<<"$c" && grep -qxF -- "$1" <<<"$c"
 }
+# role_names <file> <path>...: 0 when an entry of <file> (a process's NUL-separated command line or environment) holds one of the paths as a whole path (S36
+# rework R3): the entry, or what follows its first `=` (VAR=path), is the path or lies under it (path/...). A sibling such as <path>-spec or <path>0, or a
+# folder whose name extends the request's (roles/12 for roles/1), is another path.
+role_names() {
+	local f=$1 e v p
+	shift
+	while IFS= read -r -d '' e || [ -n "$e" ]; do
+		v=${e#*=}
+		for p; do
+			case $e in "$p" | "$p"/*) return 0 ;; esac
+			case $v in "$p" | "$p"/*) return 0 ;; esac
+		done
+	done 2>/dev/null <"$f"
+	return 1
+}
+# role_group_own <pid> <request dir> <worktree>: 0 while the process group <pid> is the request's own (S36 rework R1, R3): the group a run-session.sh that is
+# gone left. Its leader is gone or a zombie (the kernel never reuses a pid while it is a live process's group id, so a live process with that pid is a
+# stale or reused session.pid, never the leader), and one of its members (a process whose pgrp field in /proc/<n>/stat is <pid>) holds the request folder
+# or the worktree as a whole path (role_names) in its command line or its environment, or runs in one of them. The harness and the role call of run-session.sh
+# do (the harness's arguments name both, and the role call runs in the worktree). A group that a stale session.pid names (a reused pid, a pid from before a
+# reboot) has a live leader, or names neither, so it is never signalled, as role_live never signals a reused pid.
+role_group_own() {
+	local p=$1 q=$2 wt=$3 s st id f cwd wtp
+	[ -n "$q" ] && [ -n "$wt" ] || return 1
+	{ read -r st <"/proc/$p/stat"; } 2>/dev/null && { set -- ${st##*) }; [ "${1:-Z}" = Z ] || return 1; }   # a live leader: not run-session.sh's group
+	wtp=$(cd "$wt" 2>/dev/null && pwd -P) || wtp=$wt
+	for s in /proc/[0-9]*/stat; do
+		{ read -r st <"$s"; } 2>/dev/null || continue
+		set -- ${st##*) }   # the fields after the command name: the state, the parent, then the process group
+		[ "${3:-}" = "$p" ] || continue
+		id=${s#/proc/}; id=${id%/stat}
+		for f in cmdline environ; do
+			role_names "/proc/$id/$f" "$q" "$wt" && return 0
+		done
+		cwd=$(readlink "/proc/$id/cwd" 2>/dev/null)
+		case $cwd in "$q" | "$q"/* | "$wt" | "$wt"/* | "$wtp" | "$wtp"/*) return 0 ;; esac
+	done
+	return 1
+}
 # role_put <file> <line>: the file becomes the line, by a temporary file renamed over it (roles.py reads the file's first line)
 role_put() { printf '%s\n' "$2" >"$1.tmp" && mv -f "$1.tmp" "$1"; }
 # role_wait <request dir> <unit name> <id> <reason>: the request waits for the reason: its status says "waiting: <reason>" and one status line
@@ -2242,19 +2286,19 @@ for k, h in (v.items() if isinstance(v, dict) else []):
 # rung (its refused file, "<rung> <name>" lines, which router.py refused writes at a sideways restart) and the models held by a refusal (held_models).
 # Returns 0 when the session started.
 role_serve() {
-	local q=$1 d=$2 u=$3 wt=$4 n role rung pol rr nm rc=0 name pool model effort l text
+	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 name pool model effort l text
 	local -a pa=() ex=() rl=()
-	IFS=$'\t' read -r n role rung <<<"$(python3 -I -c 'import json, sys
+	IFS=$'\t' read -r n role rung guard <<<"$(python3 -I -c 'import json, sys
 r = json.load(open(sys.argv[1]))
-print("\t".join(str(r[k]) for k in ("id", "role", "rung")))' "$q/request.json" 2>/dev/null)"
-	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] ||
-		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role and rung"; return 1; }
+print("\t".join(str(r[k]) for k in ("id", "role", "rung", "guard")))' "$q/request.json" 2>/dev/null)"
+	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] && [[ $guard =~ ^(tester|implementer|reviewer)$ ]] ||
+		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role, rung and guard role"; return 1; }
 	pol=$d/models.json; [ -f "$pol" ] || pol=$HOME/.config/noodlebot/models.json
 	[ -z "$cap_order" ] || pa=(--pools "$cap_order")
 	{ while read -r rr nm; do [ "$rr" = $((rung - 1)) ] && ex+=(--exclude-model "$nm"); done <"$q/refused"; } 2>/dev/null
 	while IFS= read -r nm; do [ -n "$nm" ] && ex+=(--exclude-model "$nm"); done < <(held_models)   # S33-AC-5: the models held by a refusal
 	router_call pick --policy "$pol" --catalog "$HOME/.config/noodlebot/catalog.json" --role "$role" --rung $((rung - 1)) \
-		--needs role_sessions --unit "$u" "${pa[@]}" "${ex[@]}" || rc=$?
+		--needs role_sessions --needs "role_session:$guard" --unit "$u" "${pa[@]}" "${ex[@]}" || rc=$?
 	case $rc in
 	0) ;;
 	1)
@@ -2294,18 +2338,21 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n (role $role, rung $rung) started as $name ($model) on pool $pool"
 	return 0
 }
-# role_finish <request dir> <outcome> <route outcome>: the request's files, each written to a temporary file that is renamed over it: report.md (the
+# role_finish <request dir> <outcome> <route outcome> [<reason>]: the request's files, each written to a temporary file that is renamed over it: report.md (the
 # last result's text, when there is one, and only when an outcome is given); routes.json (when a route outcome is given: the route.json the request ran
 # on, with that outcome, is appended to its routes); result.json (when an outcome is given, with the routes, renamed last). Returns 1 when a file
-# cannot be written: a failed write renames nothing, so a retry adds no route.
+# cannot be written: a failed write renames nothing, so a retry adds no route. A reason (S36-AC-5: `role violation: <reason>`) makes it a violation's
+# end: no report is written, report.md is removed (the result's report is the empty string) and result.json has the reason as its "reason".
 role_finish() {
 	local q=$1 rep='' t
-	if [ -n "$2" ]; then
+	if [ -n "${4:-}" ]; then
+		rm -f "$q/report.md" || return 1
+	elif [ -n "$2" ]; then
 		t=$(hev report "$q" 2>/dev/null) || t=''
 		if [ -n "$t" ] && printf '%s\n' "$t" >"$q/report.md.tmp" && mv -f "$q/report.md.tmp" "$q/report.md"; then rep=$q/report.md; fi
 	fi
 	python3 -I -c 'import json, os, sys
-q, outcome, ro, rep = sys.argv[1:5]
+q, outcome, ro, rep, why = sys.argv[1:6]
 def load(name, default):
     try:
         with open(os.path.join(q, name), encoding="utf-8") as f:
@@ -2325,7 +2372,10 @@ if ro:
     routes.append(route)
     files.append(("routes.json", routes))
 if outcome:
-    files.append(("result.json", {"outcome": outcome, "report": rep, "routes": routes}))
+    result = {"outcome": outcome, "report": rep, "routes": routes}
+    if why:
+        result["reason"] = why
+    files.append(("result.json", result))
 tmps = []
 try:
     for name, value in files:   # each goes to a temporary file first: a failed write renames nothing, so a retry adds no route
@@ -2340,32 +2390,85 @@ except OSError:
             os.unlink(tmp)
         except OSError:
             pass
-    sys.exit(1)' "$q" "$2" "$3" "$rep"
+    sys.exit(1)' "$q" "$2" "$3" "$rep" "${4:-}"
 }
-# role_end <request dir>: the request's role session is gone (its session.pid names no live run-session.sh). Its pid goes. A model refusal (rc not 0,
-# and the last result says so: refusal_end), a usage limit (limit_exit) or a provider error (hev perr), each with rc not 0 and a route, is no end:
-# role_refused or role_sideways records it and the request is served again at the next tick. Otherwise the end
-# is written (role_finish): the report, and result.json with its routes, the route it ran on with outcome ended for rc 0, else failed; then its claim
-# is settled on its pool (cap_end, as a unit's end is). A request with a result is never ended again (role_tick), so a repeat is only a failed write.
+# role_recheck <request dir> <worktree>: S36-AC-5: the result check of a role session that run-session.sh did not end by itself. Its own check comes before
+# session.rc, so a session that was killed with run-session.sh (role_end finds it gone) or stopped with its unit's session (role_stop ends its process group)
+# leaves no session.rc and no violation, and its worktree would never be checked or put back. The worktree is judged as run-session.sh judges it: from the
+# request's snapshot, by the guard role of request.json (role_check.py check, with the guard of this checkout's plugin). A change the rule forbids, or a
+# check that cannot run, is the one line in <request dir>/violation (renamed into place), and the worktree is put back to the snapshot (role_check.py
+# restore; a failed restore is appended to the reason). The caller runs it once the request's own session group is gone (role_end: stop_group has ended the
+# group of a killed run-session.sh, or the group a stale session.pid names is not the request's and is left running; role_stop: stop_group has returned). Nothing is checked, and nothing said, when the request has no route (no session ran for
+# it), no complete snapshot (run-session.sh took none: the worktree is no git repository), a session.rc or a violation (run-session.sh's own check was
+# made) or no worktree. A leftover process that left the session's process group is outside the check, as it is outside run-session.sh's.
+role_recheck() {
+	local q=$1 wt=$2 guard chk='' chkrc=1 reason
+	[ -d "$wt" ] && [ -e "$q/route.json" ] && [ -e "$q/snapshot/complete" ] && [ ! -e "$q/session.rc" ] && [ ! -e "$q/violation" ] || return 0
+	guard=$(python3 -I -c 'import json, sys
+g = json.load(open(sys.argv[1])).get("guard")
+print(g if g in ("tester", "implementer", "reviewer") else "")' "$q/request.json" 2>/dev/null)
+	if [ -n "$guard" ]; then
+		chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$q/snapshot" --role "$guard" --guard "$here/../plugin/hooks/guard.py" 2>&1 >/dev/null)
+		chkrc=$?
+	fi
+	[ "$chkrc" != 0 ] || return 0
+	reason=$(printf '%s\n' "$chk" | head -n 1)
+	reason=${reason#"${reason%%[![:space:]]*}"} reason=${reason%"${reason##*[![:space:]]}"}
+	[ "$chkrc" = 2 ] && [ -n "$reason" ] || reason='the result check could not run'
+	role_put "$q/violation" "$reason" ||
+		say "${saw:+$saw; }$(task_name "${q%/roles/*}"): role request ${q##*/}: the violation of its role session cannot be recorded"
+	python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$q/snapshot" >/dev/null ||
+		role_put "$q/violation" "$reason; the worktree could not be restored"
+}
+# role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
+# was not ended by run-session.sh: its process group is ended first when it is the request's own (stop_group, so a role call still alive writes nothing
+# after the check; the group a stale session.pid names is left alone: role_group_own), then its pid goes and its result is checked here (role_recheck). A violation (the violation
+# file: run-session.sh's result check found a change its guard role forbids, S36-AC-5) is the end whatever the rc: role_finish writes it failed, with
+# the reason `role violation: <the file's first line>` and no report; its claim is settled (cap_end); one status line names the unit, the request, the
+# guard role, the route and the reason. No refusal, limit or provider error restarts it. Otherwise a model refusal (rc not 0, and the last result says
+# so: refusal_end), a usage limit (limit_exit) or a provider error (hev perr), each with rc not 0 and a route, is no end: role_refused or
+# role_sideways records it and the request is served again at the next tick. Otherwise the end is written (role_finish): the report, and result.json
+# with its routes, the route it ran on with outcome ended for rc 0, else failed; then its claim is settled on its pool (cap_end, as a unit's end is).
+# A request with a result is never ended again (role_tick), so a repeat is only a failed write.
 role_end() {
-	local q=$1 d=${1%/roles/*} n=${1##*/} p rc pool outcome
+	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} p rc pool outcome why='' nm='' g=''
 	p=$(cat "$q/session.pid" 2>/dev/null)
 	[ -z "$p" ] || wait "$p" 2>/dev/null
 	rc=$(cat "$q/session.rc" 2>/dev/null || echo '?')
+	# S36 (second review, finding 4): run-session.sh was killed, so the group it led (its role call) may still run: the group is ended before the check.
+	# S36 (rework R1, R2): only the request's own group is signalled (role_group_own: a group that a stale session.pid names is left alone), and a group
+	# that survives SIGKILL is tried again at most once per 30 s (role_survived, as role_stop does)
+	if [ ! -e "$q/session.rc" ] && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 -- "-$p" 2>/dev/null && role_group_own "$p" "$q" "$wt"; then
+		[ $(( $(date +%s) - ${role_survived[$q]:-0} )) -ge 30 ] || return 1
+		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session's group (pid $p) survived SIGKILL, its end is tried again at the next tick"; return 1; }
+		unset "role_survived[$q]"
+	fi
 	rm -f "$q/session.pid"
+	role_recheck "$q" "$wt"
 	outcome=failed; [ "$rc" = 0 ] && outcome=ended
-	if [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
+	if [ -s "$q/violation" ]; then   # S36-AC-5: the request ends failed, and no restart is taken (the branches below are skipped)
+		outcome=failed
+		why="role violation: $(head -n 1 "$q/violation")"
+		nm=$(python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1])).get("name", ""))' "$q/route.json" 2>/dev/null)
+		g=$(python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1])).get("guard", ""))' "$q/request.json" 2>/dev/null)
+	elif [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
 		if refusal_end "$q" && role_refused "$q"; then return 0; fi
 		if limit_exit "$q" && role_sideways "$q" limit; then return 0; fi
 		if hev perr "$q" >/dev/null 2>&1 && role_sideways "$q" error; then return 0; fi
 	fi
-	if ! role_finish "$q" "$outcome" "$outcome"; then
+	if ! role_finish "$q" "$outcome" "$outcome" "$why"; then
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, its end is tried again at the next tick"
 		return 1
 	fi
 	pool=$(cat "$q/profile" 2>/dev/null)
 	cap_end "$q" "${pool:-anthropic}" "$q"
-	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n ended (rc $rc): $outcome"
+	if [ -n "$why" ]; then
+		say "${saw:+$saw; }$(task_name "$d"): role request $n failed: $why (guard $g, route $nm)"
+	else
+		say "${saw:+$saw; }$(task_name "$d"): role session of role request $n ended (rc $rc): $outcome"
+	fi
 }
 # role_refused <request dir>: S33-AC-5: the request's role session ended on its route's model refusal (role_end asked). router.py refused holds that
 # model for its pool's COOLDOWN and writes the refusal at the route's rung to the request's refused file, which role_serve excludes at that rung. The
@@ -2428,15 +2531,17 @@ ok = isinstance(last, dict) and isinstance(r, dict) and last.get("outcome") == o
     all(str(last.get(k, "")) == str(r.get(k, "")) for k in ("name", "pool", "model", "effort"))
 sys.exit(0 if ok else 1)' "$1" "$2" 2>/dev/null
 }
-# role_stop <request dir>: S33-AC-5: the unit's session has ended, so the request is stopped. Its stopping file goes first: role_tick stops a request with
+# role_stop <request dir> <worktree>: S33-AC-5: the unit's session has ended, so the request is stopped. Its stopping file goes first: role_tick stops a request with
 # one at each tick until its result is written, so a stop that did not finish (its kill, or its result) is finished at the next tick, never taken for a
 # role session's end. A running role session (session.pid names a live run-session.sh) is stopped as a unit's session is (stop_group: its process group,
 # TERM and then KILL), and the route it runs on (route.json) is recorded with outcome stopped. A request that waits has no route of its own; its
-# routes.json (the refused routes) stays in its result. result.json says stopped (role_finish, written last of the files), then session.pid goes, the
-# claim of the route is settled (cap_end, as role_end does), and the stopping file goes. A group that survives SIGKILL is tried again 30 s later, and its line is
-# said once per 10 minutes (note, as a unit's survivor's is).
+# routes.json (the refused routes) stays in its result. S36-AC-5: the stopped session's own check never ran (run-session.sh was ended with its group), so once
+# the group is gone its worktree is checked and, on a violation, put back (role_recheck); the result stays stopped, carries `role violation: <reason>` as its
+# reason and has no report, and the one status line says the violation. result.json says stopped (role_finish, written last of the files), then session.pid
+# goes, the claim of the route is settled (cap_end, as role_end does), and the stopping file goes. A group that survives SIGKILL is tried again 30 s later,
+# and its line is said once per 10 minutes (note, as a unit's survivor's is).
 role_stop() {
-	local q=$1 d n p ro='' pool
+	local q=$1 wt=$2 d n p ro='' pool why=''
 	d=${1%/roles/*} n=${1##*/}
 	role_put "$q/stopping" "its unit's session has ended" || { say "${saw:+$saw; }$(task_name "$d"): role request $n: its stop cannot be written, it is tried again at the next tick"; return 1; }
 	p=$(cat "$q/session.pid" 2>/dev/null)
@@ -2445,8 +2550,10 @@ role_stop() {
 		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session (pid $p) survived SIGKILL, it is stopped again at the next tick"; return 1; }
 	fi
 	[ -e "$q/route.json" ] && ro=stopped
+	role_recheck "$q" "$wt"   # the group is gone (stop_group has returned, or no live session was found)
+	[ ! -s "$q/violation" ] || why="role violation: $(head -n 1 "$q/violation")"
 	pool=$(cat "$q/profile" 2>/dev/null)
-	if ! role_finish "$q" stopped "$ro"; then
+	if ! role_finish "$q" stopped "$ro" "$why"; then
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is stopped again at the next tick"
 		return 1
 	fi
@@ -2454,7 +2561,7 @@ role_stop() {
 	[ -z "$ro" ] || cap_end "$q" "${pool:-anthropic}" "$q"
 	rm -f "$q/stopping"
 	unset "role_said[$q]" "role_survived[$q]"
-	say "${saw:+$saw; }$(task_name "$d"): role request $n stopped: its unit's session has ended"
+	say "${saw:+$saw; }$(task_name "$d"): role request $n stopped: its unit's session has ended${why:+; $why}"
 }
 # role_tick: S33's pass of each tick. It is not held by the start hold for its stops and ends: a request whose role session runs while its unit's
 # session has ended is stopped (role_stop); a request whose role session is gone is ended (role_end: its result, or the restart after a refusal,
@@ -2463,27 +2570,28 @@ role_stop() {
 # any unit state, until its result is written. A request with no route of a live unit is served (role_serve) unless the start hold stands (the
 # throttle, the disk hold) or the routed starts are off (route_on). A request that has a result is done.
 role_tick() {
-	local rf q d id p live
+	local rf q d id p live wt
 	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json; do
 		[ -e "$rf" ] || continue
 		q=${rf%/request.json} d=${q%/roles/*} id=${d##*/}
 		[ -e "$q/result.json" ] && continue
+		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
 		live=0 p=$(cat "$d/session.pid" 2>/dev/null)
 		[ -n "$p" ] && alive "$p" "$id" && live=1
-		[ -e "$q/stopping" ] && { role_stop "$q"; continue; }   # a stop that did not finish (its kill or its result) is finished, whatever the unit's state
+		[ -e "$q/stopping" ] && { role_stop "$q" "$wt"; continue; }   # a stop that did not finish (its kill or its result) is finished, whatever the unit's state
 		if [ -s "$q/session.pid" ] && role_live "$q"; then
-			[ "$live" = 1 ] || role_stop "$q"
+			[ "$live" = 1 ] || role_stop "$q" "$wt"
 			continue
 		fi
 		if [ -s "$q/session.pid" ] || [ -e "$q/route.json" ]; then
-			role_end "$q"
+			role_end "$q" "$wt"
 			continue
 		fi
-		[ "$live" = 1 ] || { role_stop "$q"; continue; }
+		[ "$live" = 1 ] || { role_stop "$q" "$wt"; continue; }
 		[ "$route_on" = 1 ] && [ "$starthold" = 0 ] || continue
 		case ${d%/*} in
-		*/node) role_serve "$q" "$d" "node/$id" "$wtroot/$id" ;;
-		*/pr) role_serve "$q" "$d" "pr/$id" "$wtroot/pr-$id" ;;
+		*/node) role_serve "$q" "$d" "node/$id" "$wt" ;;
+		*/pr) role_serve "$q" "$d" "pr/$id" "$wt" ;;
 		esac
 	done
 }

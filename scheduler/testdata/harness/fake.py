@@ -109,6 +109,7 @@ import sys
 
 NAME = "fake"
 ALL = ["usage", "resume", "bg-wait", "role_sessions"]
+ALL = ALL + ["role_session:tester", "role_session:implementer", "role_session:reviewer"]  # S36: the per-role capabilities (FAKE_HARNESS_CAPS can omit them)
 
 
 def capabilities():
