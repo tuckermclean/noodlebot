@@ -18,7 +18,10 @@ import sys
 import time
 
 NAME = "claude-code"
-CAPS = ["usage", "resume", "bg-wait", "role_sessions"]
+# S36: the three role_session:<role> capabilities are on. A role session's guard role is the one its request names, and its
+# result is checked by role_check.py whatever the harness.
+CAPS = ["usage", "resume", "bg-wait", "role_sessions", "role_session:tester", "role_session:implementer",
+        "role_session:reviewer"]
 SMALL_MODEL = "haiku"
 LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit", re.I)
 CUTOFF_RE = re.compile(r"background tasks? still running.*after the last turn.*stopping them", re.I)

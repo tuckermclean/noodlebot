@@ -87,8 +87,8 @@ ck "S08-AC-2: matches (Claude Code) not another unit" sh -c "! HOME='$home' pyth
 ck "S08-AC-2: preflight (Claude Code) passes with the credential file" hcli preflight
 ck "S08-AC-2: preflight (Claude Code) fails with a message when there is no credential file" sh -c "HOME='$tmp/nohome' python3 -I '$src/harness.py' preflight 2>'$tmp/pf.err'; [ \$? = 1 ] && [ -s '$tmp/pf.err' ]"
 caps() { c=$(env "$@" HOME="$home" python3 -I "$src/harness.py" capabilities 2>/dev/null) || { echo ERROR; return; }; echo "${c:-none}" | sort | paste -sd, -; }
-ck "S08-AC-2: capabilities (Claude Code): bg-wait,resume,role_sessions,usage" sh -c "[ \"$(caps)\" = bg-wait,resume,role_sessions,usage ]"
-ck "S08-AC-2: capabilities (fake, default): bg-wait,resume,role_sessions,usage" sh -c "[ \"$(caps SCHED_HARNESS=fake)\" = bg-wait,resume,role_sessions,usage ]"
+ck "S08-AC-2: capabilities (Claude Code): bg-wait,resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage" sh -c "[ \"$(caps)\" = bg-wait,resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage ]"
+ck "S08-AC-2: capabilities (fake, default): bg-wait,resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage" sh -c "[ \"$(caps SCHED_HARNESS=fake)\" = bg-wait,resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage ]"
 ck "S08-AC-2: capabilities (fake without usage): bg-wait,resume" sh -c "[ \"$(caps SCHED_HARNESS=fake FAKE_HARNESS_CAPS=resume,bg-wait)\" = bg-wait,resume ]"
 ck "S08-AC-2: capabilities (fake without resume): bg-wait,usage" sh -c "[ \"$(caps SCHED_HARNESS=fake FAKE_HARNESS_CAPS=usage,bg-wait)\" = bg-wait,usage ]"
 ck "S08-AC-2: capabilities (fake without bg-wait): resume,usage" sh -c "[ \"$(caps SCHED_HARNESS=fake FAKE_HARNESS_CAPS=usage,resume)\" = resume,usage ]"
@@ -361,7 +361,7 @@ for p in "$s9/cc/events.jsonl" "$s9/cc/session.jsonl" "$s9/cc/session.stderr" "$
 	ck "S09-AC-2: the credential is not in $(basename "$p") (small-start, Claude Code)" nolines "$tok" "$p"
 done
 ck "S09-AC-2: harness.py small (Claude Code) exits 0 and names the small model (haiku)" sh -c "[ \"\$(HOME='$s9/home' python3 -I '$src/harness.py' small 2>/dev/null)\" != '' ] && HOME='$s9/home' python3 -I '$src/harness.py' small 2>/dev/null | grep -qi haiku"
-ck "S09-AC-2: the small-model start is not a capability of capabilities() (Claude Code)" sh -c "[ \"$(caps)\" = bg-wait,resume,role_sessions,usage ]"
+ck "S09-AC-2: the small-model start is not a capability of capabilities() (Claude Code)" sh -c "[ \"$(caps)\" = bg-wait,resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage ]"
 
 # fake harness
 fl=$s9/fake.log
@@ -378,7 +378,7 @@ smallcap() { env "$@" HOME="$s9/home" python3 -I "$src/harness.py" small >"$s9/s
 ck "S09-AC-2: harness.py small (fake, default) is capable (exit 0)" sh -c "[ \"$(smallcap SCHED_HARNESS=fake)\" = 0 ]"
 ck "S09-AC-2: harness.py small (fake, FAKE_HARNESS_SMALL=0) is not capable (exit 1)" sh -c "[ \"$(smallcap SCHED_HARNESS=fake FAKE_HARNESS_SMALL=0)\" = 1 ]"
 ck "S09-AC-2: harness.py small (fake, FAKE_HARNESS_SMALL=1) is capable (exit 0)" sh -c "[ \"$(smallcap SCHED_HARNESS=fake FAKE_HARNESS_SMALL=1)\" = 0 ]"
-ck "S09-AC-2: capabilities (fake with FAKE_HARNESS_SMALL=0) are still bg-wait,resume,role_sessions,usage" sh -c "[ \"$(caps SCHED_HARNESS=fake FAKE_HARNESS_SMALL=0)\" = bg-wait,resume,role_sessions,usage ]"
+ck "S09-AC-2: capabilities (fake with FAKE_HARNESS_SMALL=0) are still bg-wait,resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage" sh -c "[ \"$(caps SCHED_HARNESS=fake FAKE_HARNESS_SMALL=0)\" = bg-wait,resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage ]"
 pycap() { env "$@" HOME="$s9/home" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import harness; print(harness.small_capable())' "$src" 2>/dev/null; }
 ck "S09-AC-2: harness.small_capable() is True for Claude Code and the default fake, False for FAKE_HARNESS_SMALL=0" sh -c "
 	[ \"$(pycap SCHED_HARNESS=claude-code)\" = True ] && [ \"$(pycap SCHED_HARNESS=fake)\" = True ] && [ \"$(pycap SCHED_HARNESS=fake FAKE_HARNESS_SMALL=0)\" = False ]"
