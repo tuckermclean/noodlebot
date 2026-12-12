@@ -58,8 +58,9 @@ file's or a link's content): a change inside a nested repository that existed at
 submodule's git directory under .git/modules is not. The branch.* entries of the configuration are not judged (F1): a change
 to them is neither caught nor put back. Not held either (scheduler/harnesses/README.md, Codex role sessions): a deliberate
 attack on the git store (a forged loose object, a hook or a config in the common git directory), two role sessions of one
-unit at once, a held index.lock (git write-tree fails: the snapshot and the check exit 1), and a root .gitattributes that
-changes a file's bytes but not what git stores.
+unit at once, a held index.lock (git write-tree fails: the snapshot and the check exit 1), and a `.gitattributes` the
+implementer writes outside the test and spec paths (at the root, or in a folder that holds test files) that changes a
+file's bytes but not what git stores.
 Run it as python3 -I role_check.py.
 """
 import argparse
