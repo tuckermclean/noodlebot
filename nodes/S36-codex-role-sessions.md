@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| later | S29, S33, S25, S26 | S39 | M |
+| later | S29, S33, S25, S26 | S34, S39 | M |
 
 **Owns:** in `scheduler/harnesses/codex.py`, a role session's start (the role agent's definition as its instructions,
 the sandbox and writable roots of its guard role, the network off) and the `role_sessions` and `role_session:<role>`
