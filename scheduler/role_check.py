@@ -34,7 +34,8 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
   role_check.py restore --worktree WT --dir SNAP
                                   puts back the git configuration, hooks, commondir and gitdir that changed, from the copies
                                   and before any git command (a configuration file keeps the branch.* entries it holds now:
-                                  S36 F1, another unit's tracking config), then HEAD and the branch, the working files and the
+                                  S36 F1, another unit's tracking config; a file git cannot read keeps none, and its copy goes
+                                  back as it is: S36 S8-R2), then HEAD and the branch, the working files and the
                                   index. The nested .git entries the session made are removed first; the files it created
                                   (ignored ones too), the nested repositories and the symbolic links it made are removed, with
                                   the folders they leave empty; a path that cannot be removed does not stop the rest. A changed
@@ -48,7 +49,9 @@ other git command, and put back by restore before any other git command. Every g
 Any other failure exits 1 with one line on stderr (a SNAP that is not complete, a git call that fails, a guard that
 cannot be loaded). A usage error exits 2 (argparse). A caller takes every exit but 0 as a failed check.
 Residuals (S36 F5 and what is not judged): a kill between the violation's write and the restore leaves the worktree
-unrestored (the violation file says so); <snap>/dotgit is writable by a Claude role and is not hash-verified; a .git
+unrestored, with the violation recorded (the file holds the reason; role_recheck skips a request that has one, so the loop
+does not put the worktree back, and the next request's snapshot starts from that state); <snap>/dotgit is writable by a
+Claude role and is not hash-verified; a .git
 directory that a role replaced cannot be rebuilt (restore puts back a .git file, never a directory); a worktree owned by
 another uid fails closed (no safe.directory is set for it). A nested .git is judged by its path and kind (a folder's mode, a
 file's or a link's content): a change inside a nested repository that existed at the snapshot is not judged, as a
@@ -189,10 +192,15 @@ def config_entries(gdir, path):
     """{path: digest} of a git configuration file, judged by its parsed entries with the branch.* ones left out: another unit's
     `git worktree add -b` writes its branch tracking (branch.<name>.remote, .merge) into the shared config, and that is no
     change a role made (S36 F1). A file with no other entry is judged as no file at all ({}), so one that holds only branch.*
-    entries is no change either. A file that is not a regular one is judged as entries() judges it."""
+    entries is no change either. A file git cannot read (a syntax error, S36 S8-R2) is judged as the file it is (entries), so any
+    change to it is a change. A file that is not a regular one is judged as entries() judges it."""
     if not is_regular(path):
         return entries(path)
-    kept = [x for x in config_items(gdir, path) if not x.startswith(b"branch.")]
+    try:
+        items = config_items(gdir, path)
+    except Failure:
+        return entries(path)
+    kept = [x for x in items if not x.startswith(b"branch.")]
     return {path: "keys " + hashlib.sha256(b"\0".join(kept)).hexdigest()} if kept else {}
 
 
@@ -282,9 +290,18 @@ def restore_git(rec, d):
 def put_back_config(gdir, dst, src):
     """Puts the git configuration file dst back as the snapshot's copy src holds it, except that the branch.* entries dst holds
     now are kept (S36 F1: another unit's tracking config): the copy's own branch.* entries are unset, then the current ones are
-    added after the rest. dst is read through git only when it is a regular file, never through a link. A copy that is a link or
-    a folder is put back as it is. Nothing is written when there is no copy and no branch.* entry to keep."""
-    keep = [x for x in config_items(gdir, dst) if x.startswith(b"branch.")] if is_regular(dst) else []
+    added after the rest. dst is read through git only when it is a regular file, never through a link. A file that git cannot
+    read keeps nothing, and the copy goes back as it is, its own branch.* entries too (S36 S8-R2: nothing is written through git
+    then). A copy that is a link or a folder is put back as it is. Nothing is written when there is no copy and no branch.* entry
+    to keep. A config.restore that a session left (a link planted there, S36 S8-R1) is removed, never followed; the temporary
+    file is made exclusively under a new name, and removed on failure."""
+    remove_entry(dst + ".restore")
+    keep, live = [], False  # live: the branch.* entries dst holds now are known
+    if is_regular(dst):
+        try:
+            keep, live = [x for x in config_items(gdir, dst) if x.startswith(b"branch.")], True
+        except Failure:
+            pass
     if os.path.lexists(src) and not is_regular(src):
         remove_entry(dst)
         copy_entry(src, dst)
@@ -292,14 +309,14 @@ def put_back_config(gdir, dst, src):
     if not keep and not os.path.lexists(src):
         remove_entry(dst)
         return
-    tmp = dst + ".restore"
+    fd, tmp = tempfile.mkstemp(dir=gdir, prefix="config.restore.")
+    os.close(fd)
     try:
         if os.path.lexists(src):
             copy_entry(src, tmp)
-            for key in sorted({x.partition(b"\n")[0] for x in config_items(gdir, tmp) if x.startswith(b"branch.")}):
-                git(gdir, "config", "--file", tmp, "--unset-all", key.decode("utf-8", "surrogateescape"))
-        else:
-            open(tmp, "wb").close()
+            if live:
+                for key in sorted({x.partition(b"\n")[0] for x in config_items(gdir, tmp) if x.startswith(b"branch.")}):
+                    git(gdir, "config", "--file", tmp, "--unset-all", key.decode("utf-8", "surrogateescape"))
         for item in keep:  # a valueless key is written as true, which git reads the same way
             key, sep, value = item.partition(b"\n")
             git(gdir, "config", "--file", tmp, "--add", key.decode("utf-8", "surrogateescape"),
