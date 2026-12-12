@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | T07, S04, S06, S13 | none | M |
+| now | T07, S04, S06, S13 | S38 | M |
 
 **Owns:** `scheduler/preempt.py` (new), `scheduler/preempt.test.sh` (new), `scheduler/pause-resume.md` (new), `scheduler/loop-t09*.test.sh` (new), `scheduler/testdata/lib/loop-t09*` (new), `scheduler/readme-t09.test.sh` (new) and their lines in the `Makefile`'s `TESTS`; in `scheduler/loop.sh`, the pause of a running session for a no-throttle unit, the pause record (`paused`, `paused.last`), the hold a paused unit has on every other start, the resume of a paused session, their status-log lines and their lines in the header comment; in `README.md`, the no-throttle rows of the "When to step in" table and of the Tuning table.
 **Resolves:** #333
