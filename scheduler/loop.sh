@@ -4091,7 +4091,7 @@ print(" ".join((c + " " + t).split()))' "$f" 2>/dev/null) && [ -n "$out" ]; then
 }
 
 # live: "<pid> <key>" for every running session (a node ID, or an issue number for a triage).
-open='' merged='' tick_forge='' live=() throttled=0 dhold=0 dfail=0 starthold=0 hwhy='the disk hold' listed=0 fb_failed=0 fb_pid='' fb_pre='' fb_n=0 fb_ok=0 open_limit=500 rels=()
+open='' merged='' tick_forge='' live=() ends_deferred=0 throttled=0 dhold=0 dfail=0 starthold=0 hwhy='the disk hold' listed=0 fb_failed=0 fb_pid='' fb_pre='' fb_n=0 fb_ok=0 open_limit=500 rels=()
 # tick: one pass (tick_run). A pass that ends before queue_round listed its units (a failed fetch, token, gh
 # or ready.py, or SCHED_RAMP=0) must not leave an old list in the order, holding the other loops: it goes.
 # A pass that ran prio_sync and returned before its prio_pull (no graph on origin/main, ready.py failed) syncs here,
@@ -4308,11 +4308,11 @@ tick_run() {
 			{ [[ $f == */issue/* ]] || [[ $f == */adopt/* ]] || { [[ $f == */pr/* ]] && [ ! -e "$(dirname "$f")/node" ]; }; } && triaging=$id
 		else
 			if [[ $f == "$state"/node/* ]] && [ "$(cat "$(dirname "$f")/session.kind" 2>/dev/null)" != feedback ]; then
-				# a fresh or follow-up node session (a feedback session's end reads no PR list: judged at once), gone, and its end not older than the fetch's start (equal counts as not older): left for the next tick
+				# a fresh or follow-up node session (a feedback session's end reads no PR list: judged at once), gone, and its end not older than the fetch's start (equal counts as not older): left for the immediately following tick, which the loop runs at once
 				rc=$(dirname "$f")/session.rc
 				if [ -z "$mark" ]; then :
-				elif [ -e "$rc" ]; then [ "$rc" -ot "$mark" ] || continue
-				elif [ -n "${prealive[$id]:-}" ]; then continue; fi
+				elif [ -e "$rc" ]; then [ "$rc" -ot "$mark" ] || { ends_deferred=1; continue; }
+				elif [ -n "${prealive[$id]:-}" ]; then ends_deferred=1; continue; fi
 			fi
 			ended "$(dirname "$f")" "$saw"
 		fi
@@ -4764,5 +4764,6 @@ while :; do
 		{ "$here/deploy.sh" --runtime-changed "$nb" "$start_head" 9>&-; [ $? != 1 ]; }; then
 		fb_stop; prio_stop; hk_stop; exec bash "$here/loop.sh" "$spec" 9>&-   # 9>&-: the new process takes the lock itself
 	fi
-	pause
+	# an end the running pass deferred (it is not older than this tick's fetch marker) is judged by the next tick at once
+	if [ "${ends_deferred:-0}" = 1 ]; then ends_deferred=0; else pause; fi
 done
