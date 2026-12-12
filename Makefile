@@ -76,6 +76,7 @@ TESTS = \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
 	scheduler/loop-s20-bootstrap.test.sh \
+	scheduler/loop-s41.test.sh \
 	scheduler/report-s20.test.sh \
 	scheduler/report-m06.test.sh \
 	scheduler/status-s20.test.sh \
