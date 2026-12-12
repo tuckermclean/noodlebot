@@ -168,8 +168,10 @@
 # as one Waiting-on-you item. The liveness pass stops a unit session as infrastructure when it has no start event SCHED_START_TIMEOUT seconds after
 # its launch (default 120), or its raw log has been silent for SCHED_HANG seconds (default 900) with no live child under its agent (run-session.sh's
 # children other than its record stage, and their children) and is not idle by the limit: a start timeout or a hang, with its start given back and
-# its profile held. Its cost per tick is bash only (stuck_check): a session launched less than min(both) seconds ago is not looked at, the hang check
-# runs at most every max(5, SCHED_HANG / 20) seconds per session, and each session's launch and log path are read once per pid.
+# its profile held. A session whose raw log already holds its final result and it is not a limit (hev result, hev limit) is no hang: the loop stops
+# it and ends it as the exit-0 end of that session, with no profile held and no FAILED (S38-AC-1). Its cost per tick is bash only (stuck_check): a
+# session launched less than min(both) seconds ago is not looked at, the hang check runs at most every max(5, SCHED_HANG / 20) seconds per session,
+# and each session's launch and log path are read once per pid.
 # A stranded PR (S19, Change 6; with profiles): a node session (not a feedback session, whose end is its feedback's) that ends rc not 0 on a hard
 # limit or a provider error, with its PR still open and no QUESTION.md, WAITING-PR or FAILED, is stranded unless the PR has a `Fresh review (<verdict>) at <sha>` first line at its head (the
 # comments are read at such an end, once per end: <unit>/pr-review keeps the answer until the next end). Stranded: stopped holds the end reason ("usage limit" or
@@ -1222,7 +1224,8 @@ usec() {
 }
 # stuck_check <dir> <session pid> <saw>: a unit session that is stuck before its work is stopped as infrastructure (S19-AC-11, Change 12;
 # with profiles or a route (S32)): no start event SCHED_START_TIMEOUT seconds after its launch (start), or its raw log silent for SCHED_HANG seconds with
-# no live child and not idle by the usage limit (hang). Returns 0 when it stopped the session and ended it. Per tick it runs no python and
+# no live child and not idle by the usage limit (hang). A session whose log already holds its final non-error result (finished_log) is not a hang: it
+# is stopped and ended as its exit-0 end (finished_stop, S38-AC-1). Returns 0 when it stopped the session and ended it. Per tick it runs no python and
 # forks only a stat, and only for a session old enough to be checked (stuck_min): a start event seen is kept (start_ok), the session's
 # launch and its raw log's path are read once per pid, and the hang check runs at most every hang_gap seconds for one session.
 stuck_check() {
@@ -1249,7 +1252,22 @@ print(harness.log_stat(sys.argv[2]).get("path") or "")' "$here" "$d" 2>/dev/null
 		fi
 	fi
 	[ -n "$why" ] || return 1
+	if [ "$why" = hang ] && finished_log "$d"; then
+		finished_stop "$d" "$p" "$saw"
+		return
+	fi
 	infra_stop "$d" "$p" "$saw" "$why"
+}
+# finished_log <dir>: the session's raw log already holds its final result, and it is no error: hev result passes (a provider failure that ends
+# the attempt makes it fail) and hev limit finds no limit. Such a session has finished; its process outlived it (S38-AC-1).
+finished_log() { hev result "$1" >/dev/null 2>&1 && ! hev limit "$1" >/dev/null 2>&1; }
+# finished_stop <dir> <session pid> <saw>: the hang check found a session that had finished (finished_log): its group ends and its end is handled
+# as an exit-0 end. There is no session.rc (the process outlived its result), so the finished marker gives that end its rc 0 (ended_body).
+finished_stop() {
+	local d=$1 p=$2 saw=$3
+	: >"$d/finished" 2>/dev/null || return 1
+	stop_group "$p" || { note "$saw; session $(task_name "$d") (pid $p) survived SIGKILL"; return 1; }
+	ended "$d" "$saw"
 }
 # infra_stop <dir> <session pid> <saw> <why>: the loop stops a unit session as infrastructure (why: start or hang): its group ends, and ended()
 # gives its start back and holds its profile (the reason is in <dir>/infra until then). A group that survives SIGKILL is tried again next tick.
@@ -1490,7 +1508,13 @@ ended_body() {
 	local d=$1 saw=$2 id rc p oo why hp stop=''
 	id=$(basename "$d")
 	p=$(cat "$d/session.pid"); wait "$p" 2>/dev/null
-	rc=$(cat "$d/session.rc" 2>/dev/null || echo '?')
+	if [ -e "$d/finished" ]; then   # S38-AC-1: a finished session the loop stopped had no session.rc: the marker gives its exit-0 end
+		rc=0
+		rm -f "$d/finished"
+		say "$saw; session $(task_name "$d") had finished (its log holds its final result) and the loop stopped it; ended as an exit-0 end"
+	else
+		rc=$(cat "$d/session.rc" 2>/dev/null || echo '?')
+	fi
 	rm -f "$d/session.pid"
 	hp=''
 	if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then   # S32: a routed start holds its claim too, on its pool (its profile file)
