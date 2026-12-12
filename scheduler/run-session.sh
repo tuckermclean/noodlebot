@@ -34,9 +34,9 @@
 # and gitdir of the common git directory and of the worktree's own): a change is a violation, and restore puts back those that changed. The worktree's .git file (a linked
 # worktree's pointer to its git directory) is saved by snapshot, compared by check before any other git command, and put back by
 # restore before any other git command. config and config.worktree are compared by their entries, without the branch.* ones (another unit's
-# worktree add writes those; restore keeps the ones the file holds now). A nested .git (a repository a session makes inside the worktree) is a changed
-# path <dir>/.git: refused for every role, and removed by restore. Residuals (S36 F3-F5, and the rest) are in scheduler/harnesses/README.md, Codex role
-# sessions: a config include the snapshot already named, a kill between the violation and the restore, <snap>/dotgit writable by a Claude role, and
+# worktree add writes those; restore keeps the ones the file holds now, and a file git cannot read is a change put back from the copy). A nested .git (a repository a session makes inside the worktree) is a changed
+# path <dir>/.git: refused for every role, and removed by restore. An unreadable folder, even an ignored one, fails the snapshot (exit 1). Residuals (S36 F3-F5, and the rest) are in scheduler/harnesses/README.md, Codex role
+# sessions: a config include the snapshot already named, a kill between the violation and the restore (the worktree stays unrestored, the violation stands), <snap>/dotgit writable by a Claude role, and
 # an ignored build file that a test run rewrites.
 # S36: a role session's harness runs with PYTHONDONTWRITEBYTECODE=1, so a python test it runs leaves no __pycache__ for the check to judge.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
