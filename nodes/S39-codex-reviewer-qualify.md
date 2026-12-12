@@ -5,10 +5,13 @@
 | now | S36 | S40 | S |
 
 **Owns:** `scheduler/harnesses/codex-roles` (it names `reviewer`); in `scheduler/harnesses/README.md`, the "Codex role
-sessions" sentence that says `codex-roles` is empty and the reviewer's line of "Roles and session kinds under Codex";
-and the lines of `scheduler/harness-s29.test.sh` and `scheduler/harness-s36.test.sh` that pin those (frozen test lines:
-the owner's approval is asked before the change and recorded in the answer, and the lines are then changed on the node
-branch, test-first).
+sessions" sentence that says `codex-roles` is empty, the `role_sessions` section's Codex sentence, the reviewer's line,
+the resolution-review line and "The capabilities" paragraph of "Roles and session kinds under Codex", the paragraph on
+why the tester and the implementer stay out, and the `op:capabilities` row; in the root `README.md`, the `SCHED_HARNESS`
+row's role-session sentence and the `scheduler/harness.py`, `harnesses/` row's role-session sentence; and the lines of
+`scheduler/harness-s29.test.sh`, `scheduler/harness-s36.test.sh` and `scheduler/harness-s25.test.sh` that pin those
+(frozen test lines: the owner's approval is asked before the change and recorded in the answer, and the lines are then
+changed on the node branch, test-first).
 **Resolves:** #345
 
 ## Purpose
@@ -27,18 +30,20 @@ back out if that run records a violation.
 - `scheduler/harness-s29.test.sh` and `scheduler/harness-s36.test.sh`, changed only in the lines that pin
   `codex-roles`'s emptiness and the reviewer's line of the README section (Change 1): every other `PASS:` line is the
   same, and the changed lines check the new statement.
+- `scheduler/harness-s25.test.sh`, changed only in the line that pins the shipped `codex-roles`'s capabilities: every
+  other `PASS:` line is the same (the owner's answer on #345, Q3).
 
 ## Changes
 1. **The reviewer role named.** `scheduler/harnesses/codex-roles` names `reviewer`, the guard role whose every row of
    S36's sandbox-and-result-check table is `enforced`; `scheduler/harnesses/README.md` states what the qualification
    changes, in the "Codex role sessions" sentence about an empty file and in the reviewer's line of "Roles and session
    kinds under Codex"; the S29 and S36 case lines that pin the old statement are changed to the new one, and no other
-   case. *S39-AC-1.*
+   case besides `scheduler/harness-s25.test.sh`'s capability line (the owner's answer on #345, Q3). *S39-AC-1.*
 2. **The stop.** Before making the change the node writes `QUESTION.md` asking the owner's go and, together, approval of
    each frozen test line Change 1 changes, and ends; the session resumed after the answer makes the change. *S39-AC-1.*
 
 ## Gate
-- **S39-AC-1** — `scheduler/harnesses/codex-roles` names `reviewer` and no other role; `scheduler/harnesses/README.md` states the new statement in the "Codex role sessions" sentence and in the reviewer's line of "Roles and session kinds under Codex"; and `scheduler/harness-s29.test.sh` and `scheduler/harness-s36.test.sh` pin it, every other `PASS:` line the same as at the base. *Verify:* `sh scheduler/harness-s29.test.sh` and `sh scheduler/harness-s36.test.sh`.
+- **S39-AC-1** — `scheduler/harnesses/codex-roles` names `reviewer` and no other role; `scheduler/harnesses/README.md` states the new statement in the "Codex role sessions" sentence and in the reviewer's line of "Roles and session kinds under Codex"; and `scheduler/harness-s29.test.sh` and `scheduler/harness-s36.test.sh` pin it, every other `PASS:` line the same as at the base. *Verify:* `sh scheduler/harness-s29.test.sh`, `sh scheduler/harness-s36.test.sh` and `sh scheduler/harness-s25.test.sh`.
 
 ## Risks
 - Naming the role changes only the file the live router reads, and only once this node is merged and deployed; until then
