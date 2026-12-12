@@ -164,11 +164,14 @@
 # failure no kind names stays an ordinary failed start. A session or a probe that succeeds on a profile whose balance hold stands ends the hold
 # (capacity.py refresh). A node's FEEDBACK session is a unit like any other: its PR is its node's and always open, so that PR does not make its
 # end a PR's end (infra_why). A node session that ends with its PR and no Fresh review at its head is stranded (stranded_end), and so is one the
-# loop stopped (a start timeout or a hang): its start given back, its profile held, and it restarts on the next eligible profile or its PR waits
-# as one Waiting-on-you item. The liveness pass stops a unit session as infrastructure when it has no start event SCHED_START_TIMEOUT seconds after
-# its launch (default 120), or its raw log has been silent for SCHED_HANG seconds (default 900) with no live child under its agent (run-session.sh's
-# children other than its record stage, and their children) and is not idle by the limit: a start timeout or a hang, with its start given back and
-# its profile held. A session whose raw log already holds its final result and it is not a limit (hev result, hev limit) is no hang: the loop stops
+# loop stopped: a start timeout, or a hang with a provider_error in its log, gives its start back, holds its profile and restarts on the next eligible
+# profile (or its PR waits as one Waiting-on-you item); a hang with no provider_error in its log is the unit's own failed start (S38-AC-2): its start
+# stays counted, no profile is held, and it restarts on the first eligible profile, a second hang in a row writing FAILED. The liveness pass stops a
+# unit session when it has no start event SCHED_START_TIMEOUT seconds after its launch (default 120), or its raw log has been silent for SCHED_HANG
+# seconds (default 900) with no live child under its agent (run-session.sh's children other than its record stage, and their children) and is not idle
+# by the limit: a start timeout, with its start given back and its profile held; a hang with no provider_error in its log as the unit's own failed start
+# (S38-AC-2); a hang whose log holds one as infrastructure, its profile held (S19-AC-3). A session whose raw log already holds its final result and it
+# is not a limit (hev result, hev limit) is no hang: the loop stops
 # it and ends it as the exit-0 end of that session, with no profile held and no FAILED (S38-AC-1). Its cost per tick is bash only (stuck_check): a
 # session launched less than min(both) seconds ago is not looked at, the hang check runs at most every max(5, SCHED_HANG / 20) seconds per session,
 # and each session's launch and log path are read once per pid.
@@ -1412,12 +1415,13 @@ sys.exit(0 if ok else 1)' "$head"
 
 # stranded_end <dir> <ID> <rc> <saw> [<stop>]: a node session that ended with its open PR on a hard limit, a provider error, or a stop of the loop's own
 # (stop: start or hang, the reason ended keeps past its rm; S19, Change 6 and Change 12; with profiles or a route) and has no Fresh review at that PR's head is
-# stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not hold for it), its start is given back (an
-# infrastructure end, a provider error or the loop's stop, through infra_end, which holds its profile as for any other unit; a limit's profile was
-# held by ended), and the stranded marker (the PR number) keeps it for the restart (stranded_ready). Returns 0 when it is stranded (said here), else
-# 1: the end is a PR's end as before, which the caller says.
+# stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not hold for it), its start is given back (a start
+# timeout, a provider error or a limit, through infra_end, which holds its profile as for any other unit; a limit's profile was held by ended), except
+# for a hang with no provider_error in its log, the unit's own failed start whose start stays counted and whose profile nothing holds (S38-AC-2), and the
+# stranded marker (the PR number) keeps it for the restart (stranded_ready). Returns 0 when it is stranded (said here), else 1: the end is a PR's end as
+# before, which the caller says.
 stranded_end() {
-	local d=$1 id=$2 rc=$3 saw=$4 stop=${5:-} pr head why w kind=''
+	local d=$1 id=$2 rc=$3 saw=$4 stop=${5:-} pr head why w kind='' bare=''
 	{ [ -n "$cap_order" ] || [ -e "$d/route.json" ]; } && [ "$(basename "$(dirname "$d")")" = node ] || return 1
 	read -r pr head <<<"$(open_pr_of "$d" "$id")" && [ -n "$pr" ] || return 1
 	if [ "$rc" != 0 ] && limit_exit "$d"; then
@@ -1433,14 +1437,20 @@ stranded_end() {
 		return 1
 	fi
 	if pr_review_at "$d" "$pr" "$head"; then return 1; fi   # a Fresh review at its head: the end is a PR's end, as before
-	if [ -n "$kind" ]; then
+	if [ "$kind" = hang ] && ! hev perr "$d" >/dev/null 2>&1; then
+		bare=1   # S38-AC-2: a hang with no provider_error is the unit's own failed start: its start stays counted, no profile held
+	elif [ -n "$kind" ]; then
 		infra_end "$d" "$saw" "$rc" "$w"   # its profile held and its start given back (infra_end says so)
 	else
 		not_counted "$d"
 	fi
 	echo "$(date -u +%FT%TZ) $why" >"$d/stopped"
 	echo "$pr" >"$d/stranded"
-	say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why): stranded, start not counted"
+	if [ -n "$bare" ]; then
+		say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why): stranded, start counted, no profile held"
+	else
+		say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why): stranded, start not counted"
+	fi
 	return 0
 }
 
@@ -1539,11 +1549,15 @@ ended_body() {
 	# infrastructure ends below, which would hold the whole profile for a refusal of one model.
 	if [ -e "$d/route.json" ] && [ "$rc" != 0 ] && refusal_end "$d" && route_refused "$d" "$saw" "$rc"; then rm -f "$d/infra"; return; fi
 	# S19 (Changes 4 and 12): a provider error, a start timeout or a hang is infrastructure, whatever the kind of unit: no start used, the profile held.
-	# infra_why is asked only when the loop stopped the session (the infra file) or its events hold a provider_error: with neither, it finds no
-	# infrastructure end whatever the exit code. The loop's own stop (start or hang) is kept in stop past the rm below: a node's PR end takes it
-	# as a stranded end (stranded_end), where infra_why says no infrastructure end.
+	# A hang whose log holds no provider_error is the unit's own failed start instead (S38-AC-2): its start stays counted, no profile is held, and it ends
+	# below as any failed start (a second hang in a row writes FAILED). infra_why is asked only when the loop stopped the session (the infra file) or its
+	# events hold a provider_error: with neither, it finds no infrastructure end whatever the exit code. The loop's own stop (start or hang) is kept in
+	# stop past the rm below: a node's PR end takes it as a stranded end (stranded_end), where infra_why says no infrastructure end.
 	stop=$(cat "$d/infra" 2>/dev/null)
-	if [ -e "$d/infra" ] || grep -q provider_error "$d/events.jsonl" 2>/dev/null; then
+	if [ "$stop" = hang ] && ! hev perr "$d" >/dev/null 2>&1; then
+		rm -f "$d/infra"
+		say "$saw; session $(task_name "$d") stopped by the loop: a hang (its log silent for SCHED_HANG $hang_s s, no live child); start counted; no profile held"
+	elif [ -e "$d/infra" ] || grep -q provider_error "$d/events.jsonl" 2>/dev/null; then
 		if why=$(infra_why "$d" "$id"); then rm -f "$d/infra"; infra_end "$d" "$saw" "$rc" "$why"; return; fi
 	fi
 	rm -f "$d/infra"
