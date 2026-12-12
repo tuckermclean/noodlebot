@@ -112,11 +112,8 @@ way.
   profile runs Codex with GPT on the owner's own ChatGPT login, which Codex reads from its usual place and the scheduler
   never reads or copies; it runs under the same model policy, its profile mapping the policy's tiers to GPT models; no
   session of one harness sees another's credential, and a conversation is never resumed across harnesses. A harness
-  without role-agent dispatch (`roles`) runs a node build, update or feedback session only under routed dispatch (a
-  version 2 policy and a catalog): every role of the session is then a role request served as its own role session, and
-  the scheduler checks the orchestrator's own result as it checks a role session's (no test or fixture path the session
-  itself changed). Without routed dispatch it runs none, so the roles' rules are never weakened to fit it; which roles
-  and session kinds run under Codex is decided by a recorded real run, not assumed. A
+  without role-agent dispatch (`roles`) runs no node build, update or feedback session, so the roles' rules are never
+  weakened to fit it; which roles and session kinds run under Codex is decided by a recorded real run, not assumed. A
   role session runs under Codex only for a role that run qualified, held to its role by Codex's sandbox and by the
   scheduler's check of every role session's result, which fails a session that broke its role's rule and never hands it
   back. Its capacity is its own profile's, held by its usage limits and never metered.
