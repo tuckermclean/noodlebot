@@ -48,6 +48,7 @@ TESTS = \
 	scheduler/role-check-s36c.test.sh \
 	scheduler/role-check-s36d.test.sh \
 	scheduler/role-check-s36e.test.sh \
+	scheduler/role-check-s36f.test.sh \
 	scheduler/loop-s36-limit.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \

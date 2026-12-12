@@ -8,33 +8,38 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   records WT in SNAP (made if absent): HEAD and the branch, the index's tree, the tree
                                   of the working files (tracked and untracked, the ignored tracked ones included: through
                                   a temporary index seeded from the index's tree, so the session's index is untouched),
-                                  the untracked ignored files with their sizes and mtimes, the folders, a copy of
-                                  .noodlebot/roles.yaml when there is one, and the git configuration and hooks (config,
-                                  config.worktree, hooks, info, commondir and gitdir of the common git directory and of
-                                  the worktree's own one, when that is another folder): a copy of each in SNAP and a digest
-                                  of each. `complete` is written last. A SNAP that already holds `complete` is kept as it
-                                  is, so a sideways restart is checked against the first snapshot; exit 0.
+                                  the untracked ignored files with their sizes and mtimes, the folders, the nested .git
+                                  entries (every .git below the root, the root's own apart: a folder's mode, a file's or a
+                                  link's content), a copy of .noodlebot/roles.yaml when there is one, and the git
+                                  configuration and hooks (config, config.worktree, hooks, info, commondir and gitdir of the
+                                  common git directory and of the worktree's own one, when that is another folder): a copy
+                                  of each in SNAP and a digest of each (config and config.worktree by their entries, without
+                                  the branch.* ones). `complete` is written last. A SNAP that already holds `complete` is kept
+                                  as it is, so a sideways restart is checked against the first snapshot; exit 0.
   role_check.py check --worktree WT --dir SNAP --role ROLE [--guard FILE]
                                   ROLE is tester, implementer or reviewer. The git configuration, hooks, commondir and gitdir
                                   are compared before any git command runs, in the snapshot's git directories (no git command
                                   names them first): a change is a violation (the reviewer's own reason for the reviewer).
                                   Every path changed since the snapshot (in the commits since the snapshot's HEAD, the working
                                   files, the index or the ignored files: committed, staged, untracked, deleted, renamed or
-                                  ignored) is judged by guard.py's write check for ROLE, with
-                                  the globs of the snapshot's .noodlebot/roles.yaml, never the session's copy. For the
-                                  reviewer any change fails, and so does a moved HEAD, a changed branch or a changed index.
-                                  Exit 0 passes; exit 2 fails with the reason on stderr, one line, for the first offending
-                                  path, or with "the result check could not run" when the commits cannot be compared.
-                                  --guard defaults to plugin/hooks/guard.py beside this folder's parent. The guard is read
-                                  only when there is a change to judge: with none (for the reviewer, HEAD, the branch and
-                                  the index as they were too) the check passes without it.
+                                  ignored; and a nested .git that is new or changed, as <dir>/.git) is judged by guard.py's
+                                  write check for ROLE, with the globs of the snapshot's .noodlebot/roles.yaml, never the
+                                  session's copy. A nested .git is refused for every role, whatever the guard says (S36 F2:
+                                  no role makes a repository). For the reviewer any change fails, and so does a moved HEAD,
+                                  a changed branch or a changed index. Exit 0 passes; exit 2 fails with the reason on stderr,
+                                  one line, for the first offending path, or with "the result check could not run" when the
+                                  commits cannot be compared. --guard defaults to plugin/hooks/guard.py beside this folder's
+                                  parent. The guard is read only when there is a change to judge: with none (for the reviewer,
+                                  HEAD, the branch and the index as they were too) the check passes without it.
   role_check.py restore --worktree WT --dir SNAP
                                   puts back the git configuration, hooks, commondir and gitdir that changed, from the copies
-                                  and before any git command, then HEAD and the branch, the working files and the index. The
-                                  files the session created (ignored ones too), the nested repositories and the symbolic links
-                                  it made are removed, with the folders they leave empty; a path that cannot be removed does
-                                  not stop the rest. A changed untracked ignored file that existed is not restored (only its
-                                  size and mtime are kept). Exit 0, or 1 with every failure named on stderr.
+                                  and before any git command (a configuration file keeps the branch.* entries it holds now:
+                                  S36 F1, another unit's tracking config), then HEAD and the branch, the working files and the
+                                  index. The nested .git entries the session made are removed first; the files it created
+                                  (ignored ones too), the nested repositories and the symbolic links it made are removed, with
+                                  the folders they leave empty; a path that cannot be removed does not stop the rest. A changed
+                                  untracked ignored file that existed is not restored (only its size and mtime are kept). Exit 0,
+                                  or 1 with every failure named on stderr.
 
 A linked worktree's `.git` file (its pointer to its own git directory) is saved by snapshot, compared by check before any
 other git command, and put back by restore before any other git command. Every git command ignores replace objects
@@ -42,6 +47,13 @@ other git command, and put back by restore before any other git command. Every g
 
 Any other failure exits 1 with one line on stderr (a SNAP that is not complete, a git call that fails, a guard that
 cannot be loaded). A usage error exits 2 (argparse). A caller takes every exit but 0 as a failed check.
+Residuals (S36 F5 and what is not judged): a kill between the violation's write and the restore leaves the worktree
+unrestored (the violation file says so); <snap>/dotgit is writable by a Claude role and is not hash-verified; a .git
+directory that a role replaced cannot be rebuilt (restore puts back a .git file, never a directory); a worktree owned by
+another uid fails closed (no safe.directory is set for it). A nested .git is judged by its path and kind (a folder's mode, a
+file's or a link's content): a change inside a nested repository that existed at the snapshot is not judged, as a
+submodule's git directory under .git/modules is not. The branch.* entries of the configuration are not judged (F1): a change
+to them is neither caught nor put back.
 Run it as python3 -I role_check.py.
 """
 import argparse
@@ -67,6 +79,8 @@ GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c"
 # what each git directory holds of its configuration and hooks, and the two files that name the common directory (commondir)
 # and the worktree (gitdir) of a git directory: compared, copied and put back
 GIT_PARTS = ("config", "config.worktree", "hooks", "info", "commondir", "gitdir")
+# the configuration files among them: judged by their entries without the branch.* ones (S36 F1), and put back keeping those
+CONFIGS = ("config", "config.worktree")
 TIMEOUT = 300
 
 
@@ -156,12 +170,40 @@ def entries(path):
     return {path: "other %o" % st.st_mode}
 
 
+def is_regular(path):
+    """True when path is a regular file (a link is not, whatever it points to; nothing there is not)."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def config_items(gdir, path):
+    """The entries of the git configuration file path, as `git config --file --no-includes --list -z` gives them, in the file's
+    order: each NUL-terminated item is `key`, or `key` newline `value`. Git reads the file and runs nothing (no include is
+    followed); gdir is only the folder git runs in."""
+    return [x for x in git(gdir, "config", "--file", path, "--no-includes", "--list", "-z").split(b"\0") if x]
+
+
+def config_entries(gdir, path):
+    """{path: digest} of a git configuration file, judged by its parsed entries with the branch.* ones left out: another unit's
+    `git worktree add -b` writes its branch tracking (branch.<name>.remote, .merge) into the shared config, and that is no
+    change a role made (S36 F1). A file with no other entry is judged as no file at all ({}), so one that holds only branch.*
+    entries is no change either. A file that is not a regular one is judged as entries() judges it."""
+    if not is_regular(path):
+        return entries(path)
+    kept = [x for x in config_items(gdir, path) if not x.startswith(b"branch.")]
+    return {path: "keys " + hashlib.sha256(b"\0".join(kept)).hexdigest()} if kept else {}
+
+
 def git_manifest(gdirs):
-    """{path: digest} of the git configuration and hooks of the git directories: GIT_PARTS of each."""
+    """{path: digest} of the git configuration and hooks of the git directories: GIT_PARTS of each, the configuration files by
+    their entries (config_entries)."""
     found = {}
     for gdir in gdirs:
         for part in GIT_PARTS:
-            found.update(entries(os.path.join(gdir, part)))
+            path = os.path.join(gdir, part)
+            found.update(config_entries(gdir, path) if part in CONFIGS else entries(path))
     return found
 
 
@@ -217,20 +259,57 @@ def save_dotgit(wt, d):
 def restore_git(rec, d):
     """Puts back, from the copies in d, the git configuration, hooks, commondir and gitdir of the snapshot's git directories that
     changed, before any git command runs (a part that is as it was is not written: the common directory is shared with other
-    worktrees). Returns the failures, each named by its path."""
+    worktrees; a configuration file whose branch.* entries alone changed is not written either). Returns the failures, each
+    named by its path."""
     failed = []
     for n, gdir in enumerate(rec["gitdirs"]):
         for part in GIT_PARTS:
             dst, src = os.path.join(gdir, part), os.path.join(d, "git", str(n), part)
             was = {p: v for p, v in rec["gitcfg"].items() if p == dst or p.startswith(dst + os.sep)}
             try:
-                if entries(dst) != was:
+                if part in CONFIGS:
+                    if config_entries(gdir, dst) != was:
+                        put_back_config(gdir, dst, src)
+                elif entries(dst) != was:
                     remove_entry(dst)
                     if os.path.lexists(src):
                         copy_entry(src, dst)
-            except OSError as e:
+            except (OSError, Failure) as e:
                 failed.append(f"{dst}: {e}")
     return failed
+
+
+def put_back_config(gdir, dst, src):
+    """Puts the git configuration file dst back as the snapshot's copy src holds it, except that the branch.* entries dst holds
+    now are kept (S36 F1: another unit's tracking config): the copy's own branch.* entries are unset, then the current ones are
+    added after the rest. dst is read through git only when it is a regular file, never through a link. A copy that is a link or
+    a folder is put back as it is. Nothing is written when there is no copy and no branch.* entry to keep."""
+    keep = [x for x in config_items(gdir, dst) if x.startswith(b"branch.")] if is_regular(dst) else []
+    if os.path.lexists(src) and not is_regular(src):
+        remove_entry(dst)
+        copy_entry(src, dst)
+        return
+    if not keep and not os.path.lexists(src):
+        remove_entry(dst)
+        return
+    tmp = dst + ".restore"
+    try:
+        if os.path.lexists(src):
+            copy_entry(src, tmp)
+            for key in sorted({x.partition(b"\n")[0] for x in config_items(gdir, tmp) if x.startswith(b"branch.")}):
+                git(gdir, "config", "--file", tmp, "--unset-all", key.decode("utf-8", "surrogateescape"))
+        else:
+            open(tmp, "wb").close()
+        for item in keep:  # a valueless key is written as true, which git reads the same way
+            key, sep, value = item.partition(b"\n")
+            git(gdir, "config", "--file", tmp, "--add", key.decode("utf-8", "surrogateescape"),
+                value.decode("utf-8", "surrogateescape") if sep else "true")
+        if not is_regular(dst):
+            remove_entry(dst)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
 
 
 def put_back_dotgit(wt, rec, d):
@@ -289,8 +368,37 @@ def folders(wt):
     return sorted(found)
 
 
+def nested_entry(path):
+    """What a nested .git is, as the check compares it: a folder with its mode (what it holds is not compared), or a file or a
+    link as entries() gives it."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        return "folder %o" % stat.S_IMODE(os.lstat(path).st_mode)
+    return entries(path)[path]
+
+
+def unlisted(err):
+    """os.walk's onerror: a folder that cannot be listed is an error, not a folder with nothing in it (a nested .git in it would
+    go unseen)."""
+    raise err
+
+
+def nested_git(wt):
+    """{path: entry} of every .git below the worktree root, the root's own apart: path is the .git's (src/.git) and entry is what
+    nested_entry gives it. The walk is folders()'s (ignored folders too), so a nested .git is recorded and never entered; no git
+    command runs. S36 F2: git never lists a .git inside a tracked folder, so the check cannot find one through git."""
+    found = {}
+    for root, dirs, files in os.walk(wt, onerror=unlisted):
+        if ".git" in dirs or ".git" in files:
+            path = os.path.join(root, ".git")
+            if os.path.relpath(path, wt) != ".git":
+                found[os.path.relpath(path, wt)] = nested_entry(path)
+        dirs[:] = [d for d in dirs if d != ".git"]
+    return found
+
+
 def state(wt, tmp):
-    """The worktree as it is now: HEAD, the branch, the index's tree, the working files' tree and the ignored files."""
+    """The worktree as it is now: HEAD, the branch, the index's tree, the working files' tree, the ignored files and the nested
+    .git entries."""
     index = word(git(wt, "write-tree"))
     return {
         "head": word(git(wt, "rev-parse", "--verify", "HEAD")),
@@ -298,6 +406,7 @@ def state(wt, tmp):
         "index": index,
         "tree": worktree_tree(wt, os.path.join(tmp, "index"), index),
         "ignored": ignored_files(wt),
+        "nested": nested_git(wt),
     }
 
 
@@ -356,13 +465,14 @@ def load_guard(path):
 
 def changed_paths(wt, rec, now):
     """Every path changed since the snapshot: in the commits since the snapshot's HEAD (both sides of a rename), in the working
-    files and the index, among the ignored files."""
+    files and the index, among the ignored files, and the nested .git entries that are new or changed (as <dir>/.git)."""
     out = set()
     for key in ("head", "tree", "index"):
         if rec[key] != now[key]:
             out.update(names(git(wt, "diff-tree", "-r", "--no-renames", "--name-only", "-z", rec[key], now[key])))
     out.update(p for p, sig in now["ignored"].items() if rec["ignored"].get(p) != sig)
     out.update(p for p in rec["ignored"] if p not in now["ignored"])
+    out.update(differing(now["nested"], rec["nested"]))
     return out
 
 
@@ -392,14 +502,22 @@ def check(wt, d, role, guard_file):
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         changed = []
         if not cfg:
-            now = state(wt, tmp)
             try:
-                changed = sorted(changed_paths(wt, rec, now))
+                now = state(wt, tmp)
             except Failure:
-                return "the result check could not run"
-            moved = any(now[k] != rec[k] for k in ("head", "branch", "index"))
-            if not changed and not (role == "reviewer" and moved):
-                return None
+                # git cannot add the worktree (a nested repository with no commit in a new folder): the nested .git entries alone
+                # still judge the change; with none, the failure stands
+                changed = differing(nested_git(wt), rec["nested"])
+                if not changed:
+                    raise
+            else:
+                try:
+                    changed = sorted(changed_paths(wt, rec, now))
+                except Failure:
+                    return "the result check could not run"
+                moved = any(now[k] != rec[k] for k in ("head", "branch", "index"))
+                if not changed and not (role == "reviewer" and moved):
+                    return None
         guard = load_guard(guard_file)
         # a folder holding only the snapshot's roles.yaml, so the guard judges by the snapshot's globs
         root = os.path.join(tmp, "root")
@@ -409,7 +527,11 @@ def check(wt, d, role, guard_file):
             shutil.copyfile(os.path.join(d, "roles.yaml"), os.path.join(root, ".noodlebot", "roles.yaml"))
         if role == "reviewer":
             return reviewer_refusal(guard, root, changed)
-        return guard.check(role, "write", root, ["./" + p for p in changed])
+        reason = guard.check(role, "write", root, ["./" + p for p in changed])
+        nested = [p for p in changed if os.path.basename(p) == ".git"]
+        if reason is None and nested:  # a folder the guard lets the role write: a nested repository is none of a role's to make
+            reason = f"no role may make or change a nested git repository; {nested[0]} is one"
+        return reason
 
 
 def safe_parts(rel):
@@ -448,10 +570,43 @@ def remove_path(wt, rel, kept):
             break  # not empty, or not there
 
 
+def remove_nested(wt, rec):
+    """Removes the nested .git entries the session made: those there now that the snapshot did not record. A nested .git that
+    the snapshot recorded and that changed is judged by check, not put back (restore puts back nothing else). safe_parts is
+    given the folder that holds the .git, never the .git itself; the folders that the removal leaves empty go too, except the
+    snapshot's. Returns the failures, each named by its path."""
+    failed, kept = [], set(rec["folders"])
+    try:
+        found = nested_git(wt)
+    except OSError as e:
+        return [f"the nested .git entries could not be listed: {e}"]
+    for rel in sorted(found):
+        if rel in rec["nested"]:
+            continue
+        try:
+            parts = safe_parts(os.path.dirname(rel))
+            for k in range(1, len(parts) + 1):
+                if os.path.islink(os.path.join(wt, *parts[:k])):
+                    raise Failure("a symbolic link stands in its folder")
+            remove_entry(os.path.join(wt, rel))
+            for k in range(len(parts), 0, -1):
+                sub = "/".join(parts[:k])
+                if sub in kept:
+                    break
+                try:
+                    os.rmdir(os.path.join(wt, sub))
+                except OSError:
+                    break  # not empty, or not there
+        except (Failure, OSError) as e:
+            failed.append(f"{rel}: {e}")
+    return failed
+
+
 def restore(wt, d):
-    """Puts the worktree back to the snapshot in d: the .git file first, then the git configuration and hooks, then HEAD and
-    the branch, the working files and the index. A .git that cannot be put back runs no git command: the failure is named,
-    exit 1. A path that cannot be removed does not stop the rest: the failures are named, exit 1."""
+    """Puts the worktree back to the snapshot in d: the .git file first, then the git configuration and hooks, the nested .git
+    entries the session made, then HEAD and the branch, the working files and the index. A .git that cannot be put back runs
+    no git command: the failure is named, exit 1. A path that cannot be removed does not stop the rest: the failures are named,
+    exit 1."""
     rec = load(d)
     try:
         put_back_dotgit(wt, rec, d)  # before any git command: from here on git reads the worktree's own .git
@@ -459,6 +614,7 @@ def restore(wt, d):
         failed = restore_git(rec, d)
         raise Failure("could not restore " + "; ".join([f"{os.path.join(wt, '.git')}: {e}"] + failed))
     failed = restore_git(rec, d)
+    failed += remove_nested(wt, rec)  # before the first git command of the restore below
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         index = os.path.join(tmp, "index")
         present = set(names(git(wt, "ls-files", "-z"))) | set(names(git(wt, "ls-files", "-o", "-z")))
