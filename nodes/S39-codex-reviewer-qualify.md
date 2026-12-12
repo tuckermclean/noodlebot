@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S36 | S40 | S |
+| now | S36 | S40, S42 | S |
 
 **Owns:** `scheduler/harnesses/codex-roles` (it names `reviewer`); in `scheduler/harnesses/README.md`, the "Codex role
 sessions" sentence that says `codex-roles` is empty and the reviewer's line of "Roles and session kinds under Codex";
