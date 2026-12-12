@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | T01, T04, S07, S13, P03, L01, U01, G04 | S20, T07 | L |
+| now | T01, T04, S07, S13, P03, L01, U01, G04 | D32, S20, T07 | L |
 
 **Owns:** `scheduler/priority.py` (new), `scheduler/priority.test.sh` (new), `scheduler/priority-api.test.sh` (new), `scheduler/loop-t05*.test.sh` (new), `scheduler/testdata/lib/loop-t05*` (new), `scheduler/report-t05.test.sh` (new), `scheduler/api-t05.test.sh` (new); in `scheduler/loop.sh`, the priority step and the priority starts past the throttle; in `scheduler/usage.py`, the `hard` field of `usage.json`; in `scheduler/issues.py`, the priority preference of `next`; in `scheduler/report.py`, the **Priority:** line of the status issue's Usage section and `pr_branch` (the branch lookup taken out of `pr_home`); in `scheduler/api.py`, the priority control; in `scheduler/api-schema/v1/control.json`, the `priority-mark` and `priority-unmark` controls; in `README.md`, the priority rows of the "When to step in" table, the API section and the Tuning table; the Makefile's `TESTS` entries for the new test files.
 **Resolves:** #297

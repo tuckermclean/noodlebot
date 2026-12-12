@@ -76,6 +76,7 @@ TESTS = \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
 	scheduler/loop-s20-bootstrap.test.sh \
+	scheduler/loop-s41.test.sh \
 	scheduler/report-s20.test.sh \
 	scheduler/report-m06.test.sh \
 	scheduler/status-s20.test.sh \
@@ -135,6 +136,7 @@ TESTS = \
 	scheduler/loop-t05-triage2.test.sh \
 	scheduler/loop-t05-latemark.test.sh \
 	scheduler/loop-t05-next.test.sh \
+	scheduler/report-d30.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/report-t05.test.sh \
 	scheduler/report-t07.test.sh \

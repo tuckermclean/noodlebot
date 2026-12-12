@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S20 | D31 | S |
+| now | S20 | D31, S41 | S |
 
 **Owns:** in the end-to-end loop test `scheduler/loop-s20-bootstrap.test.sh`: the deadline its start checks wait
 under (`DL` and `dl`, lines 99 and 100 at this spec's base) and how the S20-AC-10 start checks of B01 and B02 (line
