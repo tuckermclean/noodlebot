@@ -19,6 +19,9 @@
 . "$(dirname "$0")/testdata/lib/loop-prelude.sh"
 exec </dev/null
 . "$src/testdata/lib/loop-s20.sh"
+# the settings and runtime variables of a session (or a caller's shell) do not reach the loops (issue #393, as the S19 files)
+for v in $(env | cut -d= -f1 | grep -E '^(SCHED_|FAKE_|PICKUP|NOODLEBOT_|USAGE_|S09_|S08_|T06_|TMUX)'); do unset "$v"; done
+unset GH_TOKEN
 
 ck() { local name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 

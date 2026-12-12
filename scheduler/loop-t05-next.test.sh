@@ -23,7 +23,8 @@ t5loop $t SCHED_MAX=10
 t5both() { t5ran $1 N01 && t5ran $1 P02; }
 t5first() { local a b; a=$(grep -n "$2" "$T5/$1/starts.log" | head -n1 | cut -d: -f1); b=$(grep -n "$3" "$T5/$1/starts.log" | head -n1 | cut -d: -f1); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
 t5ok $t "T05-AC-8 setup: the loop ticks" wait_until 15 t5ticking $t
-t5ok $t "T05-AC-8 setup: N01 and P02 both start" wait_until 15 t5both $t
+# a start under load can take longer than 15 s: CI run 48948183985 started P02 at +9 s and N01 was still not started at +20 s
+t5ok $t "T05-AC-8 setup: N01 and P02 both start" wait_until 60 t5both $t
 t5ok $t "T05-AC-8: P02, the next priority unit, starts before N01 although P01's start failed and N01 waited longer" t5first $t ' P02$' ' N01$'
 t5ok $t "T05-AC-8: P01 itself never started (its worktree is in the way)" t5notran $t P01
 
