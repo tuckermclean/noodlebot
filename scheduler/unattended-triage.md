@@ -14,6 +14,10 @@ triage issue #@N@ of @REPO@: the owner labelled it `noodlebot`. No human is watc
 @PROFILE-BEGIN@
   - Profile switch: this session continues on @NEWPROFILE@; the conversation of the earlier session on @OLDPROFILE@ is not available on this provider; carry on from the issue, the files in @DIR@ and the spec branch or PR the earlier session made.
 @PROFILE-END@
+- Model policy: the model policy file the run names is "$NOODLEBOT_MODELS", the session's validated copy of the owner's
+  model policy, when that variable is set. With the file, each role dispatch passes its policy pair as the dispatch's
+  model and effort parameters (the implementer's attempt k passes rung k of its ladder), as the skill says. When
+  "$NOODLEBOT_MODELS" is unset or empty, the run names no model policy file and the skill's rules for that case apply.
 - Forge: every forge operation (a PR, an issue, a comment, a label, a CI run, a push) goes through the forge CLI,
   "$NOODLEBOT_FORGE" <family> <op> --opt value, which fetches credentials itself and prints JSON (a failed call
   exits non-zero). The skill's nodes.py needs no credentials of its own. Examples: "$NOODLEBOT_FORGE" pr create
