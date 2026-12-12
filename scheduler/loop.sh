@@ -477,7 +477,8 @@ say "loop started for $spec, version $version"
 # function is consulted below and every path is today's. A setting present but empty, whitespace-only or with no valid
 # number holds every start (scope state hold); scope.py's one stderr line per such setting (and per ignored malformed
 # token beside a valid number) is one status line. shold keeps the units whose held line was said (one per streak);
-# sseen marks the units a tick consulted, so scope_tidy can forget the ones that are gone. scope.py owns the U01
+# sseen marks the units a tick sees in its lists (and each gate it consults), so scope_tidy can forget only those
+# that are gone. scope.py owns the U01
 # home-issue mapping: the loop only names the unit in its kinds and flags (triage, node, spec-pr, node-pr, feedback,
 # adopt, and a resume's dir), never the mapping itself.
 scope_set=0 scope_state=off scope_head='' scope_sigv=''
@@ -607,8 +608,8 @@ scope_hb() {
 	return 0
 }
 
-# scope_tidy: a unit the scope held that no gate consulted this tick is gone; forgetting it starts its streak anew if
-# it returns.
+# scope_tidy: a unit the scope held that no list reported and no gate consulted this tick is gone; forgetting it
+# starts its streak anew if it returns.
 scope_tidy() {
 	local k
 	[ "$scope_set" = 1 ] || return 0
@@ -1756,6 +1757,7 @@ resume_idle() {
 		# The scope holds it before it is handed to the start queue or resumed directly (S20-AC-11): left exactly as it
 		# is, not stopped, not ended, no FAILED, one status line per streak.
 		case $d in "$state"/issue/*) k="#$id" ;; "$state"/pr/*) k="PR#$id" ;; "$state"/adopt/*) k="adopt-$(basename "$d")" ;; *) k=$id ;; esac
+		sseen[$k]=1   # an idle session this tick exists, its gate asked or not (a skip below keeps its streak)
 		name=$(task_name "$d")
 		scope_check "$k" "$name" "resume|$d" || continue
 		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles (S28: roles_held never holds an idle session; its own profile and kind decide below)
@@ -1893,7 +1895,15 @@ resume_paused() {
 	for f in "$state"/node/*/paused "$state"/issue/*/paused "$state"/pr/*/paused "$state"/adopt/*/paused; do
 		[ -e "$f" ] || continue
 		ep=$(awk '{ print $2; exit }' "$f" 2>/dev/null); [[ $ep =~ ^[0-9]+$ ]] || ep=0
-		plist+=("$ep $(dirname "$f")")
+		d=$(dirname "$f")
+		# a paused unit this tick exists, its gate asked or not (a full or held tick returns below)
+		case $d in
+		"$state"/issue/*) sseen["#$(basename "$d")"]=1 ;;
+		"$state"/pr/*) sseen["PR#$(basename "$d")"]=1 ;;
+		"$state"/adopt/*) sseen["adopt-$(basename "$d")"]=1 ;;
+		*) sseen["$(basename "$d")"]=1 ;;
+		esac
+		plist+=("$ep $d")
 	done
 	[ "${#plist[@]}" -gt 0 ] || return 0
 	{ [ "$starthold" = 1 ] || [ "$pol_hold" = 1 ]; } && return 0
@@ -2695,6 +2705,7 @@ adopt_step() {
 	adopt_on=1
 	key=$adopt_key br=$adopt_br d=$state/adopt/$key
 	adopt_release_done "$key"
+	sseen[adopt-$key]=1   # the adoption unit exists this tick, its gate asked or not (a full tick skips it below)
 	{ [ -e "$d/session.pid" ] || [ -e "$d/paused" ]; } && return 0   # running, or paused (T09)
 	[ -e "$d/FAILED" ] && return 0
 	[ -e "$d/QUESTION.md" ] && [ ! -e "$d/ANSWER.md" ] && return 0
@@ -4381,6 +4392,7 @@ tick_run() {
 		local un ub um uh ui
 		while read -r un ub um uh ui; do
 			[ -n "$un" ] || continue
+			sseen[PR#$un]=1   # an update PR listed this tick exists, its gate asked or not (a full tick or the triage slot skips it)
 			[ -n "$ui" ] || [ -z "$triaging" ] || continue
 			full && continue   # each start counts toward SCHED_MAX, whatever the kind
 			roles_held "$state/pr/$un" "$saw" && continue   # S28: no profile of the order runs an update: it waits, with no turn
@@ -4439,6 +4451,7 @@ tick_run() {
 		elif [[ $fbr =~ ^node/([A-Z][0-9][0-9])- ]]; then fk=node fid=${BASH_REMATCH[1]} fdir=$state/node/${BASH_REMATCH[1]}
 		else continue; fi
 		[ -n "${fbnew[$fn]:-}" ] || [ -e "$fdir/FEEDBACK.md" ] || continue
+		[ "$fk" = spec ] && sseen[PR#$fn]=1   # a spec PR with feedback work exists this tick, its gate asked or not
 		fb_blocked "$fdir" "$fn" && continue
 		{ full || [ "$pol_hold" = 1 ]; } && continue   # S23: no feedback session under a policy hold
 		roles_held "$fdir" "$saw" && continue   # S28: no profile of the order runs a feedback session: it waits, its FEEDBACK.md kept
@@ -4472,7 +4485,7 @@ tick_run() {
 	local out took_failed=0 trc=0 rl pz=0
 	for id in "${rels[@]}"; do isrel[$id]=1; done
 	for id in "${!relheld[@]}"; do [ -n "${isrel[$id]:-}" ] || unset "relheld[$id]"; done   # a release that ended another way: its next hold is a new line
-	while read -r id name kind; do [ -z "$id" ] || isready[$id]=1; done <<<"$ready"   # all of them, also past a break below
+	while read -r id name kind; do [ -z "$id" ] || { isready[$id]=1; sseen[$id]=1; }; done <<<"$ready"   # all of them, also past a break below; each exists this tick, its gate asked or not
 	while read -r id name kind; do
 		[ "$pol_hold" = 1 ] && break   # S23: under a policy hold no node is started or queued
 		[ -n "$id" ] || continue
