@@ -17,8 +17,8 @@ comment; in `scheduler/roles.py`, the reason a `failed` result carries in what `
 section of `scheduler/harnesses/README.md` (new: the table of each guard rule and what enforces it) and the Codex role
 line of the README's harness part; `scheduler/harness-s36.test.sh` (new), `scheduler/role-check.test.sh` (new),
 `scheduler/loop-s36.test.sh` (new), `scheduler/loop-s36-end.test.sh` (new), `scheduler/loop-s36-kill.test.sh` (new),
-`scheduler/run-session-s36.test.sh` (new), `scheduler/role-check-s36b.test.sh`, `scheduler/role-check-s36c.test.sh`, `scheduler/role-check-s36d.test.sh` and
-`scheduler/role-check-s36e.test.sh` (new, the cases of `role_check.py` that a second file of each kind holds for the 30 s file budget),
+`scheduler/run-session-s36.test.sh` (new), `scheduler/role-check-s36b.test.sh`, `scheduler/role-check-s36c.test.sh`, `scheduler/role-check-s36d.test.sh`,
+`scheduler/role-check-s36e.test.sh`, `scheduler/role-check-s36f.test.sh` and `scheduler/role-check-s36g.test.sh` (new, the cases of `role_check.py` that a second file of each kind holds for the 30 s file budget),
 `scheduler/loop-s36-limit.test.sh`, `scheduler/loop-s36-orphan.test.sh`, `scheduler/loop-s36-pid.test.sh` and
 `scheduler/loop-s36-pid2.test.sh` (new) and their lines in the `Makefile`'s `TESTS`; in `scheduler/loop.sh`, the check of a role
 session that run-session.sh did not end itself (killed, or stopped with its unit's session).
@@ -70,8 +70,9 @@ Codex cannot hold, stays off for Codex.
   that wrote a path its rule forbids are checked by the loop: the request ends `failed` with `role violation` (killed) or
   `stopped` with the worktree restored (stopped). `scheduler/run-session-s36.test.sh` (new): a worktree whose `.git` cannot be read
   fails closed; a worktree that is no git repository is not checked.
-- `scheduler/role-check-s36b.test.sh`, `-s36c.test.sh`, `-s36d.test.sh` and `-s36e.test.sh` (new): more unit cases of `role_check.py` (git configuration and
-  hooks, a reverted commit, tracked ignored files, the `.git` pointer, replace refs, a redirected `commondir`, no user git config); `scheduler/loop-s36-limit.test.sh` (new): a
+- `scheduler/role-check-s36b.test.sh`, `-s36c.test.sh`, `-s36d.test.sh`, `-s36e.test.sh`, `-s36f.test.sh` and `-s36g.test.sh` (new): more unit cases of `role_check.py` (git configuration and
+  hooks, a reverted commit, tracked ignored files, the `.git` pointer, replace refs, a redirected `commondir`, no user git config, another unit's
+  `git worktree add` in the shared config, a nested `.git`, a planted temporary link, an unparseable config); `scheduler/loop-s36-limit.test.sh` (new): a
   usage limit of a role session that broke its rule; `scheduler/loop-s36-orphan.test.sh` (new): a role call that outlives a killed run-session.sh is
   ended before the check, and `scheduler/loop-s36-pid.test.sh` and `-pid2.test.sh` (new): a stale `session.pid` that names an unrelated live process group
   is never signalled.
