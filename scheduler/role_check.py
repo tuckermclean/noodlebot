@@ -7,7 +7,7 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
   role_check.py snapshot --worktree WT --dir SNAP
                                   records WT in SNAP (made if absent): HEAD and the branch, the index's tree, the tree
                                   of the working files (tracked and untracked, the ignored tracked ones included: through
-                                  a temporary index seeded from the index's tree, so the session's index is untouched),
+                                  a temporary index seeded from the index's tree: the session's index gets no working file),
                                   the untracked ignored files with their sizes and mtimes, the folders, the nested .git
                                   entries (every .git below the root, the root's own apart: a folder's mode, a file's or a
                                   link's content), a copy of .noodlebot/roles.yaml when there is one, and the git
@@ -56,7 +56,10 @@ directory that a role replaced cannot be rebuilt (restore puts back a .git file,
 another uid fails closed (no safe.directory is set for it). A nested .git is judged by its path and kind (a folder's mode, a
 file's or a link's content): a change inside a nested repository that existed at the snapshot is not judged, as a
 submodule's git directory under .git/modules is not. The branch.* entries of the configuration are not judged (F1): a change
-to them is neither caught nor put back.
+to them is neither caught nor put back. Not held either (scheduler/harnesses/README.md, Codex role sessions): a deliberate
+attack on the git store (a forged loose object, a hook or a config in the common git directory), two role sessions of one
+unit at once, a held index.lock (git write-tree fails: the snapshot and the check exit 1), and a root .gitattributes that
+changes a file's bytes but not what git stores.
 Run it as python3 -I role_check.py.
 """
 import argparse
@@ -358,7 +361,7 @@ def put_back_dotgit(wt, rec, d):
 
 def worktree_tree(wt, index, tree):
     """The tree of the working files (tracked, the ignored tracked ones included, and untracked), built through the temporary
-    index file, which starts as the index's tree (tree): the session's own index is not touched."""
+    index file, which starts as the index's tree (tree): no working file is staged in the session's own index."""
     git(wt, "read-tree", tree, index=index)
     git(wt, "add", "-A", index=index)
     return word(git(wt, "write-tree", index=index))

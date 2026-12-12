@@ -37,7 +37,10 @@
 # worktree add writes those; restore keeps the ones the file holds now, and a file git cannot read is a change put back from the copy). A nested .git (a repository a session makes inside the worktree) is a changed
 # path <dir>/.git: refused for every role, and removed by restore. An unreadable folder, even an ignored one, fails the snapshot (exit 1). Residuals (S36 F3-F5, and the rest) are in scheduler/harnesses/README.md, Codex role
 # sessions: a config include the snapshot already named, a kill between the violation and the restore (the worktree stays unrestored, the violation stands), <snap>/dotgit writable by a Claude role, and
-# an ignored build file that a test run rewrites.
+# an ignored build file that a test run rewrites. Not held either (scheduler/harnesses/README.md, Codex role sessions): a deliberate attack on the git store
+# (a forged loose object, a hook in the common git directory), two role sessions of one unit at once, a held index.lock (the snapshot
+# fails and no session starts; a check that cannot run is a violation, and its restore fails on the index step while the lock is held),
+# and a root .gitattributes that changes a file's bytes unseen.
 # S36: a role session's harness runs with PYTHONDONTWRITEBYTECODE=1, so a python test it runs leaves no __pycache__ for the check to judge.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
 set -u
