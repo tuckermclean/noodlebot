@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | T01, U03, S13 | D31 | M |
+| now | T01, U03, S13 | D31, D32 | M |
 
 **Owns:** `scheduler/disk.py` (new: the free-disk check and its hold, the housekeeping run, their records `disk.json` and `housekeeping.json` in the runtime root's `state/`), `scheduler/disk.test.sh` (new), `scheduler/loop-m06-hold.test.sh` (new), `scheduler/loop-m06-housekeep.test.sh` (new), `scheduler/loop-m06-resume.test.sh` (new), `scheduler/loop-m06-prio.test.sh` (new), `scheduler/report-m06.test.sh` (new), their lines in the `Makefile`'s `TESTS`; in `scheduler/loop.sh`: reading `~/.config/noodlebot/housekeeping`, the disk check of each tick and its hold of new sessions, the start of the background housekeeping run and its result line, their status-log lines and their lines in the header comment; in `scheduler/report.py`: the Disk line of the status table, the disk hold in the start clause, and the disk lines among the event comments (the `EVENT` pattern); the `housekeeping` row of the README's table of files under `~/.config/noodlebot/` and the README's lines on its settings.
 **Resolves:** #12

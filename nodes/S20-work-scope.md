@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | U01, T05, S07, G03, S09, S18 | D28, D31, S17, S22 | M |
+| now | U01, T05, S07, G03, S09, S18 | D28, D31, S17, S22, S41 | M |
 
 **Owns:** `scheduler/scope.py` (new: the allowlist's parsing, a unit's home issue and the decision) and
 `scheduler/scope.test.sh` (new); in `scheduler/loop.sh`, the scope gate in every start path (a node, follow-up,

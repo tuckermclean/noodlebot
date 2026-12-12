@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S19, S20, M06, D28 | none | M |
+| now | S19, S20, M06, D28 | D32 | M |
 
 **Owns:** in the end-to-end loop tests `scheduler/loop-s19-wait.test.sh` and `scheduler/loop-s19-restart.test.sh`: the
 deadlines (`DL`, set at lines 41 and 120 of the first and 124, 220 and 247 of the second at this spec's base) and how
