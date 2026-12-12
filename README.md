@@ -224,7 +224,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `SCHED_PROFILES` | unset | The order of [inference profiles](#inference-profiles) to try, comma-separated (for example `anthropic,deepseek`): each start takes the first eligible one, and an unavailable one is skipped. With `SCHED_PROFILE` set too, it must be the order's first entry, else the loop exits 2; a name with no profile file (other than `anthropic`) exits 2. See [Failover and recovery](#failover-and-recovery). |
 | `HARNESS` | unset: the profile's own harness, else `SCHED_HARNESS` | Profile key (in the profile's file, [Inference profiles](#inference-profiles)): the harness that runs the profile's sessions, `claude-code`, `codex` or `fake`. |
 | `SCHED_START_TIMEOUT` | `120` | Seconds a started session may take to write its first `start` event. Past that the loop stops it as a timeout, an infrastructure failure: the start is given back, the profile goes into its cooldown and the unit moves to the next eligible profile. |
-| `SCHED_HANG` | `900` | Seconds a running session may go with its raw log neither growing nor being written, and no live child process (a tool, a subagent or a command) under it, before the loop counts it as hung and stops it as an infrastructure failure. A session with a live child, or a log that grew, is not a hang. |
+| `SCHED_HANG` | `900` | Seconds a running session may go with its raw log neither growing nor being written, and no live child process (a tool, a subagent or a command) under it, before the loop counts it as hung. A session with a live child, a log that grew, or a process in the stopped state (`T`) is not a hang. A session whose log already holds its final non-error result is ended as finished (an exit-0 end); any other hang is the unit's own failed start: its start stays counted, no profile is held, it restarts on its first eligible profile, and a second hang in a row writes FAILED. A hang whose log holds a `provider_error` keeps that error's handling and hold instead. |
 | `SCHED_SCOPE_ISSUES` | unset (no scope) | The [work scope](#work-scope): a comma- or space-separated list of issue numbers (each with an optional `#`); only work belonging to them starts. A setting that is present but empty, or has no valid number, holds all work. |
 | `SCHED_THROTTLE`, `SCHED_REPORT`, `SCHED_SITE` | `1` | `0` turns off the throttle, the daily log, the status site. |
 | `SCHED_DISK_MIN_GB` | `5` | **The disk hold:** below this many GB (of 10^9 bytes) free on the runtime root's filesystem, no new session starts and the status issue says why, as while the throttle holds. Running sessions go on, and an idle one at the usage limit is still resumed. `0` turns the hold off. |
@@ -389,10 +389,14 @@ The unit then restarts on the next eligible profile. An error that matches no ki
 start like any failed try, so it cannot retry without bound.
 
 **The start timeout and the hang.** A started session that writes no `start` event within `SCHED_START_TIMEOUT` seconds
-(default 120) is stopped as a timeout. A running session whose raw log has neither grown nor been written for `SCHED_HANG`
-seconds (default 900), with no live child process (a tool, a subagent or a command) under it, is stopped as a hang. Both
-are infrastructure: the start is given back, the profile is in its cooldown and the unit moves to the next eligible
-profile.
+(default 120) is stopped as a timeout: the start is given back, the profile is in its cooldown and the unit moves to the
+next eligible profile. A running session whose raw log has neither grown nor been written for `SCHED_HANG` seconds
+(default 900), with no live child process (a tool, a subagent or a command) under it, is stopped as a hang. A hang is not
+charged to a profile: its start stays counted, no profile is held and the unit restarts on its first eligible profile (a
+second hang in a row writes FAILED, so a unit that hangs every time cannot retry without bound). A hang whose log holds a
+`provider_error` keeps that error's handling and hold, as for any provider error. A session whose log already holds its
+final non-error result is ended as an exit-0 end of that session, not as a hang, and the status line says it had finished.
+A session whose process is in the stopped state (`T`) is not a hang; the silence window starts again when it runs.
 
 **The stranded PR.** A node session that ends with a PR and no question, after a hard limit or a provider error, and whose
 PR's head has no `Fresh review` comment, is left without its review: it is stranded. The loop restarts it on an eligible
