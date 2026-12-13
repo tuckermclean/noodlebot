@@ -78,4 +78,36 @@ t6ok "S28-AC-2: SCHED_PROFILES=work,codex, work at its one session (the idle one
 idle_nofresh() { case $WK_FIRST in "resume "*) ;; *) return 1 ;; esac; [ "$WK_EXECS" = 0 ] && [ "$WK_FAILED" = 0 ]; }
 t6ok "S28-AC-2: ... no fresh start of N01 and no codex exec before the first resume of N01, no FAILED (wk)" idle_nofresh
 
+# D33-AC-1: idle_nofresh reports each failed condition with its observed value, and its answer is the base assertion's:
+# the same three requirements, in the same order, in one check. The cases drive the diagnostic with inputs only (no loop);
+# d33_base keeps the base assertion for the comparison.
+d33_base() { case $WK_FIRST in "resume "*) ;; *) return 1 ;; esac; [ "$WK_EXECS" = 0 ] && [ "$WK_FAILED" = 0 ]; }
+d33_diag() { # FIRST EXECS FAILED: sets d33_rc (idle_nofresh's) and d33_out (its report)
+	local r
+	WK_FIRST=$1 WK_EXECS=$2 WK_FAILED=$3
+	d33_out=$(idle_nofresh 2>&1); d33_rc=$?
+	WK_FIRST=$1 WK_EXECS=$2 WK_FAILED=$3
+	d33_base; r=$?
+	[ "$d33_rc" = "$r" ] || { d33_out="the base assertion gives $r, the diagnostic $d33_rc"; d33_rc=x; }
+}
+d33_case() { # NAME FIRST EXECS FAILED WANT-RC WANT-REGEX (empty: no output)
+	local name=$1 rc=$5 rx=$6 bad=''
+	d33_diag "$2" "$3" "$4"
+	[ "$d33_rc" = "$rc" ] || bad="rc $d33_rc, want $rc"
+	if [ -n "$rx" ]; then printf '%s\n' "$d33_out" | grep -qE -- "$rx" || bad="$bad; report [$d33_out] does not match [$rx]"
+	else [ -z "$d33_out" ] || bad="$bad; report [$d33_out] on success"
+	fi
+	if [ -z "$bad" ]; then pass "D33-AC-1: $name"; else fail "D33-AC-1: $name ($bad)"; fi
+}
+d33_r='resume /s/state/wk/node/N01 sid-old p'
+d33_s='start /s/state/wk/node/N01 p'
+d33_case "the base case passes silently: the resume first, no codex exec, no FAILED" "$d33_r" 0 0 0 ''
+d33_case "a fresh start first: the report names the line and its value" "$d33_s" 0 0 1 'first line for N01 is not the resume: \[start /s/state/wk/node/N01 p\]'
+d33_case "one Codex exec before the resume: the report names the count" "$d33_r" 1 0 1 'idle_nofresh: 1 Codex exec\(s\) before the first resume'
+d33_case "FAILED on disk at the resume: the report says so" "$d33_r" 0 1 1 'FAILED was on disk at the first resume'
+d33_case "a fresh start and two Codex execs: the report names both values" "$d33_s" 2 0 1 'first line.*\[start [^]]*\]; 2 Codex exec'
+d33_case "a fresh start and FAILED: the report names both" "$d33_s" 0 1 1 'first line.*; FAILED was on disk'
+d33_case "three Codex execs and FAILED: the report names both" "$d33_r" 3 1 1 '3 Codex exec\(s\) before the first resume; FAILED was on disk'
+d33_case "all three fail: the report names all three values" "$d33_s" 1 1 1 'first line.*; 1 Codex exec.*; FAILED was on disk'
+
 t6done
