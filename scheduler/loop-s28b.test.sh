@@ -75,7 +75,15 @@ t6ok "S28-AC-2: SCHED_PROFILES=work,codex, work at its one session (the idle one
 # idle_nofresh: the first line of the fake harness's log for N01 is the resume (so no fresh start of N01 came before it), no codex
 # exec had run when that line was first seen (WK_EXECS is read by the poll that sees it, not at the end of the file: the
 # resumed session ends rc 0 without a PR and the loop then starts N01 fresh, as base does), and no FAILED
-idle_nofresh() { case $WK_FIRST in "resume "*) ;; *) return 1 ;; esac; [ "$WK_EXECS" = 0 ] && [ "$WK_FAILED" = 0 ]; }
+# D33 CI probe (diagnostic only, never merged): report each failed condition with its observed value, same semantics.
+idle_nofresh() {
+	local why=''
+	case $WK_FIRST in "resume "*) ;; *) why="first line is not the resume: [${WK_FIRST:-<none>}]" ;; esac
+	[ "$WK_EXECS" = 0 ] || why="${why}${why:+; }codex execs before the first resume: [$WK_EXECS]"
+	[ "$WK_FAILED" = 0 ] || why="${why}${why:+; }FAILED on disk at the first resume: [$WK_FAILED]"
+	[ -z "$why" ] || { printf '      idle_nofresh FAILED: %s\n' "$why"; printf '# wk harness log:\n' >&2; sed 's/^/#   /' "$(s19hlog wk)" >&2; printf '# codex execs:\n' >&2; sed 's/^/#   /' "$T06/cx-wk.execs" >&2; printf '# wk state files:\n' >&2; ls "$(s19unit "$RW" wk N01)" >&2; return 1; }
+	return 0
+}
 t6ok "S28-AC-2: ... no fresh start of N01 and no codex exec before the first resume of N01, no FAILED (wk)" idle_nofresh
 
 t6done
