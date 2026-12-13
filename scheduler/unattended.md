@@ -120,6 +120,12 @@ UNATTENDED RUN. The noodlebot scheduler (@LOOP@) started this session to build n
   model policy, when that variable is set. With the file, each role dispatch passes its policy pair as the dispatch's
   model and effort parameters (the implementer's attempt k passes rung k of its ladder), as the skill says. When
   "$NOODLEBOT_MODELS" is unset or empty, the run names no model policy file and the skill's rules for that case apply.
+- Role requests: the role request command the run names is "$NOODLEBOT_ROLES", the session's validated role
+  request command, when that variable is set. Under it, every role dispatch is a role request: start it with its
+  role, rung, agent and prompt file, then wait --id until it has a result, and a waiting or running answer is
+  never a failure. The rungs and the budget are the implementer ladder's, the number "ladder --role implementer"
+  prints; after a role's last rung fails, one difficult request with the same agent and everything the earlier
+  attempts were given, then step 7.
 - Forge: every forge operation (a PR, an issue, a comment, a label, a CI run, a push) goes through the forge CLI,
   "$NOODLEBOT_FORGE" <family> <op> --opt value, which fetches credentials itself and prints JSON (a failed call
   exits non-zero). The skill's nodes.py needs no credentials of its own. Examples: "$NOODLEBOT_FORGE" pr create
