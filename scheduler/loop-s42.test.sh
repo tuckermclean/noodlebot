@@ -52,6 +52,8 @@ print(json.dumps(dict(version=2, **d)))' >"$h/models.json.tmp" && mv -fT "$h/mod
 
 echo "== setup: three runs side by side (the S36 fixture), the codex wrappers on PATH"
 s36new ok "$ROLES3"
+# a codex profile takes no AUTH key (s36new's file has AUTH=oauth, which the harness refuses: no session would run)
+s23profile ok poolcodex HARNESS=codex
 s36new v1 "$ROLES3"
 s36new nh "$ROLES3"
 s42policy ok; s42policy nh
@@ -95,8 +97,10 @@ node_route_is() { local u=$1; [ "$(s32jv "$u/route.json" name)" = cat-codex ] &&
 # rsel <tag> <dir> <kind> <unit> <profiles>: the run's own router.py start for the unit (the routed selection launch makes);
 # sets rout, rrout, rc.
 rsel() {
+	local pfx=
 	mkdir -p "$2" || exit 1
-	rout=$(HOME="$S23/$1/home" NOODLEBOT_DATA="$S23/$1/data" SCHED_PROFILES="$5" PATH="$S23/bin:$PATH" \
+	case $1 in nh) pfx=$S23/nohooks: ;; esac
+	rout=$(HOME="$S23/$1/home" NOODLEBOT_DATA="$S23/$1/data" SCHED_PROFILES="$5" PATH="$pfx$S23/bin:$PATH" \
 		python3 -I "$S23/$1/nb/scheduler/router.py" start --state "$2" --role orchestrator --kind "$3" --unit "$4" 2>"$tmp/err")
 	rc=$?
 	rrout="$2"
