@@ -265,6 +265,39 @@ st issue unguarded
 run "$tag" start "$d" "$plugin_no"
 ck "S42-AC-1: an issue start with no adapter still runs codex (unguarded kinds are not failed closed)" ranonce
 
+# --- a real role session, <state>/<repo>/node/N01/roles/<n>, is guarded and fails closed --------------------------------------
+echo "--- S42-AC-1: a real roles/<n> role session registers its guard role and fails closed without the adapter"
+# the scratch plugin a real role session's plugin path gets: the role agent, and no guard adapter
+plugin_rno=$S/plugin-roles-noadapter
+mkdir -p "$plugin_rno/agents"
+printf -- '---\nname: tester\n---\nYou are the tester.\n' >"$plugin_rno/agents/tester.md"
+# the same plugin carrying the adapter the hook command names
+plugin_r=$S/plugin-roles
+mkdir -p "$plugin_r/hooks" "$plugin_r/agents"
+: >"$plugin_r/hooks/codex.py"
+printf -- '---\nname: tester\n---\nYou are the tester.\n' >"$plugin_r/agents/tester.md"
+
+st node/N01/roles 1 "$(req noodlebot-tester tester)"
+tag=roles-fc
+run "$tag" start "$d" "$plugin_rno"
+ck "S42-AC-1: a real roles/<n> role start with a plugin without hooks/codex.py exits 2 before codex runs" fcnorun
+ck "S42-AC-1: ... and says on stderr that the guard cannot be registered" fcguardmsg
+
+st node/N01/roles 1 "$(req noodlebot-tester tester)"
+tag=roles-reg
+run "$tag" start "$d" "$plugin_r"
+L="S42-AC-1: real roles/<n> role start"
+ck "$L: codex ran once with the fake's argv" ranonce
+ck "$L: the argv holds the pair --enable hooks" pair "$a" --enable hooks
+ck "$L: the argv word --dangerously-bypass-hook-trust is passed" grep -qxF -- --dangerously-bypass-hook-trust "$a"
+ck "$L: the argv holds one -c hooks.PreToolUse=[ value" hookone
+ck "$L: the hooks value's matcher covers Bash and apply_patch" hvmatcher
+ck "$L: the hooks value's handler is a command" hvcmdtype
+ck "$L: the hook command names <plugin>/hooks/codex.py" hvadapter "$plugin_r"
+ck "$L: the hook command names --role tester" hvrole tester
+ck "$L: the child environment holds NOODLEBOT_ROLE=tester" envhas NOODLEBOT_ROLE=tester
+ck "$L: the child environment holds none of NOODLEBOT_ROLES, NOODLEBOT_MODELS, NOODLEBOT_MODEL_ROLE" envnorolevars
+
 # --- registration writes nothing ---------------------------------------------------------------------------------------------
 echo "--- S42-AC-1: registration writes nothing (worktree, login file, state folder)"
 cp "$ch/fake-login" "$S/login.before" && cp "$ch/auth.json" "$S/auth.before"
