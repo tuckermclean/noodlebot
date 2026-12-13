@@ -70,7 +70,7 @@ wk_first() {
 	f=$(grep -E "^(start|resume) [^ ]*/state/wk/node/N01 " "$(s19hlog wk)" 2>/dev/null | head -n 1)
 	[ -z "$f" ] || { WK_FIRST=$f; WK_EXECS=$(execs wk); if [ -e "$(s19unit "$RW" wk N01)/FAILED" ]; then WK_FAILED=1; else WK_FAILED=0; fi; }
 }
-idle_resumed() { wk_first; [ "$(s19resumes wk N01)" = 1 ] && grep -qE "^resume [^ ]*/state/wk/node/N01 sid-old " "$(s19hlog wk)"; }
+idle_resumed() { wk_first; [ -n "$WK_FIRST" ] && [ "$(s19resumes wk N01)" = 1 ] && grep -qE "^resume [^ ]*/state/wk/node/N01 sid-old " "$(s19hlog wk)"; }
 t6ok "S28-AC-2: SCHED_PROFILES=work,codex, work at its one session (the idle one): the idle node session is resumed with its conversation (wk)" dl idle_resumed
 # idle_nofresh: the first line of the fake harness's log for N01 is the resume (so no fresh start of N01 came before it), no codex
 # exec had run when that line was first seen (WK_EXECS is read by the poll that sees it, not at the end of the file: the
