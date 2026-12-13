@@ -75,7 +75,14 @@ t6ok "S28-AC-2: SCHED_PROFILES=work,codex, work at its one session (the idle one
 # idle_nofresh: the first line of the fake harness's log for N01 is the resume (so no fresh start of N01 came before it), no codex
 # exec had run when that line was first seen (WK_EXECS is read by the poll that sees it, not at the end of the file: the
 # resumed session ends rc 0 without a PR and the loop then starts N01 fresh, as base does), and no FAILED
-idle_nofresh() { case $WK_FIRST in "resume "*) ;; *) return 1 ;; esac; [ "$WK_EXECS" = 0 ] && [ "$WK_FAILED" = 0 ]; }
+idle_nofresh() {
+	local why=''
+	case $WK_FIRST in "resume "*) ;; *) why="the first line for N01 is not the resume: [${WK_FIRST:-<no line>}]" ;; esac
+	[ "$WK_EXECS" = 0 ] || why="${why}${why:+; }$WK_EXECS Codex exec(s) before the first resume"
+	[ "$WK_FAILED" = 0 ] || why="${why}${why:+; }FAILED was on disk at the first resume"
+	[ -z "$why" ] || { printf '      idle_nofresh: %s\n' "$why"; return 1; }
+	return 0
+}
 t6ok "S28-AC-2: ... no fresh start of N01 and no codex exec before the first resume of N01, no FAILED (wk)" idle_nofresh
 
 # D33-AC-1: idle_nofresh reports each failed condition with its observed value, and its answer is the base assertion's:
