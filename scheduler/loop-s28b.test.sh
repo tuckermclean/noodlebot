@@ -70,12 +70,80 @@ wk_first() {
 	f=$(grep -E "^(start|resume) [^ ]*/state/wk/node/N01 " "$(s19hlog wk)" 2>/dev/null | head -n 1)
 	[ -z "$f" ] || { WK_FIRST=$f; WK_EXECS=$(execs wk); if [ -e "$(s19unit "$RW" wk N01)/FAILED" ]; then WK_FAILED=1; else WK_FAILED=0; fi; }
 }
-idle_resumed() { wk_first; [ "$(s19resumes wk N01)" = 1 ] && grep -qE "^resume [^ ]*/state/wk/node/N01 sid-old " "$(s19hlog wk)"; }
+idle_resumed() { wk_first; [ -n "$WK_FIRST" ] && [ "$(s19resumes wk N01)" = 1 ] && grep -qE "^resume [^ ]*/state/wk/node/N01 sid-old " "$(s19hlog wk)"; }
 t6ok "S28-AC-2: SCHED_PROFILES=work,codex, work at its one session (the idle one): the idle node session is resumed with its conversation (wk)" dl idle_resumed
 # idle_nofresh: the first line of the fake harness's log for N01 is the resume (so no fresh start of N01 came before it), no codex
 # exec had run when that line was first seen (WK_EXECS is read by the poll that sees it, not at the end of the file: the
 # resumed session ends rc 0 without a PR and the loop then starts N01 fresh, as base does), and no FAILED
-idle_nofresh() { case $WK_FIRST in "resume "*) ;; *) return 1 ;; esac; [ "$WK_EXECS" = 0 ] && [ "$WK_FAILED" = 0 ]; }
+idle_nofresh() {
+	local why=''
+	case $WK_FIRST in "resume "*) ;; *) why="the first line for N01 is not the resume: [${WK_FIRST:-<no line>}]" ;; esac
+	[ "$WK_EXECS" = 0 ] || why="${why}${why:+; }$WK_EXECS Codex exec(s) before the first resume"
+	[ "$WK_FAILED" = 0 ] || why="${why}${why:+; }FAILED was on disk at the first resume"
+	[ -z "$why" ] || { printf '      idle_nofresh: %s\n' "$why"; return 1; }
+	return 0
+}
 t6ok "S28-AC-2: ... no fresh start of N01 and no codex exec before the first resume of N01, no FAILED (wk)" idle_nofresh
+
+# D33-AC-1: idle_nofresh reports each failed condition with its observed value, and its answer is the base assertion's:
+# the same three requirements, in the same order, in one check. The cases drive the diagnostic with inputs only (no loop);
+# d33_base keeps the base assertion for the comparison.
+d33_base() { case $WK_FIRST in "resume "*) ;; *) return 1 ;; esac; [ "$WK_EXECS" = 0 ] && [ "$WK_FAILED" = 0 ]; }
+d33_diag() { # FIRST EXECS FAILED: sets d33_rc (idle_nofresh's) and d33_out (its report)
+	local r
+	WK_FIRST=$1 WK_EXECS=$2 WK_FAILED=$3
+	d33_out=$(idle_nofresh 2>&1); d33_rc=$?
+	WK_FIRST=$1 WK_EXECS=$2 WK_FAILED=$3
+	d33_base; r=$?
+	[ "$d33_rc" = "$r" ] || { d33_out="the base assertion gives $r, the diagnostic $d33_rc"; d33_rc=x; }
+}
+d33_case() { # NAME FIRST EXECS FAILED WANT-RC WANT-REGEX (empty: no output)
+	local name=$1 rc=$5 rx=$6 bad=''
+	d33_diag "$2" "$3" "$4"
+	[ "$d33_rc" = "$rc" ] || bad="rc $d33_rc, want $rc"
+	if [ -n "$rx" ]; then printf '%s\n' "$d33_out" | grep -qE -- "$rx" || bad="$bad; report [$d33_out] does not match [$rx]"
+	else [ -z "$d33_out" ] || bad="$bad; report [$d33_out] on success"
+	fi
+	if [ -z "$bad" ]; then pass "D33-AC-1: $name"; else fail "D33-AC-1: $name ($bad)"; fi
+}
+d33_r='resume /s/state/wk/node/N01 sid-old p'
+d33_s='start /s/state/wk/node/N01 p'
+d33_case "the base case passes silently: the resume first, no codex exec, no FAILED" "$d33_r" 0 0 0 ''
+d33_case "a fresh start first: the report names the line and its value" "$d33_s" 0 0 1 'first line for N01 is not the resume: \[start /s/state/wk/node/N01 p\]'
+d33_case "one Codex exec before the resume: the report names the count" "$d33_r" 1 0 1 'idle_nofresh: 1 Codex exec\(s\) before the first resume'
+d33_case "FAILED on disk at the resume: the report says so" "$d33_r" 0 1 1 'FAILED was on disk at the first resume'
+d33_case "a fresh start and two Codex execs: the report names both values" "$d33_s" 2 0 1 'first line.*\[start [^]]*\]; 2 Codex exec'
+d33_case "a fresh start and FAILED: the report names both" "$d33_s" 0 1 1 'first line.*; FAILED was on disk'
+d33_case "three Codex execs and FAILED: the report names both" "$d33_r" 3 1 1 '3 Codex exec\(s\) before the first resume; FAILED was on disk'
+d33_case "all three fail: the report names all three values" "$d33_s" 1 1 1 'first line.*; 1 Codex exec.*; FAILED was on disk'
+
+# D33-AC-2 (the correction): idle_resumed's poll captures N01's first log line and then reads the resume count in a second
+# read of the same log; when the resume line lands between the two, the poll must wait one more poll (return false with
+# nothing captured) instead of passing with WK_FIRST never set, which the next idle_nofresh scores as a failure. Staged in
+# a subshell with inputs only (no loop): this poll's capture ran before the line landed (wk_first a no-op, WK_FIRST empty),
+# and the resume is in the scratch harness log by the second read.
+d33_rl=$T06/D33-race.log
+d33_race_poll() { # FIRST: idle_resumed's answer in this poll; this poll's capture saw no line (FIRST empty) or FIRST
+	(
+		WK_FIRST=$1 WK_EXECS='' WK_FAILED=''
+		wk_first() { :; }
+		s19resumes() { printf '%s' 1; }
+		s19hlog() { printf '%s\n' "$d33_rl"; }
+		idle_resumed
+	)
+}
+if ! printf '%s\n' "$d33_r" >"$d33_rl" || [ ! -s "$d33_rl" ]; then
+	fail "D33-AC-2: the resume poll waits when the resume line lands after its capture (the scratch harness log was not written)"
+else
+	d33_bad='' d33_ctl=''
+	d33_race_poll '' && d33_bad='returned true with the first line never captured'
+	d33_race_poll "$d33_r" || d33_ctl='the positive control returned false with the first line captured'
+	if [ -z "$d33_bad" ] && [ -z "$d33_ctl" ]; then
+		pass "D33-AC-2: the resume poll waits when the resume line lands after its capture, and passes when the line was captured"
+	else
+		fail "D33-AC-2: the resume poll waits when the resume line lands after its capture (${d33_bad:-$d33_ctl})"
+	fi
+fi
+d33_case "no line at all: the report shows the <no line> observed value" '' 0 0 1 'first line for N01 is not the resume: \[<no line>\]'
 
 t6done
