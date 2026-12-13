@@ -117,4 +117,33 @@ d33_case "a fresh start and FAILED: the report names both" "$d33_s" 0 1 1 'first
 d33_case "three Codex execs and FAILED: the report names both" "$d33_r" 3 1 1 '3 Codex exec\(s\) before the first resume; FAILED was on disk'
 d33_case "all three fail: the report names all three values" "$d33_s" 1 1 1 'first line.*; 1 Codex exec.*; FAILED was on disk'
 
+# D33-AC-2 (the correction): idle_resumed's poll captures N01's first log line and then reads the resume count in a second
+# read of the same log; when the resume line lands between the two, the poll must wait one more poll (return false with
+# nothing captured) instead of passing with WK_FIRST never set, which the next idle_nofresh scores as a failure. Staged in
+# a subshell with inputs only (no loop): this poll's capture ran before the line landed (wk_first a no-op, WK_FIRST empty),
+# and the resume is in the scratch harness log by the second read.
+d33_rl=$T06/D33-race.log
+d33_race_poll() { # FIRST: idle_resumed's answer in this poll; this poll's capture saw no line (FIRST empty) or FIRST
+	(
+		WK_FIRST=$1 WK_EXECS='' WK_FAILED=''
+		wk_first() { :; }
+		s19resumes() { printf '%s' 1; }
+		s19hlog() { printf '%s\n' "$d33_rl"; }
+		idle_resumed
+	)
+}
+if ! printf '%s\n' "$d33_r" >"$d33_rl" || [ ! -s "$d33_rl" ]; then
+	fail "D33-AC-2: the resume poll waits when the resume line lands after its capture (the scratch harness log was not written)"
+else
+	d33_bad='' d33_ctl=''
+	d33_race_poll '' && d33_bad='returned true with the first line never captured'
+	d33_race_poll "$d33_r" || d33_ctl='the positive control returned false with the first line captured'
+	if [ -z "$d33_bad" ] && [ -z "$d33_ctl" ]; then
+		pass "D33-AC-2: the resume poll waits when the resume line lands after its capture, and passes when the line was captured"
+	else
+		fail "D33-AC-2: the resume poll waits when the resume line lands after its capture (${d33_bad:-$d33_ctl})"
+	fi
+fi
+d33_case "no line at all: the report shows the <no line> observed value" '' 0 0 1 'first line for N01 is not the resume: \[<no line>\]'
+
 t6done
