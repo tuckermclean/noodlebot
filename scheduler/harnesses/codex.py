@@ -30,11 +30,10 @@ PROVIDER_VARS = ("OPENAI_API_KEY", "CODEX_API_KEY")
 FORGE_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "NOODLEBOT_FORGE_TOKEN_SCRIPT")
 # S42: the guard hook a session registers through the argv. The kind of a state folder <state>/<repo>/<kind>/<id> is its
 # parent's name: node and pr sessions run the orchestrator's guard, triage and adoption register the hook without a role (the
-# hook then allows, and their permissions are unchanged), and a role session (a folder with request.json: <unit>/roles/<n>, or
-# the unit test's <state>/<repo>/review/<id>) registers its request's guard role. Any other parent is unknown and registers
-# nothing, so the S25/S36 tests' arbitrary state folders keep the argv they had. A guarded kind (node, pr, and a role session
-# under review) fails closed when the hook cannot be registered; the S36 loop fixtures' roles/<n> folders register
-# best-effort, because their scratch plugin carries no adapter and S36's sandbox and result check are the second layer.
+# hook then allows, and their permissions are unchanged), and every role session (a folder with request.json: <unit>/roles/<n>,
+# or the unit test's <state>/<repo>/review/<id>) registers its request's guard role. A guarded session (node, pr, and every
+# role session) fails closed when the hook cannot be registered: it never runs unguarded. Any other kind is unknown and
+# registers nothing, so the S25/S36 tests' arbitrary state folders keep the argv they had.
 HOOK_KINDS = {"node": ("orchestrator", True), "pr": ("orchestrator", True), "issue": (None, False), "adopt": (None, False)}
 ROLE_KINDS = ("review", "roles")
 HOOK_MATCHER = "Bash|apply_patch"
@@ -723,15 +722,14 @@ def _kind(state_dir):
 
 def _guard_hook(state_dir, request):
     """(guard role of the hook, strict) when the session registers the guard hook, None when it registers none: node and pr
-    sessions run the orchestrator's guard, triage and adoption register the hook without a role (it allows), a role session
-    (request is not None) registers its guard role. strict says a missing adapter must refuse the session: node, pr, and a
-    role session under review; the S36 loop fixtures' roles/<n> folders are best-effort (their scratch plugin carries no
-    adapter)."""
+    sessions run the orchestrator's guard, triage and adoption register the hook without a role (it allows), and a role
+    session (request is not None) registers its guard role. strict says a missing adapter must refuse the session: node, pr,
+    and every role session, review and roles alike; neither is best-effort."""
     kind = _kind(state_dir)
     if kind in HOOK_KINDS:
         return HOOK_KINDS[kind]
     if kind in ROLE_KINDS and request is not None:
-        return request[1], kind != "roles"
+        return request[1], True
     return None
 
 
