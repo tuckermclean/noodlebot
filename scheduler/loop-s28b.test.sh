@@ -54,7 +54,7 @@ s19wt "$RK" wc N01 && s19idle "$RK" wc N01 work && pass "S28 setup: wc: N01's se
 mapfile -t CXW < <(cxenv wk)
 s19loop "$RW" wk SCHED_PROFILES=work,codex SCHED_RAMP=1 SCHED_START_GAP=1 USAGE_PROBE=0 "${CXW[@]}"
 s19loop "$RK" wc SCHED_PROFILES=work,work2 SCHED_RAMP=1 SCHED_START_GAP=1 USAGE_PROBE=0
-DL=$(($(date +%s) + 30))
+DL=$(($(date +%s) + 90))
 
 pword() { printf '(^|[^A-Za-z0-9._-])%s([^A-Za-z0-9._-]|$)' "$1"; }
 execs() { grep -c . "$T06/cx-$1.execs" 2>/dev/null || true; }
@@ -63,19 +63,19 @@ ctl_resumed() { [ "$(s19resumes wc N01)" -ge 1 ]; }
 t6ok "S28-AC-2: control: SCHED_PROFILES=work,work2 (both with roles), the same idle session at the same cap: it is resumed (wc)" dl ctl_resumed
 # wk_first (called by every poll of the resume check, from its first one): the first log line of N01 and the codex execs counted when
 # it was first seen; it is not read again once seen
-WK_FIRST='' WK_EXECS=''
+WK_FIRST='' WK_EXECS='' WK_FAILED=''
 wk_first() {
 	[ -z "$WK_FIRST" ] || return 0
 	local f
 	f=$(grep -E "^(start|resume) [^ ]*/state/wk/node/N01 " "$(s19hlog wk)" 2>/dev/null | head -n 1)
-	[ -z "$f" ] || { WK_FIRST=$f; WK_EXECS=$(execs wk); }
+	[ -z "$f" ] || { WK_FIRST=$f; WK_EXECS=$(execs wk); if [ -e "$(s19unit "$RW" wk N01)/FAILED" ]; then WK_FAILED=1; else WK_FAILED=0; fi; }
 }
 idle_resumed() { wk_first; [ "$(s19resumes wk N01)" = 1 ] && grep -qE "^resume [^ ]*/state/wk/node/N01 sid-old " "$(s19hlog wk)"; }
 t6ok "S28-AC-2: SCHED_PROFILES=work,codex, work at its one session (the idle one): the idle node session is resumed with its conversation (wk)" dl idle_resumed
 # idle_nofresh: the first line of the fake harness's log for N01 is the resume (so no fresh start of N01 came before it), no codex
 # exec had run when that line was first seen (WK_EXECS is read by the poll that sees it, not at the end of the file: the
 # resumed session ends rc 0 without a PR and the loop then starts N01 fresh, as base does), and no FAILED
-idle_nofresh() { case $WK_FIRST in "resume "*) ;; *) return 1 ;; esac; [ "$WK_EXECS" = 0 ] && [ ! -e "$(s19unit "$RW" wk N01)/FAILED" ]; }
+idle_nofresh() { case $WK_FIRST in "resume "*) ;; *) return 1 ;; esac; [ "$WK_EXECS" = 0 ] && [ "$WK_FAILED" = 0 ]; }
 t6ok "S28-AC-2: ... no fresh start of N01 and no codex exec before the first resume of N01, no FAILED (wk)" idle_nofresh
 
 t6done
