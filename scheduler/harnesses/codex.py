@@ -77,9 +77,57 @@ def capabilities():
     return list(CAPS) + (["role_sessions"] + ["role_session:%s" % r for r in roles] if roles else [])
 
 
+# S42-AC-4: role dispatch under Codex turns on only with the guard hooks available (the backend's plugin carries the adapter,
+# and the installed codex reports the hooks feature enabled) and the owner's routed roles (a version 2 policy and a catalog).
+# The feature probe runs once per process; every failure is False, so a Codex without hooks or the routed policy keeps S25
+# D1's answer (no role agents). The admission itself is capacity.py's lacks_roles and the router's "roles" need.
+_HOOKS = []   # the probe's answer, once per process: [True] or [False]
+
+
+def _hooks_available():
+    """S42-AC-4: True when this plugin carries the guard adapter and `codex features list` reports the hooks feature
+    enabled: a line whose whitespace-split first word is hooks, with no word removed, and whose last word is true. Probed
+    once per process; any exception, a non-zero exit or no such line is False (fail closed)."""
+    if _HOOKS:
+        return _HOOKS[0]
+    ok = False
+    if _adapter(PLUGIN) is not None:
+        import subprocess
+        try:
+            p = subprocess.run(["codex", "features", "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=20)
+            if p.returncode == 0:
+                for line in p.stdout.decode("utf-8", "replace").splitlines():
+                    words = line.split()
+                    if words and words[0] == "hooks" and "removed" not in words and words[-1] == "true":
+                        ok = True
+                        break
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+    _HOOKS.append(ok)
+    return ok
+
+
+def _routed_roles():
+    """S42-AC-4: True when role dispatch goes by role request under a valid version 2 policy and a catalog: the owner's
+    models.json parses as a JSON object whose "version" is the integer 2 (models.py's version_2) and catalog.json parses as
+    a JSON object. The configuration folder is the environment's HOME, else the user's; any read or parse error is False."""
+    conf = os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".config", "noodlebot")
+    try:
+        with open(os.path.join(conf, "models.json"), encoding="utf-8") as f:
+            policy = json.load(f)
+        with open(os.path.join(conf, "catalog.json"), encoding="utf-8") as f:
+            catalog = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (isinstance(policy, dict) and type(policy.get("version")) is int and policy["version"] == 2
+            and isinstance(catalog, dict))
+
+
 def roles_capable():
-    """No role agents: a node build's skill dispatches them, so the loop starts no such session under Codex (S25 D1)."""
-    return False
+    """S42-AC-4: role dispatch is on only when the guard hooks are available and the owner's version 2 policy and catalog
+    route roles; otherwise False (S25 D1: a node build's skill dispatches the role agents)."""
+    return _hooks_available() and _routed_roles()
 
 
 def small_capable():
