@@ -185,7 +185,7 @@ allow_case S42-AC-2 "no role (no --role, no NOODLEBOT_ROLE): a test-path write i
 f="$work/unmapped.json"; hook "$f" "$R" Read 'src/main.py'
 allow_case S42-AC-2 "an unmapped tool name is allowed, as claude_code.py allows it" "$f" --role tester
 
-f="$work/env-reviewer.json"; hook "$f" "$R" apply_patch "$p_src"
+f="$work/env-reviewer.json"; hook "$f" "$R" apply_patch "$p_test"
 run reviewer "$f"
 verdict S42-AC-2 "NOODLEBOT_ROLE=reviewer with no --role blocks a file write" block reviewer
 run reviewer "$f" --role tester
