@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | D03, S12, T05, M06, D31 | none | M |
+| now | D03, S12, T05, M06, D31 | D33 | M |
 
 **Owns:** the waits and necessary setup of the named checks in `scheduler/loop-s12.test.sh`, `scheduler/loop-t05*.test.sh`, `scheduler/loop.test.sh` and `scheduler/loop-m06-hold.test.sh`; environment isolation in `scheduler/loop-m06-hold.test.sh` and `scheduler/loop-s20.test.sh`; only the helpers those checks need in `scheduler/testdata/lib/`; the deferred-end re-fetch in `scheduler/loop.sh`; the diagnosis and run records in the PR.
 **Resolves:** #397
