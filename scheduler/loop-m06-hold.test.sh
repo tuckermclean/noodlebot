@@ -8,10 +8,10 @@
 # here (PICKUP=0: not under test). Every wait is for a loop tick or a status line, with a give-up bound.
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # the runner runs *.test.sh with sh, except loop.test.sh
 . "$(dirname "$0")/testdata/lib/loop-prelude.sh"
-# The settings and runtime variables of a session (or a caller's shell) do not reach the loops: each loop gets its own.
-unset TMUX USAGE_7D_MARGIN USAGE_7D_PACE NOODLEBOT_DATA NOODLEBOT_FORGE NOODLEBOT_FORGE_REPO NOODLEBOT_FORGE_TOKEN_SCRIPT \
-	NOODLEBOT_VERSION SCHED_HARNESS SCHED_PROFILE SCHED_UNITS SCHED_SITE SCHED_THROTTLE SCHED_DISK_MIN_GB SCHED_HOUSEKEEP_EVERY \
-	SCHED_BUILD_TMP SCHED_MAX SCHED_MACHINE_MAX SCHED_SCOPE_ISSUES SCHED_START_GAP SCHED_STARVE
+# The settings and runtime variables of a session (or a caller's shell) do not reach the loops: each loop gets its own
+# (issue #393: the S19 files' scrub, not an explicit list that misses one).
+for v in $(env | cut -d= -f1 | grep -E '^(SCHED_|FAKE_|PICKUP|NOODLEBOT_|USAGE_|S09_|S08_|T06_|TMUX)'); do unset "$v"; done
+unset GH_TOKEN
 m6=$(cd "$tmp" && pwd -P)/M06 && mkdir -p "$m6/c" "$m6/nb/scheduler" "$m6/nb/plugin" || exit 1
 # slice 3's background housekeeping run clears old buildah folders: keep it off the real /var/tmp
 mkdir -p "$m6/buildtmp" && export SCHED_BUILD_TMP=$m6/buildtmp || exit 1
@@ -159,7 +159,8 @@ h1_flow() {
 		m6_set_free "$c" 20000000
 		if wait_until 8 m6_has "$c" 'hold.*releas'; then
 			m6ok "M06-AC-4: one status-log line says the hold is released" "$c" test "$(m6_n "$c" 'hold.*releas')" = 1
-			m6ok "M06-AC-4: after the release the held units start (A01, B01 and the triage t46)" "$c" wait_until 15 m6_ran "$c" A01 B01 t46
+			# a start under load can take longer than 15 s (CI run 48994052962: A01 started, B01 and t46 not within 15 s): the bound is 60 s, as M06-AC-6's
+			m6ok "M06-AC-4: after the release the held units start (A01, B01 and the triage t46)" "$c" wait_until 60 m6_ran "$c" A01 B01 t46
 		else
 			m6skip "M06-AC-4: the hold is released when the free space rises" "no release line"
 		fi

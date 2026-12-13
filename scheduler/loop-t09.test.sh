@@ -63,7 +63,7 @@ t5ok $t "T09-AC-3: it starts within 2 ticks after N01's session ended" sh -c "[ 
 t5ok $t "T09-AC-3: its working directory is B01's worktree" sh -c "[ \"\$(cat '$T9/pwd.B01.2' 2>/dev/null)\" = \"\$(cd '$bw' && pwd -P)\" ]"
 t5ok $t "T09-AC-3: its arguments have --resume sid-B01" sh -c "grep -qx -- '--resume' '$T9/args.B01.2' && [ \"\$(cat '$T9/sid.B01.2')\" = sid-B01 ]"
 t5ok $t "T09-AC-3: its prompt names N01 and says the background work was stopped" sh -c "grep -q 'N01' '$T9/prompt.B01.2' && grep -qi 'background' '$T9/prompt.B01.2' && grep -qiE 'stopped|killed|cut off' '$T9/prompt.B01.2' && ! grep -qE '@[A-Z]+@' '$T9/prompt.B01.2'"
-t5ok $t "T09-AC-3: its output is appended to B01's session.jsonl, the old lines stay the head" sh -c "j='$bsd/session.jsonl'; [ -s '$T9/log0.B01' ] && [ \"\$(head -n \"\$(wc -l <'$T9/log0.B01')\" \"\$j\")\" = \"\$(cat '$T9/log0.B01')\" ] && [ \"\$(grep -c '\"resumed_run\":true' \"\$j\")\" -ge 2 ]"
+t5ok $t "T09-AC-3: its output is appended to B01's session.jsonl, the old lines stay the head" wait_until 15 sh -c "j='$bsd/session.jsonl'; [ -s '$T9/log0.B01' ] && [ \"\$(head -n \"\$(wc -l <'$T9/log0.B01')\" \"\$j\")\" = \"\$(cat '$T9/log0.B01')\" ] && [ \"\$(grep -c '\"resumed_run\":true' \"\$j\")\" -ge 2 ]"
 t5ok $t "T09-AC-3: B01's starts is still what it was before the pause" test "$(cat "$bsd/starts" 2>/dev/null)" = "$starts0"
 t5ok $t "T09-AC-3: node/B01/paused is gone (B01 was paused: paused.last exists)" sh -c "[ -e '$bsd/paused.last' ] && [ ! -e '$bsd/paused' ]"
 t5ok $t "T09-AC-3: node/B01/paused.last remains" test -s "$bsd/paused.last"

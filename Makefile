@@ -76,6 +76,7 @@ TESTS = \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
 	scheduler/loop-s20-bootstrap.test.sh \
+	scheduler/loop-s41.test.sh \
 	scheduler/report-s20.test.sh \
 	scheduler/report-m06.test.sh \
 	scheduler/status-s20.test.sh \
@@ -317,6 +318,9 @@ TESTS = \
 	scheduler/loop-s19-error2.test.sh \
 	scheduler/loop-s19-wait.test.sh \
 	scheduler/loop-s19-stranded.test.sh \
+	scheduler/loop-s38.test.sh \
+	scheduler/loop-s38b.test.sh \
+	scheduler/loop-s38c.test.sh \
 	scheduler/harness-s25.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
@@ -402,6 +406,7 @@ TESTS = \
 	scheduler/loop-independence-state.test.sh \
 	scheduler/loop-independence-scope.test.sh \
 	scheduler/loop-independence-preserve.test.sh \
+	scheduler/loop-d32-deferral.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 

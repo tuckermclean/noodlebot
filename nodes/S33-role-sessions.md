@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S32, R01, T06 | C05, S34, S36 | M |
+| now | S32, R01, T06 | C05, S34, S36, S42 | M |
 
 **Owns:** `scheduler/roles.py` (new: the in-session role request command, `start`, `wait` and `ladder`, and the request and
 result files under a session's `roles/` folder); in `scheduler/loop.sh`, serving role requests at each tick (the pick,
