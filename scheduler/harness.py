@@ -40,8 +40,10 @@ line on stderr, runs no command and exits 2 (S19's fresh restart then runs). Wit
 route.json's route when there is one, else the S23 argv.
 
   harness.py start <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>
+  harness.py start --read-only <worktree> <state-dir> <prompt> <system-prompt-file> <plugin>   (S16: read-only)
   harness.py resume <worktree> <state-dir> <session-id> <prompt>        (the state folder's backend; refused as above)
   harness.py exec-start|exec-resume <pidfile> <the arguments of start|resume>   (run-session.sh's pipeline, stage 1)
+  harness.py exec-start <pidfile> --read-only <the arguments of start>   (S16: read-only, the exec form)
   harness.py record <state-dir> fresh|append [<pidfile>]                             (run-session.sh's pipeline, stage 2)
   harness.py small-start <state-dir> <prompt-file>     (S09: one small-model, no-tools, one-turn session; exit code = its)
   harness.py small                                     (exit 0 and the small model's name when the backend has it; 1: not)
@@ -413,10 +415,32 @@ def profile():
     return name
 
 
-def start(worktree, state_dir, prompt, system_prompt, plugin):
+def _has_read_only_start(be):
+    """Whether the backend's start takes read_only (S16-AC-3): codex and the fake harness have none. Read from the code of
+    start, as events() reads its parameters."""
+    code = be.start.__code__
+    return "read_only" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
+
+
+def _refuse_read_only(be):
+    """A read-only start on a backend without one: one line on stderr and exit 2, nothing started."""
+    sys.stderr.write("harness.py: the %s harness has no read-only start (--read-only)\n" % be.NAME)
+    return 2
+
+
+def _read_only_arg(a):
+    """(True, the arguments after it) when a begins with --read-only, the first argument of start and of its exec form."""
+    return (True, a[1:]) if a[:1] == ["--read-only"] else (False, a)
+
+
+def start(worktree, state_dir, prompt, system_prompt, plugin, read_only=False):
     _scrub_env()
     be = backend(check=True)
+    if read_only and not _has_read_only_start(be):
+        return _refuse_read_only(be)
     kw = _session_kwargs(be, state_dir)   # S26 Changes 8, before _codex_profile names codex for the profile's name and file
+    if read_only:
+        kw["read_only"] = True
     _copy_route(state_dir)   # S32: the conversation that starts now is on this start's route (none when it has none)
     with _codex_profile(_names_codex(be)):
         return be.start(worktree, state_dir, prompt, system_prompt, plugin, **kw)
@@ -543,13 +567,15 @@ def main(argv):
     if not argv:
         return _usage()
     op, a = argv[0], argv[1:]
-    if op == "start" and len(a) == 5:
-        try:
-            with open(a[3]) as f:
-                system_prompt = f.read().rstrip("\n")
-        except OSError:
-            system_prompt = ""   # as $(cat missing-file) was: an empty system prompt
-        return int(start(a[0], a[1], a[2], system_prompt, a[4]))
+    if op == "start" and len(a) in (5, 6):
+        read_only, a = _read_only_arg(a)   # S16-AC-3: --read-only first
+        if len(a) == 5:
+            try:
+                with open(a[3]) as f:
+                    system_prompt = f.read().rstrip("\n")
+            except OSError:
+                system_prompt = ""   # as $(cat missing-file) was: an empty system prompt
+            return int(start(a[0], a[1], a[2], system_prompt, a[4], read_only=read_only))
     if op in ("exec-start", "exec-resume") and len(a) >= 2:
         # run-session.sh runs the session as `exec-X ... | record ...`, so that the agent CLI is a direct child of the
         # script: a backend with command() gets exec'd (this process becomes the agent), another one runs in-process
@@ -559,10 +585,13 @@ def main(argv):
         else:
             be = backend(check=True)
         real = op[5:]
+        read_only, a = _read_only_arg(a) if real == "start" else (False, a)   # S16-AC-3: --read-only first
+        if read_only and not _has_read_only_start(be):
+            return _refuse_read_only(be)
         if not hasattr(be, "command"):
             if real == "resume" and len(a) == 4:   # the folder's backend resumes here (its refusals are resume()'s)
                 return int(resume(*a))
-            return main([real] + a)
+            return main([real] + (["--read-only"] if read_only else []) + a)
         state = a[1] if len(a) > 1 else ""   # the state folder (S32: its route); a malformed call reaches the backend as before
         if real == "resume":   # S32: a resume on another route than the conversation's runs no command
             msg = route_refusal(state)
@@ -573,6 +602,8 @@ def main(argv):
         _scrub_env()
         on = _names_codex(be)
         kw = _session_kwargs(be, state)   # S26 Changes 8 (S32: the route first): the session's model and effort, before codex
+        if read_only:
+            kw["read_only"] = True   # S16-AC-3
         with _codex_profile(on) as saved:
             argv, env, cwd = be.command(real, *a, **kw)
         if on and env is not None:   # the child keeps the caller's SCHED_PROFILE, not the codex name command() saw
