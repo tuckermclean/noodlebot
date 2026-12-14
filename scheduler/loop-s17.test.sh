@@ -97,6 +97,8 @@ C21=$(s17branch main feat/p21 feature.txt 'change for 21' 'add p21')
 C22=$(s17branch main feat/p22 deps.txt 'bump dep' 'bump dep')
 C31=$(s17branch mv feat/p31 feature.txt 'change for 31' 'add p31')
 C32=$(s17commit mv feat/p31 second.txt 'second for 31' 'add second')
+# the mv world's PR starts at C31: s17commit pushed C32, so put the branch ref back (the fake claude moves it to C32 during the session)
+git -C "$S17/mv/forge/repo.git" update-ref refs/heads/feat/p31 "$C31"
 C41=$(s17branch pol feat/p41 feature.txt 'change for 41' 'add p41')
 [ -n "$C21" ] && [ -n "$C22" ] && [ -n "$C31" ] && [ -n "$C32" ] && [ -n "$C41" ] || { echo "FAIL: setup: branch commits"; exit 1; }
 
