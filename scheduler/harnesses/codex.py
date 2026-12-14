@@ -18,8 +18,9 @@ import _thread
 
 NAME = "codex"
 CAPS = ["resume", "usage"]
-# S36: the guard roles a role session may run under Codex, one per line in codex-roles (next to this file; empty while S29's
-# recorded run qualifies no role; a missing file names none). PLUGIN is the plugin a resume reads a role agent from: a resume
+# S36: the guard roles a role session may run under Codex, one per line in codex-roles (next to this file; S42's recorded
+# real Codex runs prove the blocks, and the shipped file names tester, implementer and reviewer; a missing file names none).
+# PLUGIN is the plugin a resume reads a role agent from: a resume
 # is given no plugin dir, so it uses the plugin next to this scheduler, as claude_code.py's resume does.
 ROLE_GUARDS = ("tester", "implementer", "reviewer")
 CODEX_ROLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-roles")
