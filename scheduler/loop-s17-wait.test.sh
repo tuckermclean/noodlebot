@@ -64,6 +64,8 @@ batch_ready() {
 }
 
 for w in se sexp live one th pause; do s17new "$w" || { echo "FAIL: setup: $w run"; exit 1; }; done
+# no S12 units in these worlds: their review PRs share numbers with loop-s17.test.sh and with each other (the S12 scope is asserted in loop-s17.test.sh's main world)
+for w in se sexp live one th pause; do rm -f "$S17/$w/home/.config/noodlebot/units"; done
 C11=$(s17branch se feat/p16 p16.txt 'p16' 'add p16')
 C21=$(s17branch one feat/p21 p21.txt 'p21' 'add p21')
 C22=$(s17branch one feat/p22 p22.txt 'p22' 'add p22')

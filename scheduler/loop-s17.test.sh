@@ -120,6 +120,8 @@ s17loop pol SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
 # home 7, plus issue #5); sc0 with the setting absent (both home issues 5 and 7)
 s17new sc1 || { echo "FAIL: setup: sc1 run"; exit 1; }
 s17new sc0 || { echo "FAIL: setup: sc0 run"; exit 1; }
+# no S12 units in sc1/sc0: they review PRs 5/7 concurrently and with loop-s17-wait.test.sh; the S12 scope is asserted in main
+rm -f "$S17/sc1/home/.config/noodlebot/units" "$S17/sc0/home/.config/noodlebot/units"
 C5=$(s17branch sc1 spec/triage-5-x spec5.txt 'spec 5' 'spec 5')
 C7=$(s17branch sc1 spec/triage-7-x spec7.txt 'spec 7' 'spec 7')
 C05=$(s17branch sc0 spec/triage-5-x spec5.txt 'spec 5' 'spec 5')
