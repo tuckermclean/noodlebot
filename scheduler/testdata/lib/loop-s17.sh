@@ -547,3 +547,19 @@ json.dump(prs, open(p + ".tmp", "w", encoding="utf-8"))
 os.replace(p + ".tmp", p)
 PY
 }
+
+# s17review_one TAG PR SHA LOGIN [STATE]: exactly one review of PR at SHA by LOGIN (and STATE), matching the helper's documented meaning
+s17review_one() {
+	python3 -I - "$S17/$1/forge/reviews.json" "$2" "$3" "$4" "${5:-}" <<'PY'
+import json, sys
+path, n, sha, login, state = sys.argv[1:6]
+try:
+    d = json.load(open(path, encoding="utf-8"))
+except OSError:
+    d = {}
+rs = [r for r in d.get(str(n), []) if r.get("commit") == sha]
+ok = (len(rs) == 1 and (rs[0].get("author") or {}).get("login") == login
+      and (not state or rs[0].get("state") == state))
+sys.exit(0 if ok else 1)
+PY
+}
