@@ -439,3 +439,76 @@ s17okw() {
 		if "$@"; then pass "$name"; else s17fail "$t" "$name"; fi
 	fi
 }
+# --- Slice 2 helpers (added) ---
+# s17issue <tag> <n>: add open issue n labelled noodlebot by the owner o to the world (a triage unit).
+s17issue() {
+	python3 -I - "$S17/$1/forge" "$2" <<'PY'
+import json, sys
+f, n = sys.argv[1], int(sys.argv[2])
+def load(name, empty):
+    try:
+        return json.load(open(f + "/" + name + ".json"))
+    except OSError:
+        return empty
+iss = [i for i in load("issues", []) if i.get("number") != n]
+iss.append({"number": n, "title": "issue %d" % n, "body": "x", "state": "open", "labels": ["noodlebot"], "is_pr": False,
+            "author": {"login": "o", "is_bot": False, "is_owner": True}, "created_at": "2026-06-01T10:00:00Z"})
+ev = load("events", {})
+ev[str(n)] = [{"event": "labeled", "label": "noodlebot", "actor": "o", "created_at": "2026-11-30T08:00:00Z"}]
+json.dump(iss, open(f + "/issues.json", "w"))
+json.dump(ev, open(f + "/events.json", "w"))
+PY
+}
+# s17node <tag> <id> <issue>: a ready node <id> (Resolves #issue) in docs/graph.yaml on main, pushed to the world's forge.
+s17node() {
+	local t=$1 id=$2 iss=$3 d=$S17/$1 w=$S17/$1/work
+	mkdir -p "$w/nodes" || return 1
+	printf '# %s - pause-node\n\n| Track | Deps | Unlocks | Size |\n|---|---|---|---|\n| now | none | none | S |\n\n**Owns:** nothing\n\n**Resolves:** #%s\n\n## Purpose\nx\n' "$id" "$iss" >"$w/nodes/$id-pause-node.md" || return 1
+	printf 'nodes:\n  - {id: %s, name: pause-node, deps: []}\n' "$id" >"$w/docs/graph.yaml" || return 1
+	git -C "$w" add -A && git -C "$w" -c user.name=t -c user.email=t@t commit -q -m "node $id" &&
+		git -C "$w" push -q "$d/forge/repo.git" main
+}
+# s17gate_reviewer <tag>: rename the run's reviewer.py to reviewer-inner.py and write a wrapper that logs every call's
+# argv to <tag>/pass.log ("candidates-start", "candidates-end", "prepare N", ...) and holds the first candidates call
+# until <tag>/pass.gate exists.
+s17gate_reviewer() {
+	local d=$S17/$1
+	mv "$d/nb/scheduler/reviewer.py" "$d/nb/scheduler/reviewer-inner.py" || return 1
+	cat >"$d/nb/scheduler/reviewer.py" <<'PY'
+import os, subprocess, sys, time
+here = os.path.dirname(os.path.realpath(__file__))
+a = sys.argv[1:]
+base = os.path.dirname(os.environ.get("S17_FORGE", "")) if os.environ.get("S17_FORGE") else ""
+log = os.path.join(base, "pass.log") if base else ""
+gate = os.path.join(base, "pass.gate") if base else ""
+def rec(s):
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(s + "\n")
+if a[:1] == ["candidates"]:
+    rec("candidates-start")
+    if base:
+        try:
+            fd = os.open(gate + ".claimed", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            first = True
+        except FileExistsError:
+            first = False
+        if first:
+            t = 0
+            while not os.path.exists(gate) and t < 600:
+                time.sleep(0.1)
+                t += 1
+    p = subprocess.run([sys.executable, "-I", os.path.join(here, "reviewer-inner.py")] + a,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sys.stdout.buffer.write(p.stdout)
+    sys.stdout.buffer.flush()
+    sys.stderr.buffer.write(p.stderr)
+    sys.stderr.buffer.flush()
+    rec("candidates-end")
+    sys.exit(p.returncode)
+rec(" ".join(a[:2]))
+p = subprocess.run([sys.executable, "-I", os.path.join(here, "reviewer-inner.py")] + a)
+sys.exit(p.returncode)
+PY
+}

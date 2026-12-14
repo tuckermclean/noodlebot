@@ -116,6 +116,26 @@ s17policy pol "$src/testdata/models/valid-distinct.json"
 s17loop main SCHED_RAMP=1 SCHED_REVIEW_SETTLE=1
 s17loop mv SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1 S17_MODE=moved S17_PR=31 S17_HEAD_BRANCH=feat/p31 S17_NEWSHA="$C32"
 s17loop pol SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
+# --- Slice 2: S17-AC-7 work scope (added lines): sc1 with SCHED_SCOPE_ISSUES=5 (spec/triage-5-x home 5, spec/triage-7-x
+# home 7, plus issue #5); sc0 with the setting absent (both home issues 5 and 7)
+s17new sc1 || { echo "FAIL: setup: sc1 run"; exit 1; }
+s17new sc0 || { echo "FAIL: setup: sc0 run"; exit 1; }
+C5=$(s17branch sc1 spec/triage-5-x spec5.txt 'spec 5' 'spec 5')
+C7=$(s17branch sc1 spec/triage-7-x spec7.txt 'spec 7' 'spec 7')
+C05=$(s17branch sc0 spec/triage-5-x spec5.txt 'spec 5' 'spec 5')
+C07=$(s17branch sc0 spec/triage-7-x spec7.txt 'spec 7' 'spec 7')
+[ -n "$C5" ] && [ -n "$C7" ] && [ -n "$C05" ] && [ -n "$C07" ] || { echo "FAIL: setup: scope branch commits"; exit 1; }
+s17pr sc1 5 spec/triage-5-x "$C5" "$S17_BOT" 1
+s17pr sc1 7 spec/triage-7-x "$C7" "$S17_BOT" 1
+s17ci sc1 8501 spec/triage-5-x "$C5"
+s17ci sc1 8502 spec/triage-7-x "$C7"
+s17issue sc1 5 || { echo "FAIL: setup: sc1 issue"; exit 1; }
+s17pr sc0 5 spec/triage-5-x "$C05" "$S17_BOT" 1
+s17pr sc0 7 spec/triage-7-x "$C07" "$S17_BOT" 1
+s17ci sc0 8503 spec/triage-5-x "$C05"
+s17ci sc0 8504 spec/triage-7-x "$C07"
+s17loop sc1 SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1 SCHED_SCOPE_ISSUES=5
+s17loop sc0 SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
 
 echo "== S17-AC-1: the review step, session, post and evidence (main)"
 s17okw main "S17-AC-1: a bot PR at a settled CI-finished head starts one review session (the fake claude is called)" 12 s17called main 1
@@ -153,4 +173,24 @@ s17ok pol "S17-AC-8: its environment has no CLAUDE_CODE_SUBAGENT_MODEL" s17unset
 s17stop main
 s17stop mv
 s17stop pol
+
+# --- Slice 2: S17-AC-7 work scope checks (added lines)
+scope_line_n() { local n; n=$(grep -cE -- 'review/7.*scope holds' "$(s17log "$1")" 2>/dev/null || true); echo "${n:-0}"; }
+sc1_held_ok() {
+	[ ! -e "$(s17state sc1)/review/7" ] && [ "$(s17review_n sc1 7)" = 0 ] &&
+		[ "$(s17rev_n sc1 prepare)" = 1 ] && [ "$(s17rev_n sc1 candidates)" -ge 1 ] &&
+		[ "$(scope_line_n sc1)" = 1 ]
+}
+both_sc0() { s17review_one sc0 5 "$C05" "$S17_REV" APPROVED && s17review_one sc0 7 "$C07" "$S17_REV" APPROVED; }
+echo "== S17-AC-7: the work scope (SCHED_SCOPE_ISSUES)"
+s17okw sc1 "S17-AC-7 setup: the PR whose home issue 5 is in SCHED_SCOPE_ISSUES=5 is reviewed" 15 s17review_one sc1 5 "$C5" "$S17_REV" APPROVED
+s17okw sc1 "S17-AC-7 setup: the triage of issue 5 (in scope) still starts (the scope does not stop other in-scope units)" 10 grep -qE 'started triage of #5' "$(s17log sc1)"
+s17ticks 2 sc1 || fail "S17-AC-7 setup: sc1 loop ran 2 more ticks"
+s17ok sc1 "S17-AC-7: a PR whose home issue (spec/triage-7-x -> 7) is not in SCHED_SCOPE_ISSUES=5 gets no review session and nothing posted" sc1_held_ok
+s17ok sc1 "S17-AC-7: one status-log line says the scope holds its review unit (review/7)" test "$(scope_line_n sc1)" = 1
+s17okw sc0 "S17-AC-7: with SCHED_SCOPE_ISSUES absent both PRs (home issues 5 and 7) are reviewed" 15 both_sc0
+s17ok sc0 "S17-AC-7: with SCHED_SCOPE_ISSUES absent both PRs are reviewed once each (two prepare calls, two sessions)" test "$(s17rev_n sc0 prepare)" = 2 -a "$(s17called sc0)" = 2
+s17ok sc0 "S17-AC-7: with SCHED_SCOPE_ISSUES absent no status-log line says the scope holds a review" test -z "$(grep -E 'scope holds' "$(s17log sc0)" 2>/dev/null)"
+s17stop sc1
+s17stop sc0
 loop_end
