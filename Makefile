@@ -72,6 +72,7 @@ TESTS = \
 	scheduler/router-s32.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
+	scheduler/loop-s17.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \

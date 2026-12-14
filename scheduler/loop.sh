@@ -18,6 +18,15 @@
 # every M >= 0 caps, and 0 holds every reviewer-started set from the first round. After M feedback sessions on a PR started by the reviewer
 # alone (feedback/<N>.rounds), its later reviews wait for an owner item (feedback/<N>.held). A SCHED_REVIEW_ROUNDS that is not a
 # non-negative integer uses 3, and the status log names it once per value. Without the file nothing changes.
+# The review step (S17): with ~/.config/noodlebot/reviewer-token and a non-empty ~/.config/noodlebot/reviewer-login and no
+# $NOODLEBOT_DATA/state/review.stop, each tick starts one background pass unless one still runs (a lock under state/<name>/review/).
+# The pass runs reviewer.py candidates with --settle SCHED_REVIEW_SETTLE (default 600) and --bot-login from the first line of
+# ~/.config/noodlebot/login when it is non-empty, takes the first eligible PR in PR number order, runs reviewer.py prepare, and
+# lists the unit review/<N> with the waiting units (started through the queue or directly, with the throttle's hold). The
+# review session starts read-only (SCHED_READ_ONLY=1; run-session.sh passes --read-only and exports no NOODLEBOT_FORGE* or token),
+# with the model role final_reviewer (S23). Its end copies the session log into the job folder review/<N>/<sha>/ and, when the
+# job has review.json, posts it with reviewer.py post in a process of its own under the reviewer profile and token script; the
+# running-sessions scan reads review/*/session.pid too.
 #   tmux new -d -s sched ~/gitrepos/noodlebot/scheduler/loop.sh [owner/name]   (default tuckermclean/themonolith)
 # One loop per repository, each with its own lock, state and status issue.
 #   touch ~/STOP          (every loop exits within seconds; running sessions keep going)
@@ -1598,6 +1607,7 @@ ended_body() {
 	if [ "$(basename "$(dirname "$d")")" = issue ]; then triage_ended "$d" "$saw" "$rc"; return; fi
 	if [ "$(basename "$(dirname "$d")")" = pr ]; then update_ended "$d" "$saw" "$rc"; return; fi
 	if [ "$(basename "$(dirname "$d")")" = adopt ]; then adopt_ended "$d" "$saw" "$rc"; return; fi
+	if [ "$(basename "$(dirname "$d")")" = review ]; then review_ended "$d" "$saw" "$rc"; return; fi
 	if [ -e "$d/FAILED" ]; then record_stop "$d" "$rc"; say "$saw; session $id ended (rc $rc)$oo, held by FAILED"
 	elif [ -e "$d/QUESTION.md" ]; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) with QUESTION.md"
 	elif [ -e "$d/WAITING-PR" ]; then rm -f "$d/stopped"; say "$saw; session $id ended (rc $rc) waiting for spec PR #$(cat "$d/WAITING-PR")"
@@ -2289,7 +2299,10 @@ launch() {
 	# 9>&-: the session must not hold the loop's lock.
 	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (role_env; rk is set only under route_on)
 	role_env "$2" "$rk"
-	env ${lprof:+SCHED_PROFILE=$lprof} "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
+	# S17: a review session (state/review/<N>) starts read-only
+	local -a ro=()
+	case $2 in "$state"/review/*) ro=(SCHED_READ_ONLY=1) ;; esac
+	env ${lprof:+SCHED_PROFILE=$lprof} "${ro[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
 	pid=$! node=${3##* }
 	echo "$pid" >"$2/session.pid"
 	set_starts "$2" $(($(starts_of "$2") + 1))
@@ -4013,6 +4026,7 @@ start_turn() {
 	triage) start_triage "$a" "$2" && live+=("$pid $a") && triaging=$a ;;
 	update) start_update "$a" "$b" "$c" "$d" "$2" "$e" && live+=("$pid $a") && { [ -n "$e" ] || triaging=$a; } ;;
 	adopt) start_adopt "$a" "$2" && live+=("$pid $state/adopt/$a") && triaging=adopt-$a ;;
+	review) start_review "$a" "$b" "$c" "$d" "$2" ;;
 	node) start_node "$a" "$b" "$2" "$c" && started[$a]=1 ;;   # started: tick's, for the RELEASE lines
 	resume) resume_idle "$2" "$a" ;;
 	fbnode) start_feedback node "$a" "$b" "$c" "$2" ;;
@@ -4171,6 +4185,130 @@ tick() {
 	if [ -n "$psync_saw" ] && [ "$psync_done" = 0 ]; then prio_pull "$psync_saw"; fi
 	[ "$listed" = 1 ] || rm -f "$state/waiting.json"
 }
+# --- S17: the review step
+# review_on: 0 when the review step may run: the reviewer token script and a non-empty reviewer login exist, and the pause file
+# $NOODLEBOT_DATA/state/review.stop (the runtime root's state folder) is absent.
+review_on() {
+	local l=''
+	[ ! -e "$root/state/review.stop" ] || return 1
+	[ -f "$HOME/.config/noodlebot/reviewer-token" ] || return 1
+	{ IFS= read -r l <"$HOME/.config/noodlebot/reviewer-login"; } 2>/dev/null
+	l=${l%"${l##*[![:space:]]}"}
+	[ -n "$l" ]
+}
+# review_bot_login: the first line of ~/.config/noodlebot/login, trailing blanks and the CR trimmed (empty when none).
+review_bot_login() {
+	local l=''
+	{ IFS= read -r l <"$HOME/.config/noodlebot/login"; } 2>/dev/null
+	l=${l%"${l##*[![:space:]]}"}
+	printf '%s' "$l"
+}
+# review_settle: SCHED_REVIEW_SETTLE (a non-negative integer; unset, empty or malformed: 600).
+review_settle() {
+	local s=${SCHED_REVIEW_SETTLE:-600}
+	case $s in '' | *[!0-9]*) s=600 ;; esac
+	printf '%s' "$s"
+}
+# review_launch: start one background review pass unless one still runs (rv_pid, and a non-blocking flock on
+# state/<name>/review/pass.lock for a restarted loop or another process). The pass runs reviewer.py candidates with --settle
+# and --bot-login (when the bot login is known), takes the first eligible PR in PR number order, skips a head already
+# prepared or a live review session, runs reviewer.py prepare and writes the pending unit (N, sha, job, worktree) for
+# review_tick. All reviewer.py calls carry the reviewer profile and its token script in their own environment; failures go
+# to state/<name>/review.log and start nothing.
+rv_pid='' rv_pre='' rv_n=0
+review_launch() {
+	review_on || return 0
+	if [ -n "$rv_pid" ]; then
+		kill -0 "$rv_pid" 2>/dev/null && return 0
+		wait "$rv_pid" 2>/dev/null; rv_pid=''
+	fi
+	mkdir -p "$state/review" || return 0
+	local blogin settle
+	blogin=$(review_bot_login); settle=$(review_settle)
+	rv_n=$((rv_n + 1)); rv_pre=$state/review/pass.$$.$rv_n
+	(
+		exec 9>"$state/review/pass.lock" || exit 0
+		flock -n 9 || exit 0
+		[ -e "$state/review/pending" ] && exit 0
+		out= n= sha= job= wt= rp=
+		ba=(); [ -z "$blogin" ] || ba=(--bot-login "$blogin")
+		out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
+			python3 -I "$here/reviewer.py" candidates --repo "$repo" --state "$state" --settle "$settle" "${ba[@]}" \
+			2>>"$state/review.log") || exit 0
+		IFS=$'\t' read -r n sha _ < <(printf '%s\n' "$out" | awk -F'\t' '$3 == "eligible" { print $1 "\t" $2 "\t" $3; exit }')
+		[ -n "${n:-}" ] && [ -n "${sha:-}" ] || exit 0
+		[ -e "$state/review/$n/$sha" ] && exit 0
+		if [ -e "$state/review/$n/session.pid" ]; then
+			rp=$(cat "$state/review/$n/session.pid" 2>/dev/null)
+			if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then exit 0; fi
+		fi
+		out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
+			python3 -I "$here/reviewer.py" prepare "$n" --repo "$repo" --state "$state" --settle "$settle" "${ba[@]}" \
+			2>>"$state/review.log") || exit 0
+		job=$(printf '%s\n' "$out" | sed -n 1p)
+		wt=$(printf '%s\n' "$out" | sed -n 2p)
+		[ -n "$job" ] && [ -n "$wt" ] || exit 0
+		printf '%s\t%s\t%s\t%s\n' "$n" "$sha" "$job" "$wt" >"$state/review/pending.tmp.$$" &&
+			mv -f "$state/review/pending.tmp.$$" "$state/review/pending"
+	) 9>&- &
+	rv_pid=$!
+}
+# start_review <N> <sha> <job> <wt> <saw>: start the review session of PR N at sha in the unit state/review/<N>, read-only
+# (launch adds SCHED_READ_ONLY=1 for that folder) and with the model role final_reviewer (S23; run-session.sh gives the
+# policy variables only when models.json exists). Writes <unit>/sha for the end, clears the pending unit and logs the
+# start line with the queue's turn note.
+start_review() {
+	local n=$1 sha=$2 job=$3 wt=$4 saw=$5 d=$state/review/$1 prompt
+	[ -f "$job/prompt.md" ] || { note "$saw; review/$n: no prompt.md; not started"; return 1; }
+	prompt=$(cat "$job/prompt.md") || return 1
+	mkdir -p "$d" || return 1
+	printf '%s\n' "$sha" >"$d/sha.tmp" && mv -f "$d/sha.tmp" "$d/sha" || return 1
+	launch "$wt" "$d" "$prompt" final_reviewer || return 1
+	rm -f "$state/review/pending"
+	live+=("$pid review/$n")
+	say "$saw; started review/$n (PR #$n at $sha) in $wt, pid $pid, start $(starts_of "$d") of 2${lnote:+, $lnote}${turn_note:+; $turn_note}"
+}
+# review_ended <dir> <saw> <rc>: a review session (state/review/<N>) is gone. Its session log goes into the job folder
+# review/<N>/<sha>/ as evidence; when the job holds review.json it is posted at that head with reviewer.py post in a process
+# of its own (reviewer profile and token script in that process's environment, never the session's). A head that moved is
+# recorded by post as `head moved`, and a later pass reviews the new head.
+review_ended() {
+	local d=$1 saw=$2 rc=$3 n sha job out prc
+	n=$(basename "$d")
+	sha=$(cat "$d/sha" 2>/dev/null)
+	[ -n "$sha" ] || { say "$saw; review/$n ended (rc $rc) with no head recorded"; return; }
+	job=$d/$sha
+	if [ -d "$job" ]; then
+		[ ! -f "$d/session.jsonl" ] || cp -f "$d/session.jsonl" "$job/session.jsonl" 2>/dev/null
+		[ ! -f "$d/session.stderr" ] || cp -f "$d/session.stderr" "$job/session.stderr" 2>/dev/null
+		[ ! -f "$d/events.jsonl" ] || cp -f "$d/events.jsonl" "$job/events.jsonl" 2>/dev/null
+	fi
+	if [ -d "$job" ] && [ -f "$job/review.json" ]; then
+		out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
+			python3 -I "$here/reviewer.py" post "$n" "$sha" --repo "$repo" --state "$state" 2>>"$state/review.log"); prc=$?
+		if [ "$prc" = 0 ]; then say "$saw; review of PR #$n at $sha: ${out:-posted}"
+		else say "$saw; review of PR #$n at $sha: reviewer.py post failed (exit $prc; see review.log)"; fi
+	else
+		say "$saw; review of PR #$n at $sha ended (rc $rc) with no review.json; nothing posted"
+	fi
+}
+# review_tick <saw>: launch the tick's pass and take the pending review unit (from review_launch) into the start machinery:
+# want (the queue, SCHED_RAMP=1) or a direct start when the throttle and holds are open.
+review_tick() {
+	local saw=$1 n sha job wt
+	review_launch
+	review_on || return 0
+	[ -f "$state/review/pending" ] || return 0
+	IFS=$'\t' read -r n sha job wt <"$state/review/pending" || return 0
+	[[ ${n:-} =~ ^[0-9]+$ ]] && [ -n "${sha:-}" ] && [ -n "${job:-}" ] && [ -n "${wt:-}" ] || return 0
+	if [ "$ramp" = 1 ]; then
+		want "review/$n" review - "$state/review/$n" "review|$n|$sha|$job|$wt"
+	elif [ "$starthold" != 1 ] && [ "$pol_hold" != 1 ] && ! full; then
+		start_review "$n" "$sha" "$job" "$wt" "$saw"
+	fi
+	return 0
+}
+
 # spec_scope <saw>: a node waiting (WAITING-PR, no session) on an OPEN spec PR is checked against the spec files, once per
 # head commit (SPEC-PR-CHECKED holds "<PR> <head>"; release-markers.sh removes it). A PR that changes other files gets
 # SPEC-PR-SCOPE next to WAITING-PR: ready.py then resumes the node and start_node releases it with the paths. A repeat
@@ -4361,10 +4499,11 @@ tick_run() {
 
 	# Running sessions: recorded in pid files, so this works after a restart too.
 	live=()
-	for f in "$state"/node/*/session.pid "$state"/issue/*/session.pid "$state"/pr/*/session.pid "$state"/adopt/*/session.pid; do
+	for f in "$state"/node/*/session.pid "$state"/issue/*/session.pid "$state"/pr/*/session.pid "$state"/adopt/*/session.pid "$state"/review/*/session.pid; do
 		[ -e "$f" ] || continue
 		id=$(basename "$(dirname "$f")") p=$(cat "$f")
 		[[ $f == */adopt/* ]] && id=$(dirname "$f")   # an adoption unit is found by its state folder
+		[[ $f == */review/* ]] && id=$(dirname "$f")   # a review unit too (S17)
 		if alive "$p" "$id"; then
 			[[ $f == */node/* ]] && stop_done "$(dirname "$f")" "$p" "$saw" && continue
 			# S19-AC-11 (Change 12): with profiles or a route (S32), a unit session stuck before its work (no start event, or a hang) is stopped as infrastructure
@@ -4451,6 +4590,7 @@ tick_run() {
 	resume_idle "$saw"
 	# with the queue on, the start hold does not stop units waiting: it only stops the asking
 	full() { { [ "$starthold" = 1 ] && [ "$ramp" != 1 ]; } || { [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; }; }
+	review_tick "$saw"   # S17: one background review pass when its credentials are there, and a prepared review unit
 
 	# Issues the owner labelled `noodlebot`: one triage at a time, alongside the nodes.
 	local n inext_failed=0
@@ -4693,6 +4833,7 @@ tick_run() {
 		for e in "${live[@]}"; do
 			k=${e#* }
 			if [[ $k == "$state"/adopt/* ]]; then k="adopt/${k##*/}"
+			elif [[ $k == "$state"/review/* ]]; then k="review/${k##*/}"
 			elif [ -d "$state/pr/$k" ] && [ ! -d "$state/node/$k" ]; then k="PR #$k"
 			elif [ -d "$state/issue/$k" ] && [ ! -d "$state/node/$k" ]; then k="#$k"; fi
 			l+=("$k (pid ${e%% *})")

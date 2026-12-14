@@ -8,7 +8,7 @@ record DATA/state/starts.json. All reads and writes happen under an exclusive fl
 DATA/state/starts.lock, and files are replaced atomically, so two loops asking at once get one turn.
 
   list      read this loop's waiting units on stdin, one "<key> <kind> <size> <since-epoch>" per line
-            (kind: triage|update|followup|resumed|adopt|fresh; size: S|M|L|-), store them with --tick, and
+            (kind: triage|update|followup|resumed|adopt|review|fresh; size: S|M|L|-), store them with --tick, and
             clear this loop's give-backs. Lines that do not have four fields or a numeric since are ignored.
             A since that is a number but not finite (inf, nan) is an error: list exits 1 and removes this
             loop's waiting list, so the loop is left out (an ask from it gets no turn) until its next good list.
@@ -27,7 +27,7 @@ DATA/state/starts.lock, and files are replaced atomically, so two loops asking a
 
 The machine budget SCHED_MACHINE_MAX (a positive number; unset, empty, 0 or anything else: no budget): ask and took,
 under the same lock as the start record, count the sessions running on the machine. A session is a
-DATA/state/*/{node,issue,pr,adopt}/*/session.pid whose pid is a live process with run-session.sh in its command line
+DATA/state/*/{node,issue,pr,adopt,review}/*/session.pid whose pid is a live process with run-session.sh in its command line
 (any repository); the last start in starts.json counts as one more while it is within the gap and its unit has no
 session.pid yet (the session is about to start); so does every earlier start of the prev chain still within the
 gap (so a granted start counts as pending only with a gap above 0; a --gap or SCHED_START_GAP of 0 turns it off).
@@ -48,7 +48,7 @@ machine" on stderr and exits 3.
             that exists), so it works on a read-only state folder.
 
 Order: units that waited more than the starvation limit (--starve, SCHED_STARVE, 21600 s) first, the
-longest waiting first; then triage/update/followup/resumed; then fresh S, M, L (no Size counts as L);
+longest waiting first; then triage/update/followup/resumed/adopt/review; then fresh S, M, L (no Size counts as L);
 within a group the longest waiting first; ties by repository name, then the loop's own order.
 The gap is --gap, else SCHED_START_GAP, else the largest tick among the live loops. A loop is live when
 its state/NAME/heartbeat is less than three of its ticks old; stale loops and loops with a missing or
@@ -64,7 +64,7 @@ import os
 import sys
 import time
 
-SMALL = ("triage", "update", "followup", "resumed", "adopt")
+SMALL = ("triage", "update", "followup", "resumed", "adopt", "review")
 GROUP = {"S": 1, "M": 2, "L": 3}
 
 
@@ -281,13 +281,15 @@ def fmt_n(x):
 
 
 def unit_dir(key):
-    """KEY -> (kind folder, name): ID node/ID, #N issue/N, PR#N pr/N, adopt-K adopt/K."""
+    """KEY -> (kind folder, name): ID node/ID, #N issue/N, PR#N pr/N, adopt-K adopt/K, review/N review/N."""
     if key.startswith("PR#"):
         return ("pr", key[3:])
     if key.startswith("#"):
         return ("issue", key[1:])
     if key.startswith("adopt-"):
         return ("adopt", key[6:])
+    if key.startswith("review/"):
+        return ("review", key[7:])
     return ("node", key)
 
 
@@ -317,7 +319,7 @@ def running(state, now, gap, own=None):
     """The number of sessions running on the machine, plus every start of the starts.json prev chain
     within the gap whose unit has no session.pid yet (see keep_chain). OWN, a session.pid path, is not counted."""
     n = 0
-    for kind in ("node", "issue", "pr", "adopt"):
+    for kind in ("node", "issue", "pr", "adopt", "review"):
         for path in glob.glob(os.path.join(glob.escape(state), "*", kind, "*", "session.pid")):
             if live_session(path) and path != own:
                 n += 1
@@ -390,7 +392,7 @@ def main():
     p.add_argument("--gap", type=float)
     p.add_argument("--starve", type=float)
     p.add_argument("--now", type=float)
-    p.add_argument("--kind", choices=("triage", "update", "followup", "resumed", "adopt", "fresh"))
+    p.add_argument("--kind", choices=("triage", "update", "followup", "resumed", "adopt", "review", "fresh"))
     p.add_argument("--size", choices=("S", "M", "L", "-"), default="-")
     # KEY may follow the options (`took --root D --repo R A1`);
     # an older parse_args (3.12.3) binds an empty KEY with COMMAND and rejects it
