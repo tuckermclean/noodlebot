@@ -522,5 +522,92 @@ cfile=$G/c-fresh-zero.json
 comment_case fresh-value-zero 0 "$FRESH_UNREAD"
 cfile=-
 
+# --- S16-AC-5 (feedback): the open state and head are rechecked immediately before posting; a push or a close during the
+# conversation-comment or review-thread reads posts nothing (wr.py runs reviewer.py's main with the fake backend's read patched
+# so that, after its first call, it edits the case world's prs.json) ------------------------------------------------------------
+cat >"$G/wr.py" <<'PY'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import forge, reviewer
+_open = forge.open
+world, which, change = os.environ["WR_WORLD"], os.environ["WR_WHICH"], os.environ["WR_CHANGE"]
+done = []
+
+
+def mutate():
+    if change == "none":
+        return
+    p = os.path.join(world, "prs.json")
+    prs = json.load(open(p))
+    for pr in prs:
+        if pr["number"] == 50:
+            if change == "head":
+                pr["head_sha"] = os.environ["WR_NEW"]
+                pr["head"] = "feat/p50-pushed"
+            else:
+                pr["state"] = "closed"
+                pr["closed_at"] = "2026-06-01T12:01:00Z"
+    json.dump(prs, open(p, "w"))
+
+
+def _open_wr(spec=None):
+    f = _open(spec)
+    b = f._backend
+    orig = getattr(b, which)
+
+    def wrapper(*a, **k):
+        r = orig(*a, **k)
+        if not done:
+            done.append(1)
+            mutate()
+        return r
+    setattr(b, which, wrapper)
+    return f
+
+
+forge.open = _open_wr
+sys.exit(reviewer.main(sys.argv[2:]))
+PY
+MUTSH=7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b
+mutpost() { # mutpost <pr> <sha> <which> <head|closed|none> [new sha] [post args]: post through wr.py, the observations as post
+	_n=$1 _s=$2 _which=$3 _change=$4; shift 4
+	_new=${1:--}; shift
+	: >"$d/calls"
+	WR_WORLD=$d/world WR_WHICH=$_which WR_CHANGE=$_change WR_NEW=$_new FAKE_FORGE_CALLS=$d/calls \
+		"$real_py" -I "$G/wr.py" "$src" post "$_n" "$_s" --repo "fake:$d/world" --state "$d/state" "$@" >"$d/out" 2>"$d/err"
+	rc=$?
+	[ "$rc" -eq 0 ] || echo "  (post exited $rc: $(head -n 1 "$d/err" | cut -c1-200))"
+	q snap "$d" "$jobdir"
+}
+during() { # during <name> <which> <head|closed> <what> <read>: a change during the read posts nothing, records the outcome
+	newcase "during-$1"
+	q rev "$d/rev.json"
+	job 50 "$SHA" 0 "$d/rev.json"
+	mutpost 50 "$SHA" "$2" "$3" "$MUTSH"
+	if [ "$3" = head ]; then _out="head moved"; else _out=closed; fi
+	eq "S16-AC-5: $4 during the $5 read: exit 0, prints $_out" "$rc/$(cat "$d/out")" "0/$_out"
+	eq "S16-AC-5: $4 during the $5 read: no review, no pr_review call, no write call" "$(v n50)/$(v nreview)/$(v writes)" "0/0/0"
+	eq "S16-AC-5: $4 during the $5 read: record.json outcome" "$(v rec_outcome)" "$_out"
+}
+during comments-head pr_comments head "the head moves" "conversation-comment"
+during comments-closed pr_comments closed "the PR closes" "conversation-comment"
+during threads-head pr_threads head "the head moves" "review-thread"
+during threads-closed pr_threads closed "the PR closes" "review-thread"
+# the same recheck on the normal verdict path, and the explicit commit id kept on pr_review
+newcase recheck-posted
+q rev "$d/rev.json"
+job 50 "$SHA" 0 "$d/rev.json"
+mutpost 50 "$SHA" pr_comments none -
+posted "S16-AC-5: recheck: the normal verdict path still posts"
+eq "S16-AC-5: recheck: the pr_review call keeps the explicit commit id" "$(v event)" "APPROVE|$SHA"
+# --no-verdict: the head moves after the initial pr_view is read (no comment or thread read in between)
+newcase no-verdict-during-view
+job 50 "$SHA" 0 -
+mutpost 50 "$SHA" pr_view head "$MUTSH" --no-verdict
+eq "S16-AC-5: --no-verdict: the head moves after pr_view is read: exit 0, prints head moved" "$rc/$(cat "$d/out")" "0/head moved"
+eq "S16-AC-5: --no-verdict: the head moves after pr_view is read: no review, no pr_review call, no write call" \
+	"$(v n50)/$(v nreview)/$(v writes)" "0/0/0"
+eq "S16-AC-5: --no-verdict: the head moves after pr_view is read: record.json outcome" "$(v rec_outcome)" "head moved"
+
 [ "$fails" -eq 0 ] || { echo "reviewer-post: $fails check(s) failed"; exit 1; }
 echo "reviewer-post: all checks passed"
