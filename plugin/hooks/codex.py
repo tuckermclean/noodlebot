@@ -14,7 +14,7 @@ of a Move to line). Any other tool_name is allowed.
 Malformed input for a guarded role exits 2 with the reason on stderr: stdin that
 is not JSON, an input that is not an object or has no string tool_name, a mapped
 tool whose tool_input is not an object with a string command, and an apply_patch
-patch that names no path. So does a guard block. Exit 0 allows. The repository
+patch that names no path. So does a guard block or an internal error. Exit 0 allows. The repository
 root is the input's workspace_cwd when it is a non-empty string, else its cwd,
 else the working directory.
 """
@@ -106,9 +106,9 @@ def main(argv=None):
     except Malformed as e:
         print(f"noodlebot role guard: malformed hook input: {e}", file=sys.stderr)
         return 2
-    except Exception as e:  # a bug here must not block unrelated work
-        print(f"noodlebot role guard: ignored internal error: {e!r}", file=sys.stderr)
-        return 0
+    except Exception as e:  # fail closed: a guarded call blocks when the checker cannot decide
+        print(f"noodlebot role guard: internal error: {e!r}", file=sys.stderr)
+        return 2
     if reason is not None:
         print(f"noodlebot role guard: {reason}", file=sys.stderr)
         return 2
