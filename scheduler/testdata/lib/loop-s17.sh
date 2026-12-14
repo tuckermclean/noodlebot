@@ -84,6 +84,27 @@ pwd -P >"$d/pwd"
 printf '%s\n' "$$" >"$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
 job=$(printf '%s\n' "$prompt" | sed -n 's/^.*The job folder is \(.*\)\. Its context folder.*$/\1/p' | head -n 1)
 sid="sid-s17-${S17_TAG:-x}-$n"
+rf=$(dirname "$rec")/revfail
+if [ -n "$job" ] && [ -f "$rf" ] && grep -qx -- "$n" "$rf"; then
+	printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+	printf '{"type":"result","subtype":"success","is_error":false,"result":"S17-REVIEW-FAIL-%s"}\n' "$sid"
+	exit 0
+fi
+rb=$(dirname "$rec")/revbad
+if [ -n "$job" ] && [ -f "$rb" ] && grep -qx -- "$n" "$rb"; then
+	printf 'not json\n' >"$job/draft.json"
+	sh "$job/draft" "$job/draft.json" >"$d/draft.out" 2>&1
+	printf '%s\n' "$?" >"$d/draft.rc"
+	printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+	printf '{"type":"result","subtype":"success","is_error":false,"result":"S17-REVIEW-BAD-%s"}\n' "$sid"
+	exit 0
+fi
+rh=$(dirname "$rec")/revhold
+if [ -f "$rh" ] && grep -qx -- "$n" "$rh"; then
+	rhf=$(dirname "$rec")/hold
+	rt=0
+	while [ -e "$rhf" ] && [ "$rt" -lt 3000 ]; do sleep 0.1; rt=$((rt + 1)); done
+fi
 if [ -z "$job" ]; then
 	printf '{"type":"result","subtype":"success","is_error":false,"result":"S17-nonreview-%s"}\n' "$sid"
 	exit 0
@@ -510,5 +531,19 @@ if a[:1] == ["candidates"]:
 rec(" ".join(a[:2]))
 p = subprocess.run([sys.executable, "-I", os.path.join(here, "reviewer-inner.py")] + a)
 sys.exit(p.returncode)
+PY
+}
+# --- Slice 3 helpers (added) ---
+# s17head <tag> <n> <sha>: set PR n's head_sha in the world's fake forge (the branch ref is pushed and set by s17commit).
+s17head() {
+	python3 -I - "$S17/$1/forge/prs.json" "$2" "$3" <<'PY'
+import json, os, sys
+p, n, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+prs = json.load(open(p, encoding="utf-8"))
+for pr in prs:
+    if str(pr.get("number")) == str(int(n)):
+        pr["head_sha"] = sha
+json.dump(prs, open(p + ".tmp", "w", encoding="utf-8"))
+os.replace(p + ".tmp", p)
 PY
 }
