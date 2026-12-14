@@ -915,4 +915,227 @@ def route(w, method, path, qs, body):  # noqa: F811
     return got
 
 
+# --- G14: auto-merge, labels, changed files (added; the forms above are unchanged) ---
+# A PR may hold "auto_merge" ({"method": "squash", "enabled_by": login}|null), "labels" ([name], any order), "merge_state"
+# ("CLEAN": GitHub's clean status) and "changed_files" (absent = the files listed); files.json {"<pr>": [{"path", "status",
+# "previous_path"}]} is what GET pulls/N/files lists (the page and per_page parameters as the other lists; `previous_filename`
+# only for a renamed file). forge.json "allow_auto_merge": false is a repository that does not allow auto-merge (absent = allowed).
+# REST pulls/N and pulls[...] give `auto_merge` ({enabled_by: user, merge_method: "squash", commit_title, commit_message}|null),
+# `labels` ([{id, name, color}], in stored order), `changed_files` and `mergeable_state` (merge_state lowercased, else as before);
+# `gh pr list --json` gives `labels` and `autoMergeRequest` ({enabledBy: {login}, mergeMethod: "SQUASH"}|null, a bot's login
+# without [bot] as GraphQL gives it). POST graphql with a mutation enablePullRequestAutoMerge / disablePullRequestAutoMerge: the PR
+# is the node id PR_node_<N> found in the request, the expected head the 40 hex characters found in it; the call is recorded in
+# calls.jsonl with its body (query and variables) as every call is. enable answers, as `gh api graphql` does for a refused mutation,
+# with the body {"data": null, "errors": [{"message"}]} on stdout, "gh: <message>" on stderr and exit 1 (no "HTTP" status):
+# "Auto merge is not allowed for this repository" (allow_auto_merge false), "Head branch was modified. Review and try the merge
+# again." (the expected head is not the PR's head), "Pull request is in clean status" (merge_state CLEAN); else it sets
+# auto_merge {method squash, enabled_by: the bot's login (REST form, with [bot])}. disable sets it null, also when it is off.
+# A successful answer holds {"data": {<mutation>: {"clientMutationId": null}}} only: the caller reads the PR again.
+class GqlFail(Exception):
+    def __init__(self, message):
+        Exception.__init__(self, message)
+        self.message = message
+
+
+_main_before_g14 = main
+
+
+def main():  # noqa: F811
+    try:
+        _main_before_g14()
+    except GqlFail as e:
+        print(json.dumps({"data": None, "errors": [{"message": e.message}]}))
+        print("gh: %s" % e.message, file=sys.stderr)
+        sys.exit(1)
+
+
+def files_of(w, n):
+    p = os.path.join(w.path, "files.json")
+    return json.load(open(p)).get(str(int(n)), []) if os.path.exists(p) else []
+
+
+_g_pr_before_g14, _g_prlist_before_g14, _route_before_g14 = g_pr, g_prlist, route
+
+
+def g_pr(w, p):  # noqa: F811
+    d = _g_pr_before_g14(w, p)
+    am = p.get("auto_merge")
+    d["auto_merge"] = ({"enabled_by": user({"login": am["enabled_by"], "is_bot": am["enabled_by"].endswith("[bot]")}),
+                        "merge_method": am["method"], "commit_title": None, "commit_message": None} if am else None)
+    d["labels"] = [{"id": 100 + i, "name": n, "color": "ededed"} for i, n in enumerate(p.get("labels") or [])]
+    d["changed_files"] = int(p.get("changed_files", len(files_of(w, p["number"]))))
+    if p.get("merge_state"):
+        d["mergeable_state"] = p["merge_state"].lower()
+    return d
+
+
+def g_prlist(w, p):  # noqa: F811
+    am = p.get("auto_merge")
+    login = (am["enabled_by"][:-5] if am["enabled_by"].endswith("[bot]") else am["enabled_by"]) if am else None
+    return dict(_g_prlist_before_g14(w, p), labels=[{"name": n, "color": "ededed"} for n in p.get("labels") or []],
+                autoMergeRequest={"enabledBy": {"login": login}, "mergeMethod": "SQUASH"} if am else None)
+
+
+def _g14_automerge(w, body):
+    text = json.dumps(body)
+    name = re.search(r"mutation[^{]*\{\s*(\w+)", body.get("query", ""))[1]
+    n = re.search(r"PR_node_(\d+)", text)
+    try:
+        p = w.find_pr(n[1]) if n else None
+    except W.WorldError:
+        p = None
+    if p is None:
+        raise GqlFail("Could not resolve to a node with the global id of the pull request")
+    if name == "enablePullRequestAutoMerge":
+        if w.forge.get("allow_auto_merge") is False:
+            raise GqlFail("Auto merge is not allowed for this repository")
+        head = re.search(r"\b[0-9a-f]{40}\b", text)
+        if head and head[0] != p["head_sha"]:
+            raise GqlFail("Head branch was modified. Review and try the merge again.")
+        if str(p.get("merge_state") or "").upper() == "CLEAN":
+            raise GqlFail("Pull request is in clean status")
+        p["auto_merge"] = {"method": "squash", "enabled_by": w.bot()["login"]}
+    else:
+        p["auto_merge"] = None
+    w.save("prs")
+    return {"data": {name: {"clientMutationId": None}}}
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    own = "repos/%s/%s" % (w.forge["owner"], w.forge["name"])
+    rest = path[len(own):].strip("/") if path == own or path.startswith(own + "/") else None
+    if (path == "graphql" and isinstance(body, dict)
+            and re.search(r"mutation[^{]*\{\s*(?:enable|disable)PullRequestAutoMerge\b", body.get("query", ""))):
+        return _g14_automerge(w, body)
+    m = re.fullmatch(r"pulls/(\d+)/files", rest or "")
+    if m and method == "GET":
+        try:
+            w.find_pr(m[1])
+        except W.WorldError as e:
+            raise Fail(404, "Not Found", {"message": str(e)})
+        rows = []
+        for f in files_of(w, m[1]):
+            r = {"sha": "a" * 40, "filename": f["path"], "status": f["status"], "additions": 1, "deletions": 0, "changes": 1}
+            if f.get("previous_path"):
+                r["previous_filename"] = f["previous_path"]
+            rows.append(r)
+        return page_of(qs, rows)
+    return _route_before_g14(w, method, path, qs, body)
+
+
+# --- G14 (slice 2): commit statuses, branch rules, the repository's settings, an App by its slug (added) ---
+# statuses.json {"<sha>": [{"context", "state", "description", "created_at", "creator": {"login", "is_bot"}}]} (newest first) is what
+# GET repos/R/commits/SHA/statuses lists (the page and per_page parameters as the other lists; rows hold id, state, description,
+# context, target_url, created_at, updated_at and `creator` as GitHub gives a user: login and type User|Bot). POST repos/R/statuses/SHA
+# with state (success|failure|pending|error, else 422), context and description (as -f fields or a JSON body) puts the entry first,
+# created_at "2026-05-04T12:00:00Z", creator the forge's bot, and answers the row; forge.json "status_forbidden": true answers 403
+# ("Resource not accessible by integration"; gh's stderr says (HTTP 403)) and changes nothing. rules.json {"<branch>": [<rule>]} is
+# what GET repos/R/rules/branches/BRANCH lists (GitHub's rule objects: type, parameters, ruleset_id; [] for a branch not listed);
+# apps.json {"<slug>": {"id": N}} what GET apps/SLUG answers ({"id", "slug", "name"}; 404 for a slug not listed). GET repos/R
+# also holds allow_auto_merge and allow_squash_merge (forge.json, False: false; absent: true). forge.json "forbidden": a list among
+# "rules" (GET rules/branches/B answers 403), "settings" (GET repos/R answers 403) and "apps" (GET apps/SLUG answers 403).
+_route_before_g14b = route
+
+
+def _g14b_forbid(w, what):
+    if what in (w.forge.get("forbidden") or []):
+        raise Fail(403, "Resource not accessible by integration", {"message": "Resource not accessible by integration"})
+
+
+def _g14b_world(w, name):
+    p = os.path.join(w.path, name + ".json")
+    return json.load(open(p)) if os.path.exists(p) else {}
+
+
+def _g14b_row(i, s):
+    return {"id": 9000 + i, "state": s["state"], "description": s["description"], "context": s["context"], "target_url": None,
+            "created_at": s["created_at"], "updated_at": s["created_at"], "creator": user(s["creator"])}
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    m = re.fullmatch(r"apps/([\w-]+)", path)
+    if m and method == "GET":
+        _g14b_forbid(w, "apps")
+        a = _g14b_world(w, "apps").get(m[1])
+        if a is None:
+            raise Fail(404, "Not Found", {"message": "Not Found"})
+        return {"id": a["id"], "slug": m[1], "name": m[1]}
+    own = "repos/%s/%s" % (w.forge["owner"], w.forge["name"])
+    rest = path[len(own):].strip("/") if path == own or path.startswith(own + "/") else None
+    if rest == "" and method == "GET":
+        _g14b_forbid(w, "settings")
+        res = _route_before_g14b(w, method, path, qs, body)
+        if isinstance(res, dict):
+            res = dict(res, allow_auto_merge=w.forge.get("allow_auto_merge") is not False,
+                       allow_squash_merge=w.forge.get("allow_squash_merge") is not False)
+        return res
+    m = re.fullmatch(r"commits/(\w+)/statuses", rest or "")
+    if m and method == "GET":
+        return page_of(qs, [_g14b_row(i, s) for i, s in enumerate(_g14b_world(w, "statuses").get(m[1], []))])
+    m = re.fullmatch(r"statuses/(\w+)", rest or "")
+    if m and method == "POST":
+        if w.forge.get("status_forbidden"):
+            raise Fail(403, "Resource not accessible by integration", {"message": "Resource not accessible by integration"})
+        b = body or {}
+        if b.get("state") not in ("success", "failure", "pending", "error") or not b.get("context"):
+            raise Fail(422, "Validation Failed", {"message": "Validation Failed"})
+        statuses = _g14b_world(w, "statuses")
+        row = {"context": b["context"], "state": b["state"], "description": b.get("description") or "",
+               "created_at": "2026-05-04T12:00:00Z", "creator": {"login": w.bot()["login"], "is_bot": True}}
+        statuses.setdefault(m[1], []).insert(0, row)
+        with open(os.path.join(w.path, "statuses.json"), "w") as f:
+            json.dump(statuses, f, indent=1)
+        return _g14b_row(0, row)
+    m = re.fullmatch(r"rules/branches/(.+)", rest or "")
+    if m and method == "GET":
+        _g14b_forbid(w, "rules")
+        rows = [dict(r, ruleset_source_type="Repository", ruleset_source="%s/%s" % (w.forge["owner"], w.forge["name"]), ruleset_id=1)
+                for r in _g14b_world(w, "rules").get(unquote(m[1]), [])]
+        return page_of(qs, rows)
+    return _route_before_g14b(w, method, path, qs, body)
+
+
+# --- G14 (fix of slice 1): `gh pr list --json autoMergeRequest` in gh's real `Author` shape (added) ---
+# Real gh writes `enabledBy` of autoMergeRequest as its Author: a bot is {"is_bot": true, "login": "app/<slug>"} (no id, no [bot]), a
+# user {"id", "is_bot": false, "login", "name"}. A PR of prs.json with "auto_merge_by_app": true is served so (the slug is the stored
+# enabled_by without its [bot]); a PR whose auto_merge enabled_by is a user's login (no [bot]) gets the user shape; any other PR (a
+# stored login with [bot] and no auto_merge_by_app) keeps the bare-login form the older cases were written against.
+_g_prlist_before_g14c = g_prlist
+
+
+def g_prlist(w, p):  # noqa: F811
+    d = _g_prlist_before_g14c(w, p)
+    am = p.get("auto_merge")
+    if am:
+        login = am["enabled_by"]
+        if p.get("auto_merge_by_app"):
+            who = {"is_bot": True, "login": "app/" + (login[:-5] if login.endswith("[bot]") else login)}
+        elif not login.endswith("[bot]"):
+            who = {"id": "MDQ6VXNlcjE=", "is_bot": False, "login": login, "name": login}
+        else:
+            who = d["autoMergeRequest"]["enabledBy"]
+        d["autoMergeRequest"] = dict(d["autoMergeRequest"], enabledBy=who)
+    return d
+
+
+# --- G14 (fix of slice 2's test support): GET rules/branches/<b> falls through to G10's route unless the G14 world has rules ---
+# The G14b route above answers every GET rules/branches/<b> from rules.json (an empty list for a branch not listed), which hid the
+# answers of the older routes (the rules of the branch in the state's own branch list, forge.json "fail_endpoint": "rules" and
+# "malformed": {"rules": ...}) that the G10 cases are written against. Rule: the G14b answer is given only when the G14 world
+# applies, that is when the rules.json of the state folder has an entry for that branch (an empty list included) or forge.json
+# "forbidden" lists "rules"; otherwise the route in force before the G14b override answers (G10's, which gives [] for an unknown
+# branch). Every other path goes to the G14b route unchanged.
+_route_g14b_full = route
+
+
+def route(w, method, path, qs, body):  # noqa: F811
+    own = "repos/%s/%s/" % (w.forge["owner"], w.forge["name"])
+    m = re.fullmatch(r"rules/branches/(.+)", path[len(own):]) if path.startswith(own) else None
+    if m and method == "GET":
+        if "rules" in (w.forge.get("forbidden") or []) or unquote(m[1]) in _g14b_world(w, "rules"):
+            return _route_g14b_full(w, method, path, qs, body)
+        return _route_before_g14b(w, method, path, qs, body)
+    return _route_g14b_full(w, method, path, qs, body)
+
+
 main()
