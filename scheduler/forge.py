@@ -17,6 +17,8 @@ commit status, commit statuses and branch protection (G14): one status set on a 
 Session mark (G14): NOODLEBOT_FORGE_SESSION=1, which forge-cli.sh sets for a session's own forge.py process whatever the caller set
          (read at each call), makes `pr auto-merge` and `commit status` with the context noodlebot/auto-gate in any letter case exit 4
          (`session refuses <op>`) after the arguments are checked and before the backend is called. The loop calls forge.py without the mark.
+pr threads --number N and ci jobs --run N [--attempt N] (S16): a PR's review threads (id, resolved, resolved_by, comment ids, every
+         page), and a run's jobs as `ci logs` lists them, without their logs (no log is requested).
 Exit codes: 0 done; 1 a call failed (one line on stderr, nothing on stdout, never an empty result); 2 usage error,
 unknown forge, unknown profile or a value the operation rejects (forge.BadValue, checked before any call); 3 the forge lacks a
 capability the operation needs (stderr: `forge <name> lacks <capability>`); 4 the profile or the session mark refuses the operation
@@ -74,6 +76,7 @@ _OPS = [
     ("commit status", "commit_status", {"sha": "str!", "context": "str!", "state": "str!", "description": "str!"}),
     ("commit statuses", None, {"sha": "str!"}),
     ("branch protection", None, {"branch": "str!", "app": "str"}),
+    ("pr threads", None, {"number": "int!"}),
     ("issue list", None, {"label": "str", "state": "str", "oldest_first": "bool"}),
     ("issue view", None, {"number": "int!"}),
     ("issue comments", None, {"number": "int!", "since": "str"}),
@@ -95,6 +98,7 @@ _OPS = [
     ("ci rerun", None, {"run": "int!"}),
     ("ci dispatch", "ci_dispatch", {"workflow": "str!", "ref": "str!", "input": "list"}),
     ("ci logs", "ci_logs", {"run": "int!", "job": "str", "attempt": "int"}),
+    ("ci jobs", None, {"run": "int!", "attempt": "int"}),
     ("ci artifact", "ci_artifact", {"run": "int!", "name": "str!", "dir": "path!"}),
     ("site publish", "site", {"target": "str!", "input": "path!"}),
     ("branch push", None, {"path": "path!", "branch": "str!"}),
@@ -104,9 +108,9 @@ OPERATIONS = [o[0] for o in _OPS]
 # The reviewer profile (G12): the operations it may call besides its own writes. An operation in neither list is refused, so a
 # write added to _OPS later is refused by default.
 _READS = frozenset(("repo visibility", "repo default-branch", "repo clone-url", "repo url", "repo identities", "repo permissions",
-                    "pr list", "pr view", "pr comments", "pr reviews", "pr line-comments", "pr head-ref",
+                    "pr list", "pr view", "pr comments", "pr reviews", "pr line-comments", "pr head-ref", "pr threads",
                     "issue list", "issue view", "issue comments", "issue events", "label list",
-                    "commit checks", "ci runs", "ci logs", "ci artifact"))  # ci artifact only downloads (Actions read)
+                    "commit checks", "ci runs", "ci logs", "ci jobs", "ci artifact"))  # ci artifact only downloads (Actions read)
 _REVIEWER_WRITES = frozenset(("pr review", "pr reply", "pr resolve-thread", "pr dismiss-review"))
 _REVIEWER_OWN = frozenset(("pr reply", "pr resolve-thread", "pr dismiss-review"))  # of an item the reviewer's login wrote
 _CAP = {o[0]: o[1] for o in _OPS}
@@ -262,8 +266,11 @@ _CHECKS = {
     ("commit status", "description"): _description,
     ("branch protection", "branch"): _branch,
     ("branch protection", "app"): _str_ok(r"[a-z0-9][a-z0-9-]{0,99}"),
+    ("pr threads", "number"): _pos,
+    ("ci jobs", "run"): _pos,
 }
 _CHECKS[("ci dispatch", "workflow")] = _CHECKS[("ci runs", "workflow")]  # the same form: a file name or a numeric id
+_CHECKS[("ci jobs", "attempt")] = _CHECKS[("ci logs", "attempt")]  # the same form: an attempt of 1 or more
 _CHECKS[("ci dispatch", "input")] = lambda v: (isinstance(v, list) and all(isinstance(s, str) and "=" in s and not s.startswith("=") for s in v)
                                                and len({s.partition("=")[0] for s in v}) == len(v))
 

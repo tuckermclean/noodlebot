@@ -89,15 +89,11 @@ def ci_dispatch(self, workflow, ref, input=None):
         time.sleep(max(0.0, min(poll, deadline - time.monotonic())))
 
 
-def ci_logs(self, run, job=None, attempt=None):
+def _jobs(self, run, attempt=None):
+    """The jobs of a run (of its attempt N when given) as the jobs listing gives them, every page (S16: `ci logs` and `ci jobs`)."""
     jobs, dec = [], json.JSONDecoder()
     tail = "/actions/runs/%d/attempts/%d/jobs" % (int(run), int(attempt)) if attempt is not None else "/actions/runs/%d/jobs" % int(run)
-    try:
-        out = self._gh(["api", "--paginate", self._r(tail + "?per_page=100")], None, "gh api GET actions/runs jobs")
-    except forge.ForgeError as e:
-        if attempt is not None and e.status == 403:
-            raise forge.CapabilityOff("github", "ci_logs")
-        raise
+    out = self._gh(["api", "--paginate", self._r(tail + "?per_page=100")], None, "gh api GET actions/runs jobs")
     pos = 0
     while pos < len(out):
         while pos < len(out) and out[pos].isspace():
@@ -108,6 +104,16 @@ def ci_logs(self, run, job=None, attempt=None):
         if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), list):
             raise forge.ForgeError("gh api GET actions/runs jobs: no jobs list in the answer")
         jobs += doc["jobs"]
+    return jobs
+
+
+def ci_logs(self, run, job=None, attempt=None):
+    try:
+        jobs = _jobs(self, run, attempt)
+    except forge.ForgeError as e:
+        if attempt is not None and e.status == 403:
+            raise forge.CapabilityOff("github", "ci_logs")
+        raise
     res = []
     for j in jobs:
         if job is not None and j.get("name") != job:
@@ -121,6 +127,13 @@ def ci_logs(self, run, job=None, attempt=None):
         res.append({"id": j["id"], "name": j.get("name"), "conclusion": j.get("conclusion"), "log": log,
                     "html_url": j.get("html_url")})
     return res
+
+
+def ci_jobs(self, run, attempt=None):
+    """The jobs `ci logs` gives (id, name, conclusion, html_url, in its order) without their logs: no log is requested, so a
+    job whose log is gone or refused is still listed. No capability: a refused attempt listing is a failed call."""
+    return [{"id": j["id"], "name": j.get("name"), "conclusion": j.get("conclusion"), "html_url": j.get("html_url")}
+            for j in _jobs(self, run, attempt)]
 
 
 def site_publish(self, target, input):
@@ -199,4 +212,4 @@ def branch_delete(self, branch):
     return {"branch": branch, "result": "deleted"}
 
 
-_register(ci_runs, ci_rerun, ci_dispatch, ci_logs, site_publish, branch_push, branch_delete)
+_register(ci_runs, ci_rerun, ci_dispatch, ci_logs, ci_jobs, site_publish, branch_push, branch_delete)
