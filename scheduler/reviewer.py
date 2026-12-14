@@ -1244,6 +1244,15 @@ def post(a):
         body, inline = compose(fg, rev, head, first, diff, outstanding_lines(marks, prior, live, login))
         rec = {"outcome": "posted", "verdict": rev["verdict"]}
     rec.update(event=event, first_line=first)
+    now = fg.pr_view(number=a.number)  # the open state and head must still hold when the review is posted
+    if str(now.get("head_sha") or "").lower() != sha:
+        write_record(job, {"outcome": "head moved"})
+        print("head moved")
+        return 0
+    if now.get("state") != "open":
+        write_record(job, {"outcome": "closed"})
+        print("closed")
+        return 0
     got = fg.pr_review(number=a.number, commit=head, event=event, body=body, comments=inline)
     rid = got.get("id")
     unread = None  # the read-back failure: the review stays posted and recorded, and its threads are still answered
