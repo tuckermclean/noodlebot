@@ -18,6 +18,12 @@ import _thread
 
 NAME = "codex"
 CAPS = ["resume", "usage"]
+# S36: the guard roles a role session may run under Codex, one per line in codex-roles (next to this file; empty while S29's
+# recorded run qualifies no role; a missing file names none). PLUGIN is the plugin a resume reads a role agent from: a resume
+# is given no plugin dir, so it uses the plugin next to this scheduler, as claude_code.py's resume does.
+ROLE_GUARDS = ("tester", "implementer", "reviewer")
+CODEX_ROLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-roles")
+PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "plugin"))
 # S25 Changes 2: the provider variables this backend removes from its child (a session never falls back to a metered API
 # key); run-session.sh's forge variables are dropped too.
 PROVIDER_VARS = ("OPENAI_API_KEY", "CODEX_API_KEY")
@@ -42,8 +48,21 @@ SKILL_EXCLUDE = "/.agents/skills/noodlebot-*"
 
 # --- the operations of the contract ----------------------------------------------------------------------------------
 
+def _codex_roles():
+    """The guard roles codex-roles names (S36), in ROLE_GUARDS' order: one role per line; blank lines and other words name
+    nothing, and a missing or unreadable file names none."""
+    try:
+        with open(CODEX_ROLES, encoding="utf-8") as f:
+            named = {line.strip() for line in f}
+    except (OSError, ValueError):
+        return []
+    return [r for r in ROLE_GUARDS if r in named]
+
+
 def capabilities():
-    return list(CAPS)
+    """resume and usage, and role_sessions with role_session:<role> for each guard role codex-roles names (S36)."""
+    roles = _codex_roles()
+    return list(CAPS) + (["role_sessions"] + ["role_session:%s" % r for r in roles] if roles else [])
 
 
 def roles_capable():
@@ -614,6 +633,69 @@ def _unattended(state_dir):
     return _text_file(os.path.join(state_dir, "unattended.md"))
 
 
+# --- a role session (S33, S36 Change 2) ------------------------------------------------------------------------------
+
+class RoleError(Exception):
+    """A role session that cannot start under Codex: its request.json names no agent or no guard role, or its agent's
+    definition cannot be read. The message names no text of the request."""
+
+
+def _report(msg):
+    """A refusal's reason on stderr; the caller returns the refusal (harness.py then exits 2)."""
+    sys.stderr.write(msg + "\n")
+    sys.stderr.flush()
+
+
+def _role_request(state_dir):
+    """(agent, guard role) of the state folder's request.json (S33: a role session's, written by roles.py), None when the
+    folder has none. RoleError when the file is there but names no agent (a name, not empty, not dashed, not a path) or no
+    guard role of ROLE_GUARDS."""
+    if not state_dir or not os.path.exists(os.path.join(state_dir, "request.json")):
+        return None
+    try:
+        with open(os.path.join(state_dir, "request.json"), encoding="utf-8") as f:
+            req = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        req = None
+    agent, guard = (req.get("agent"), req.get("guard")) if isinstance(req, dict) else (None, None)
+    if not isinstance(agent, str) or not agent or agent.startswith("-") or "/" in agent or guard not in ROLE_GUARDS:
+        raise RoleError("codex: the session's request.json names no agent and no guard role")
+    return agent, guard
+
+
+def _agent_body(agent, worktree, plugin):
+    """The text of a role agent's definition after its YAML frontmatter: the plugin's agents/<role>.md for noodlebot:<role>,
+    else the repository's .claude/agents/<agent>.md in the worktree. RoleError when that file cannot be read, its
+    frontmatter is not closed, or no text is left after it."""
+    if agent.startswith("noodlebot:"):
+        path = os.path.join(plugin, "agents", agent[len("noodlebot:"):] + ".md")
+    else:
+        path = os.path.join(worktree, ".claude", "agents", agent + ".md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except (OSError, ValueError):
+        raise RoleError("codex: the role agent's definition cannot be read; the role session is not started")
+    if lines[0].strip() == "---":
+        ends = [i for i in range(1, len(lines)) if lines[i].strip() == "---"]
+        if not ends:
+            raise RoleError("codex: the role agent's definition cannot be read; the role session is not started")
+        lines = lines[ends[0] + 1:]
+    body = "\n".join(lines).strip("\n")
+    if not body:
+        raise RoleError("codex: the role agent's definition cannot be read; the role session is not started")
+    return body
+
+
+def _session_role(state_dir, worktree, plugin, sp):
+    """(guard role, developer instructions) of a session: a role session's guard role and its agent's definition, else
+    (None, sp), the ordinary session's system prompt sp. RoleError when a role session cannot start."""
+    req = _role_request(state_dir)
+    if req is None:
+        return None, sp
+    return req[1], _agent_body(req[0], worktree, plugin)
+
+
 def _git_common_dir(worktree):
     """The git common directory of the worktree; None when it is no git repository."""
     import subprocess
@@ -639,18 +721,39 @@ def _git_own_dir(worktree):
     return os.path.abspath(os.path.join(worktree, out)) if p.returncode == 0 and out else None
 
 
-def _options(worktree, state_dir, sp, model, effort):
-    """The options of a start and of a resume, in D4's order (the non-global exec options come before `resume`). The system
-    prompt is a TOML basic string (JSON's escapes, with DEL escaped too)."""
-    argv = ["codex", "exec", "--json", "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
-            "-c", "sandbox_workspace_write.network_access=true", "--add-dir", state_dir]
+def _git_dirs(worktree):
+    """The git directories a writable root names: the common directory, and the worktree's own one when it differs. Codex
+    0.175.0 makes `.git` paths read-only in writable roots, so a linked worktree's git directory is named too (S29). []
+    when it is no git repository."""
     common = _git_common_dir(worktree)
-    if common:
-        argv += ["--add-dir", common]
-        # Codex 0.175.0 makes `.git` paths read-only in writable roots, so a linked worktree's git directory is named too
-        own = _git_own_dir(worktree)
-        if own and os.path.realpath(own) != os.path.realpath(common):
-            argv += ["--add-dir", own]
+    if not common:
+        return []
+    own = _git_own_dir(worktree)
+    return [common] + ([own] if own and os.path.realpath(own) != os.path.realpath(common) else [])
+
+
+def _options(worktree, state_dir, sp, model, effort, guard=None):
+    """The options of a start and of a resume, in D4's order (the non-global exec options come before `resume`). The system
+    prompt is a TOML basic string (JSON's escapes, with DEL escaped too). A role session (S36: guard is its guard role) runs
+    under its guard role's sandbox instead, and the network is off: the reviewer's is read-only with no writable root; the
+    tester's and the implementer's is workspace-write over the git directories and the scratch folder <state>/tmp, with /tmp
+    and $TMPDIR excluded."""
+    if guard is None:
+        argv = ["codex", "exec", "--json", "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
+                "-c", "sandbox_workspace_write.network_access=true"]
+        roots = [state_dir] + _git_dirs(worktree)
+    elif guard == "reviewer":
+        argv = ["codex", "exec", "--json", "--sandbox", "read-only", "-c", 'approval_policy="never"',
+                "-c", "sandbox_workspace_write.network_access=false"]
+        roots = []
+    else:
+        argv = ["codex", "exec", "--json", "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
+                "-c", "sandbox_workspace_write.network_access=false",
+                "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+                "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
+        roots = _git_dirs(worktree) + [os.path.join(state_dir, "tmp")]
+    for root in roots:
+        argv += ["--add-dir", root]
     argv += ["-c", "developer_instructions=" + json.dumps(sp, ensure_ascii=False).replace("\x7f", "\\u007f")]
     if model:
         argv += ["--model", model]
@@ -728,16 +831,27 @@ def _skill_links(worktree, plugin):
 
 def command(op, worktree, state_dir, *args, model=None, effort=None):
     """What to run for start (prompt, system prompt file, plugin) or resume (session id, prompt): (argv, env, cwd), or
-    (None, None, None) after the profile's reason is written to stderr (harness.py then exits 2)."""
+    (None, None, None) after the reason is written to stderr: the profile's, or a role session's that cannot start (harness.py
+    then exits 2)."""
     if profile() is None:
         return None, None, None
     if op == "start":
         prompt, sp_file, plugin = args
-        _skill_links(worktree, plugin)
-        argv = _options(worktree, state_dir, _text_file(sp_file), model, effort) + [prompt]
+        sp = _text_file(sp_file)
     else:
         sid, prompt = args
-        argv = _options(worktree, state_dir, _unattended(state_dir), model, effort) + ["resume", sid, prompt]
+        plugin, sp = PLUGIN, _unattended(state_dir)
+    try:
+        guard, sp = _session_role(state_dir, worktree, plugin, sp)
+    except RoleError as e:
+        _report(str(e))
+        return None, None, None
+    if op == "start":
+        if guard is None:   # a role session writes nothing into the worktree before its snapshot, so it gets no skill links
+            _skill_links(worktree, plugin)
+        argv = _options(worktree, state_dir, sp, model, effort, guard) + [prompt]
+    else:
+        argv = _options(worktree, state_dir, sp, model, effort, guard) + ["resume", sid, prompt]
     return argv, _env(), worktree
 
 
@@ -745,13 +859,24 @@ def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort
     """A start in the foreground: the raw stream on this process's stdout, events.jsonl written as it runs; the exit code."""
     if profile() is None:
         return 2
-    _skill_links(worktree, plugin)
-    return _run(worktree, state_dir, _options(worktree, state_dir, system_prompt, model, effort) + [prompt], _env(), True)
+    try:
+        guard, sp = _session_role(state_dir, worktree, plugin, system_prompt)
+    except RoleError as e:
+        _report(str(e))
+        return 2
+    if guard is None:
+        _skill_links(worktree, plugin)
+    return _run(worktree, state_dir, _options(worktree, state_dir, sp, model, effort, guard) + [prompt], _env(), True)
 
 
 def resume(worktree, state_dir, session_id, prompt, model=None, effort=None):
     """A resume of session_id, appending to the same raw log and events.jsonl; the exit code."""
     if profile() is None:
         return 2
-    argv = _options(worktree, state_dir, _unattended(state_dir), model, effort) + ["resume", session_id, prompt]
+    try:
+        guard, sp = _session_role(state_dir, worktree, PLUGIN, _unattended(state_dir))
+    except RoleError as e:
+        _report(str(e))
+        return 2
+    argv = _options(worktree, state_dir, sp, model, effort, guard) + ["resume", session_id, prompt]
     return _run(worktree, state_dir, argv, _env(), False)

@@ -38,7 +38,6 @@ s19live "$RR" rs N01 b
 sess=$t6live_pid
 s19loop "$RR" rs SCHED_PROFILES=a,b USAGE_PROBE=0
 loop1=$t6pid
-DL=$(($(date +%s) + 40))
 SW=$(t6st "$RW" wt) SN=$(t6st "$RN" nc) SU=$(t6st "$RU" au) SR=$(t6st "$RR" rs)
 UW=$(s19unit "$RW" wt N01) UN=$(s19unit "$RN" nc N01) UU=$(s19unit "$RU" au N01) UR=$(s19unit "$RR" rs N01)
 
@@ -69,6 +68,12 @@ r_took2=0
 [ "$(t6starts rs)" = 0 ] && kill -0 "$sess" 2>/dev/null && [ "$(cat "$UR/profile" 2>/dev/null)" = b ] && [ "$(cat "$UR/session.pid")" = "$sess" ] && r_took2=1
 kill "$sess" 2>/dev/null   # the session ends: the loop starts the unit again, from the record (a is cooling)
 t6key nu1
+# DL is a limit, not a sleep: each start check below ends as soon as its start is seen. One bound of 60 s is counted from the
+# last state change of the group (nu1's credential, here): the starts of wt (b freed, the refresh above), rs (the session ends,
+# the kill above), nc and au wait under it. The five-tick waits above take 30 s or more under load, so a bound set before them (+40 at the top
+# of the file) left these starts 0-10 s (S19 #380). The deadline is one for all four starts: au gets 60 s after its state change,
+# and the measured starts of wt (22-41 s after its loop start under load) fit well inside it.
+DL=$(($(date +%s) + 60))
 ge1() { [ "$(t6starts "$1")" -ge 1 ]; }
 onlyb() { ! grep -E " start [^ ]*/state/$1/node/" "$T06/$1.calls" | awk '{print $4}' | grep -qvx b; }
 first_is() { [ "$(s19first "$1" "$2")" = "$3" ]; }      # first_is NAME ID PROFILE
@@ -117,7 +122,9 @@ t6cap "$RS" hold --profile a --kind balance 2>/dev/null
 t6cap "$RS" hold --profile b --kind balance 2>/dev/null
 mkdir -p "$RS/state/sr"
 sr_clause=$(s19clause "$RS" sr N01)
-DL=$(($(date +%s) + 25))
+# DL is a limit, not a sleep: the sd unit's start ends the wait as soon as it is seen (6-8 s under load); 40 s leaves room on a
+# loaded runner (S19 #380).
+DL=$(($(date +%s) + 40))
 dl first_is sd N01 b   # the loop started and its unit runs on b: the unavailable lines were written before
 hbwait "$SD" 2
 said() { [ "$(t6logn "$SD" "\\b$1\\b.*unavailable|unavailable.*\\b$1\\b")" -ge 1 ]; }   # the line exists: a leak check cannot pass for want of a line
