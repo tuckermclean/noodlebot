@@ -26,7 +26,10 @@
 # review session starts read-only (SCHED_READ_ONLY=1; run-session.sh passes --read-only and exports no NOODLEBOT_FORGE* or token),
 # with the model role final_reviewer (S23). Its end copies the session log into the job folder review/<N>/<sha>/ and, when the
 # job has review.json, posts it with reviewer.py post in a process of its own under the reviewer profile and token script; the
-# running-sessions scan reads review/*/session.pid too.
+# running-sessions scan reads review/*/session.pid too. Without the token script (or with one that fails) or a non-empty
+# reviewer-login the step does nothing and logs one line in state/<name>/review.log per loop start; without
+# ~/.config/noodlebot/login it logs that and reviews only the owner's PRs. With SCHED_SCOPE_ISSUES set, scope.py --kind review
+# decides each open PR before candidates and an out-of-scope PR is skipped with one status line per unit per loop start.
 #   tmux new -d -s sched ~/gitrepos/noodlebot/scheduler/loop.sh [owner/name]   (default tuckermclean/themonolith)
 # One loop per repository, each with its own lock, state and status issue.
 #   touch ~/STOP          (every loop exits within seconds; running sessions keep going)
@@ -593,6 +596,7 @@ scope_spec() {
 		if [ -n "$e" ]; then scope_decide node-pr --node "$e"; else scope_decide spec-pr --branch "$b" --pr "$a"; fi ;;
 	fbspec) scope_decide feedback --branch "$b" --pr "$a" ;;
 	fbnode) scope_decide feedback --node "$a" ;;
+	review) scope_decide review --pr "$a" --branch "$e" ;;
 	resume) scope_resume "$a" ;;
 	*) REPLY=out ;;
 	esac
@@ -4186,15 +4190,57 @@ tick() {
 	[ "$listed" = 1 ] || rm -f "$state/waiting.json"
 }
 # --- S17: the review step
-# review_on: 0 when the review step may run: the reviewer token script and a non-empty reviewer login exist, and the pause file
-# $NOODLEBOT_DATA/state/review.stop (the runtime root's state folder) is absent.
+# review_log <text>: one line in state/<name>/review.log (never status.log), for the review step's own notices.
+review_log() { echo "$(date -u +%FT%TZ) $*" >>"$state/review.log"; }
+# review_token_ok: the reviewer token script runs as the forge runs it (<script> <repo>) and prints a non-empty token. Its output
+# is discarded here and never logged.
+review_token_ok() {
+	local s=$HOME/.config/noodlebot/reviewer-token out
+	[ -f "$s" ] || return 1
+	out=$(timeout 30 "$s" "$repo" </dev/null 2>/dev/null) || return 1
+	[ -n "${out//[[:space:]]/}" ]
+}
+# review_on: 0 when the review step may run. The pause file $NOODLEBOT_DATA/state/review.stop (the runtime root's state folder)
+# stops it first and silently; then the reviewer token script is probed, then ~/.config/noodlebot/reviewer-login must be non-empty,
+# then a missing or empty ~/.config/noodlebot/login only says so and lets the owner's PRs go on. Each notice goes to review.log
+# once per loop start, and the checks are cached per loop start.
+rv_tok=-1 rv_tok_said=0 rv_login=-1 rv_login_said=0 rv_bot_done=0 rv_bot_said=0
 review_on() {
 	local l=''
 	[ ! -e "$root/state/review.stop" ] || return 1
-	[ -f "$HOME/.config/noodlebot/reviewer-token" ] || return 1
-	{ IFS= read -r l <"$HOME/.config/noodlebot/reviewer-login"; } 2>/dev/null
-	l=${l%"${l##*[![:space:]]}"}
-	[ -n "$l" ]
+	if [ "$rv_tok" = -1 ]; then
+		if review_token_ok; then rv_tok=1; else rv_tok=0; fi
+		if [ "$rv_tok" = 0 ] && [ "$rv_tok_said" = 0 ]; then
+			rv_tok_said=1
+			review_log "no reviewer App token; nothing reviewed"
+		fi
+	fi
+	[ "$rv_tok" = 1 ] || return 1
+	if [ "$rv_login" = -1 ]; then
+		{ IFS= read -r l <"$HOME/.config/noodlebot/reviewer-login"; } 2>/dev/null
+		l=${l%"${l##*[![:space:]]}"}
+		if [ -n "$l" ]; then
+			rv_login=1
+		else
+			rv_login=0
+			if [ "$rv_login_said" = 0 ]; then
+				rv_login_said=1
+				review_log "no reviewer App login; nothing reviewed"
+			fi
+		fi
+	fi
+	[ "$rv_login" = 1 ] || return 1
+	if [ "$rv_bot_done" = 0 ]; then
+		rv_bot_done=1
+		l=''
+		{ IFS= read -r l <"$HOME/.config/noodlebot/login"; } 2>/dev/null
+		l=${l%"${l##*[![:space:]]}"}
+		if [ -z "$l" ] && [ "$rv_bot_said" = 0 ]; then
+			rv_bot_said=1
+			review_log "no bot login; only the owner's PRs are reviewed"
+		fi
+	fi
+	return 0
 }
 # review_bot_login: the first line of ~/.config/noodlebot/login, trailing blanks and the CR trimmed (empty when none).
 review_bot_login() {
@@ -4214,8 +4260,12 @@ review_settle() {
 # and --bot-login (when the bot login is known), takes the first eligible PR in PR number order, skips a head already
 # prepared or a live review session, runs reviewer.py prepare and writes the pending unit (N, sha, job, worktree) for
 # review_tick. All reviewer.py calls carry the reviewer profile and its token script in their own environment; failures go
-# to state/<name>/review.log and start nothing.
+# to state/<name>/review.log and start nothing. With the work scope (SCHED_SCOPE_ISSUES), each open PR is decided by
+# scope.py (--kind review) before candidates: candidates runs against a shadow state so an out-of-scope PR's seen file
+# never creates its state/review/<N> folder, out-of-scope PRs are skipped (marking their held line for review_tick), and
+# the first eligible in-scope PR is prepared.
 rv_pid='' rv_pre='' rv_n=0
+declare -A rvheld=()
 review_launch() {
 	review_on || return 0
 	if [ -n "$rv_pid" ]; then
@@ -4230,21 +4280,69 @@ review_launch() {
 		exec 9>"$state/review/pass.lock" || exit 0
 		flock -n 9 || exit 0
 		[ -e "$state/review/pending" ] && exit 0
-		out= n= sha= job= wt= rp=
+		out= n= sha= job= wt= rp= cstate=$state rvsh='' crc=0 prc=0 pn= pbr= d=
 		ba=(); [ -z "$blogin" ] || ba=(--bot-login "$blogin")
-		out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
-			python3 -I "$here/reviewer.py" candidates --repo "$repo" --state "$state" --settle "$settle" "${ba[@]}" \
-			2>>"$state/review.log") || exit 0
-		IFS=$'\t' read -r n sha _ < <(printf '%s\n' "$out" | awk -F'\t' '$3 == "eligible" { print $1 "\t" $2 "\t" $3; exit }')
-		[ -n "${n:-}" ] && [ -n "${sha:-}" ] || exit 0
-		[ -e "$state/review/$n/$sha" ] && exit 0
-		if [ -e "$state/review/$n/session.pid" ]; then
-			rp=$(cat "$state/review/$n/session.pid" 2>/dev/null)
-			if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then exit 0; fi
+		declare -A inscope=() outscope=() preex=()
+		if [ "$scope_set" = 1 ]; then
+			while read -r pn pbr _; do
+				[ -n "${pn:-}" ] || continue
+				[[ $pn =~ ^[0-9]+$ ]] || continue
+				scope_decide review --pr "$pn" --branch "${pbr:-}"
+				if [ "$REPLY" = in ]; then
+					inscope[$pn]=1
+				else
+					outscope[$pn]=1
+					[ ! -e "$state/review/$pn" ] || preex[$pn]=1
+					printf '%s\n' "$pn" >"$state/review/held.$pn.tmp.$$" &&
+						mv -f "$state/review/held.$pn.tmp.$$" "$state/review/held.$pn"
+				fi
+			done <"$state/open-prs.tsv"
+			rvsh=$state/review/.cand.$$
+			mkdir -p "$rvsh/review" || exit 0
+			trap 'rm -rf "$rvsh"' EXIT
+			for d in node issue pr adopt; do [ ! -e "$state/$d" ] || ln -s "$state/$d" "$rvsh/$d"; done
+			for d in "$state"/review/*; do
+				[ -d "$d" ] || continue
+				pn=$(basename "$d")
+				[ -n "${inscope[$pn]:-}" ] && ln -s "$d" "$rvsh/review/$pn"
+			done
+			cstate=$rvsh
 		fi
 		out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
+			python3 -I "$here/reviewer.py" candidates --repo "$repo" --state "$cstate" --settle "$settle" "${ba[@]}" \
+			2>>"$state/review.log") || crc=$?
+		if [ -n "$rvsh" ]; then
+			for pn in "${!inscope[@]}"; do
+				d=$rvsh/review/$pn
+				[ -d "$d" ] && [ ! -L "$d" ] || continue
+				if [ ! -e "$state/review/$pn" ]; then mv "$d" "$state/review/$pn"
+				else cp -a "$d/." "$state/review/$pn/"; fi
+			done
+			rm -rf "$rvsh"; rvsh=''; trap - EXIT
+		fi
+		[ "$crc" = 0 ] || exit 0
+		while IFS=$'\t' read -r cn csha cst; do
+			[ -n "${cn:-}" ] || continue
+			[ "$cst" = eligible ] || continue
+			[ -n "${csha:-}" ] || continue
+			if [ "$scope_set" = 1 ] && [ -z "${inscope[$cn]:-}" ]; then continue; fi
+			[ ! -e "$state/review/$cn/$csha" ] || continue
+			if [ -e "$state/review/$cn/session.pid" ]; then
+				rp=$(cat "$state/review/$cn/session.pid" 2>/dev/null)
+				if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then continue; fi
+			fi
+			n=$cn sha=$csha
+			break
+		done < <(printf '%s\n' "$out")
+		[ -n "${n:-}" ] && [ -n "${sha:-}" ] || exit 0
+		out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
 			python3 -I "$here/reviewer.py" prepare "$n" --repo "$repo" --state "$state" --settle "$settle" "${ba[@]}" \
-			2>>"$state/review.log") || exit 0
+			2>>"$state/review.log") || prc=$?
+		# prepare's own candidates pass would write a seen file for every open PR: drop the out-of-scope review/N folders it made.
+		for pn in "${!outscope[@]}"; do
+			[ -n "${preex[$pn]:-}" ] || rm -rf "$state/review/$pn"
+		done
+		[ "$prc" = 0 ] || exit 0
 		job=$(printf '%s\n' "$out" | sed -n 1p)
 		wt=$(printf '%s\n' "$out" | sed -n 2p)
 		[ -n "$job" ] && [ -n "$wt" ] || exit 0
@@ -4292,17 +4390,33 @@ review_ended() {
 		say "$saw; review of PR #$n at $sha ended (rc $rc) with no review.json; nothing posted"
 	fi
 }
+# rv_held_flush <saw>: the out-of-scope PRs the review pass marked (state/review/held.<N>): one status line per unit per loop
+# start says the work scope holds its review.
+rv_held_flush() {
+	local saw=$1 f n
+	for f in "$state"/review/held.*; do
+		[ -e "$f" ] || continue
+		n=${f##*/held.}
+		rm -f "$f"
+		case $n in '' | *[!0-9]*) continue ;; esac
+		[ -z "${rvheld[$n]:-}" ] || continue
+		rvheld[$n]=1
+		say "$saw; review/$n: the work scope holds it"
+	done
+}
 # review_tick <saw>: launch the tick's pass and take the pending review unit (from review_launch) into the start machinery:
 # want (the queue, SCHED_RAMP=1) or a direct start when the throttle and holds are open.
 review_tick() {
-	local saw=$1 n sha job wt
+	local saw=$1 n sha job wt br
 	review_launch
 	review_on || return 0
+	rv_held_flush "$saw"
 	[ -f "$state/review/pending" ] || return 0
 	IFS=$'\t' read -r n sha job wt <"$state/review/pending" || return 0
 	[[ ${n:-} =~ ^[0-9]+$ ]] && [ -n "${sha:-}" ] && [ -n "${job:-}" ] && [ -n "${wt:-}" ] || return 0
+	br=$(awk -v n="$n" '$1 == n { print $2; exit }' "$state/open-prs.tsv" 2>/dev/null) || br=''
 	if [ "$ramp" = 1 ]; then
-		want "review/$n" review - "$state/review/$n" "review|$n|$sha|$job|$wt"
+		want "review/$n" review - "$state/review/$n" "review|$n|$sha|$job|$wt|$br"
 	elif [ "$starthold" != 1 ] && [ "$pol_hold" != 1 ] && ! full; then
 		start_review "$n" "$sha" "$job" "$wt" "$saw"
 	fi
