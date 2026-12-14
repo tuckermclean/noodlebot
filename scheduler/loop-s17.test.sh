@@ -189,6 +189,8 @@ s17ticks 2 sc1 || fail "S17-AC-7 setup: sc1 loop ran 2 more ticks"
 s17ok sc1 "S17-AC-7: a PR whose home issue (spec/triage-7-x -> 7) is not in SCHED_SCOPE_ISSUES=5 gets no review session and nothing posted" sc1_held_ok
 s17ok sc1 "S17-AC-7: one status-log line says the scope holds its review unit (review/7)" test "$(scope_line_n sc1)" = 1
 s17okw sc0 "S17-AC-7: with SCHED_SCOPE_ISSUES absent both PRs (home issues 5 and 7) are reviewed" 15 both_sc0
+# s17called TAG: the pre-existing s17called needs its count; a one-argument call prints the count so the exact-count check below works
+s17called() { if [ $# -lt 2 ]; then s17calls "$1"; else [ "$(s17calls "$1")" -ge "$2" ]; fi; }
 s17ok sc0 "S17-AC-7: with SCHED_SCOPE_ISSUES absent both PRs are reviewed once each (two prepare calls, two sessions)" test "$(s17rev_n sc0 prepare)" = 2 -a "$(s17called sc0)" = 2
 s17ok sc0 "S17-AC-7: with SCHED_SCOPE_ISSUES absent no status-log line says the scope holds a review" test -z "$(grep -E 'scope holds' "$(s17log sc0)" 2>/dev/null)"
 s17stop sc1
