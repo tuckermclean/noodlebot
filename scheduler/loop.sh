@@ -25,8 +25,11 @@
 # lists the unit review/<N> with the waiting units (started through the queue or directly, with the throttle's hold). The
 # review session starts read-only (SCHED_READ_ONLY=1; run-session.sh passes --read-only and exports no NOODLEBOT_FORGE* or token),
 # with the model role final_reviewer (S23). Its end copies the session log into the job folder review/<N>/<sha>/ and, when the
-# job has review.json, posts it with reviewer.py post in a process of its own under the reviewer profile and token script; the
-# running-sessions scan reads review/*/session.pid too. Without the token script (or with one that fails) or a non-empty
+# job has review.json, posts it with reviewer.py post in a process of its own under the reviewer profile and token script;
+# otherwise it adds one to review/<N>/<sha>/attempts and, at 2 attempts, posts one no-verdict note with post --no-verdict and
+# starts no further session at that head (a job folder with no record and fewer than 2 attempts is retried at its head without
+# another prepare; a new head starts the count again). The running-sessions scan reads review/*/session.pid too, so a
+# restarted loop takes a live review session over and runs its end. Without the token script (or with one that fails) or a non-empty
 # reviewer-login the step does nothing and logs one line in state/<name>/review.log per loop start; without
 # ~/.config/noodlebot/login it logs that and reviews only the owner's PRs. With SCHED_SCOPE_ISSUES set, scope.py --kind review
 # decides each open PR before candidates and an out-of-scope PR is skipped with one status line per unit per loop start.
@@ -4197,7 +4200,7 @@ review_log() { echo "$(date -u +%FT%TZ) $*" >>"$state/review.log"; }
 review_token_ok() {
 	local s=$HOME/.config/noodlebot/reviewer-token out
 	[ -f "$s" ] || return 1
-	out=$(timeout 10 "$s" "$repo" </dev/null 2>/dev/null) || return 1
+	out=$(timeout 10 "$s" "$repo" 2>/dev/null </dev/null) || return 1
 	[ -n "${out//[[:space:]]/}" ]
 }
 # review_on: 0 when the review step may run. The pause file $NOODLEBOT_DATA/state/review.stop (the runtime root's state folder)
@@ -4256,6 +4259,14 @@ review_settle() {
 	case $s in '' | *[!0-9]*) s=600 ;; esac
 	printf '%s' "$s"
 }
+# review_attempts <job>: the failed review sessions so far at a job folder's head (the integer in <job>/attempts; 0 when none).
+review_attempts() {
+	local a=''
+	{ IFS= read -r a <"$1/attempts"; } 2>/dev/null
+	a=${a//[[:space:]]/}
+	case $a in '' | *[!0-9]*) a=0 ;; esac
+	printf '%s' "$a"
+}
 # review_launch: start one background review pass unless one still runs (rv_pid, and a non-blocking flock on
 # state/<name>/review/pass.lock for a restarted loop or another process). review_tick calls it once the review step is on.
 # The pass runs reviewer.py candidates with --settle
@@ -4281,7 +4292,7 @@ review_launch() {
 		exec 9>"$state/review/pass.lock" || exit 0
 		flock -n 9 || exit 0
 		[ -e "$state/review/pending" ] && exit 0
-		out= n= sha= job= wt= rp= cstate=$state rvsh='' crc=0 prc=0 pn= pbr= d=
+		out= n= sha= job= wt= cstate=$state rvsh='' crc=0 prc=0 pn= pbr= d= att=0 reuse=0
 		ba=(); [ -z "$blogin" ] || ba=(--bot-login "$blogin")
 		declare -A inscope=() outscope=() preex=()
 		if [ "$scope_set" = 1 ]; then
@@ -4327,26 +4338,38 @@ review_launch() {
 			[ "$cst" = eligible ] || continue
 			[ -n "${csha:-}" ] || continue
 			if [ "$scope_set" = 1 ] && [ -z "${inscope[$cn]:-}" ]; then continue; fi
-			[ ! -e "$state/review/$cn/$csha" ] || continue
-			if [ -e "$state/review/$cn/session.pid" ]; then
-				rp=$(cat "$state/review/$cn/session.pid" 2>/dev/null)
-				if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then continue; fi
-			fi
+			# a session.pid still there means a live session or one whose end the scan has yet to process
+			[ ! -e "$state/review/$cn/session.pid" ] || continue
+			d=$state/review/$cn/$csha
+			[ ! -f "$d/record.json" ] || continue
+			att=$(review_attempts "$d")
+			[ "$att" -lt 2 ] || continue   # 2 failed attempts at this head: one no-verdict note, no further session
 			n=$cn sha=$csha
+			if [ -d "$d" ] && [ -f "$d/prompt.md" ]; then   # an earlier job at this head with no record: retry it in place
+				reuse=1 job=$d wt=$wtroot/review-$cn
+			fi
 			break
 		done < <(printf '%s\n' "$out")
 		[ -n "${n:-}" ] && [ -n "${sha:-}" ] || exit 0
-		out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
-			python3 -I "$here/reviewer.py" prepare "$n" --repo "$repo" --state "$state" --settle "$settle" "${ba[@]}" \
-			2>>"$state/review.log") || prc=$?
-		# prepare's own candidates pass would write a seen file for every open PR: drop the out-of-scope review/N folders it made.
-		for pn in "${!outscope[@]}"; do
-			[ -n "${preex[$pn]:-}" ] || rm -rf "$state/review/$pn"
-		done
-		[ "$prc" = 0 ] || exit 0
-		job=$(printf '%s\n' "$out" | sed -n 1p)
-		wt=$(printf '%s\n' "$out" | sed -n 2p)
-		[ -n "$job" ] && [ -n "$wt" ] || exit 0
+		if [ "$reuse" = 1 ]; then
+			:   # the earlier job folder stays as it is (an earlier review.json, if any, is still valid at this head)
+		else
+			out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
+				python3 -I "$here/reviewer.py" prepare "$n" --repo "$repo" --state "$state" --settle "$settle" "${ba[@]}" \
+				2>>"$state/review.log") || prc=$?
+			# prepare's own candidates pass would write a seen file for every open PR: drop the out-of-scope review/N folders it made.
+			for pn in "${!outscope[@]}"; do
+				[ -n "${preex[$pn]:-}" ] || rm -rf "$state/review/$pn"
+			done
+			[ "$prc" = 0 ] || exit 0
+			job=$(printf '%s\n' "$out" | sed -n 1p)
+			wt=$(printf '%s\n' "$out" | sed -n 2p)
+			[ -n "$job" ] && [ -n "$wt" ] || exit 0
+			# an earlier job folder at this head may hold attempts: keep the count across the prepare
+			if [ "$att" -gt 0 ] && [ -d "$job" ]; then
+				printf '%s\n' "$att" >"$job/attempts.tmp" && mv -f "$job/attempts.tmp" "$job/attempts"
+			fi
+		fi
 		printf '%s\t%s\t%s\t%s\n' "$n" "$sha" "$job" "$wt" >"$state/review/pending.tmp.$$" &&
 			mv -f "$state/review/pending.tmp.$$" "$state/review/pending"
 	) 9>&- &
@@ -4370,9 +4393,11 @@ start_review() {
 # review_ended <dir> <saw> <rc>: a review session (state/review/<N>) is gone. Its session log goes into the job folder
 # review/<N>/<sha>/ as evidence; when the job holds review.json it is posted at that head with reviewer.py post in a process
 # of its own (reviewer profile and token script in that process's environment, never the session's). A head that moved is
-# recorded by post as `head moved`, and a later pass reviews the new head.
+# recorded by post as `head moved`, and a later pass reviews the new head. A session without review.json adds one to
+# review/<N>/<sha>/attempts; at 2 attempts one no-verdict note is posted with post --no-verdict and no further session starts
+# at that head (review_launch).
 review_ended() {
-	local d=$1 saw=$2 rc=$3 n sha job out prc
+	local d=$1 saw=$2 rc=$3 n sha job out prc att
 	n=$(basename "$d")
 	sha=$(cat "$d/sha" 2>/dev/null)
 	[ -n "$sha" ] || { say "$saw; review/$n ended (rc $rc) with no head recorded"; return; }
@@ -4388,7 +4413,21 @@ review_ended() {
 		if [ "$prc" = 0 ]; then say "$saw; review of PR #$n at $sha: ${out:-posted}"
 		else say "$saw; review of PR #$n at $sha: reviewer.py post failed (exit $prc; see review.log)"; fi
 	else
-		say "$saw; review of PR #$n at $sha ended (rc $rc) with no review.json; nothing posted"
+		mkdir -p "$job" 2>/dev/null
+		att=$(review_attempts "$job"); att=$((att + 1))
+		if printf '%s\n' "$att" >"$job/attempts.tmp" && mv -f "$job/attempts.tmp" "$job/attempts"; then
+			if [ "$att" -ge 2 ]; then
+				out=$(env NOODLEBOT_FORGE_PROFILE=reviewer NOODLEBOT_FORGE_REVIEWER_TOKEN_SCRIPT="$HOME/.config/noodlebot/reviewer-token" \
+					python3 -I "$here/reviewer.py" post "$n" "$sha" --repo "$repo" --state "$state" --no-verdict \
+					2>>"$state/review.log"); prc=$?
+				if [ "$prc" = 0 ]; then say "$saw; review of PR #$n at $sha: no verdict after $att attempts: ${out:-no verdict posted}"
+				else say "$saw; review of PR #$n at $sha: no verdict after $att attempts: reviewer.py post --no-verdict failed (exit $prc; see review.log)"; fi
+			else
+				say "$saw; review of PR #$n at $sha ended (rc $rc) with no review.json; attempt $att of 2"
+			fi
+		else
+			say "$saw; review of PR #$n at $sha ended (rc $rc) with no review.json; nothing posted"
+		fi
 	fi
 }
 # rv_held_flush <saw>: the out-of-scope PRs the review pass marked (state/review/held.<N>): one status line per unit per loop
@@ -4416,6 +4455,12 @@ review_tick() {
 	[ -f "$state/review/pending" ] || return 0
 	IFS=$'\t' read -r n sha job wt <"$state/review/pending" || return 0
 	[[ ${n:-} =~ ^[0-9]+$ ]] && [ -n "${sha:-}" ] && [ -n "${job:-}" ] && [ -n "${wt:-}" ] || return 0
+	# the head may have been posted, given its no-verdict note or started since the pass picked it: drop the stale pending unit
+	if [ -e "$state/review/$n/$sha/record.json" ] || [ -e "$state/review/$n/session.pid" ] ||
+		[ "$(review_attempts "$state/review/$n/$sha")" -ge 2 ]; then
+		rm -f "$state/review/pending"
+		return 0
+	fi
 	br=$(awk -v n="$n" '$1 == n { print $2; exit }' "$state/open-prs.tsv" 2>/dev/null) || br=''
 	if [ "$ramp" = 1 ]; then
 		want "review/$n" review - "$state/review/$n" "review|$n|$sha|$job|$wt|$br"
