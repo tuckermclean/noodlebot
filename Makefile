@@ -381,6 +381,7 @@ TESTS = \
 	scheduler/forge-g11.test.sh \
 	scheduler/forge-g09.test.sh \
 	scheduler/forge-g12.test.sh \
+	scheduler/forge-g14.test.sh \
 	scheduler/forge-s16.test.sh \
 	scheduler/reviewer.test.sh \
 	scheduler/reviewer-draft.test.sh \
