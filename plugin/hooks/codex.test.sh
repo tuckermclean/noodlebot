@@ -195,5 +195,22 @@ verdict S42-AC-2 "--role tester wins over NOODLEBOT_ROLE=reviewer: a test-path w
 f="$work/ws-cwd.json"; hook "$f" "$work/elsewhere" apply_patch "$p_add_ok" "$R"
 allow_case S42-AC-2 "apply_patch: workspace_cwd is the root (testdata write allowed, not outside the repo)" "$f" --role tester
 
+# ---------- 8: a checker that raises blocks a guarded tool call (fail closed); early allows stay ----------
+# A scratch copy of the adapter next to a stub guard.py whose check() raises injects an internal checker error.
+fault="$work/fault"; mkdir -p "$fault"
+cp "$codex" "$fault/codex.py"
+printf 'def check(*args, **kwargs):\n    raise RuntimeError("boom")\n' >"$fault/guard.py"
+codex_main="$codex"; codex="$fault/codex.py"
+f="$work/fault-bash.json"; hook "$f" "$R" Bash 'echo x > scheduler/foo.test.sh'
+run "" "$f" --role tester
+verdict S42-AC-2 "a guarded Bash call blocks when the checker raises" block
+f="$work/fault-no-role.json"; hook "$f" "$R" Bash 'echo x > scheduler/foo.test.sh'
+run "" "$f"
+verdict S42-AC-2 "an unguarded session is still allowed when the checker raises" allow
+f="$work/fault-read.json"; hook "$f" "$R" Read 'src/main.py'
+run "" "$f" --role tester
+verdict S42-AC-2 "an unrelated tool name is still allowed when the checker raises" allow
+codex="$codex_main"
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all Codex adapter checks"
