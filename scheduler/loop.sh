@@ -4193,22 +4193,23 @@ tick() {
 # review_log <text>: one line in state/<name>/review.log (never status.log), for the review step's own notices.
 review_log() { echo "$(date -u +%FT%TZ) $*" >>"$state/review.log"; }
 # review_token_ok: the reviewer token script runs as the forge runs it (<script> <repo>) and prints a non-empty token. Its output
-# is discarded here and never logged.
+# is discarded here and never logged. timeout 10 as the backstop (a hanging script must not hold the tick long).
 review_token_ok() {
 	local s=$HOME/.config/noodlebot/reviewer-token out
 	[ -f "$s" ] || return 1
-	out=$(timeout 30 "$s" "$repo" </dev/null 2>/dev/null) || return 1
+	out=$(timeout 10 "$s" "$repo" </dev/null 2>/dev/null) || return 1
 	[ -n "${out//[[:space:]]/}" ]
 }
 # review_on: 0 when the review step may run. The pause file $NOODLEBOT_DATA/state/review.stop (the runtime root's state folder)
 # stops it first and silently; then the reviewer token script is probed, then ~/.config/noodlebot/reviewer-login must be non-empty,
 # then a missing or empty ~/.config/noodlebot/login only says so and lets the owner's PRs go on. Each notice goes to review.log
-# once per loop start, and the checks are cached per loop start.
+# once per loop start; a success is cached for the loop run, a failure is re-probed each tick so a token script or login that
+# recovers turns reviewing back on without a loop restart.
 rv_tok=-1 rv_tok_said=0 rv_login=-1 rv_login_said=0 rv_bot_done=0 rv_bot_said=0
 review_on() {
 	local l=''
 	[ ! -e "$root/state/review.stop" ] || return 1
-	if [ "$rv_tok" = -1 ]; then
+	if [ "$rv_tok" != 1 ]; then
 		if review_token_ok; then rv_tok=1; else rv_tok=0; fi
 		if [ "$rv_tok" = 0 ] && [ "$rv_tok_said" = 0 ]; then
 			rv_tok_said=1
@@ -4216,7 +4217,7 @@ review_on() {
 		fi
 	fi
 	[ "$rv_tok" = 1 ] || return 1
-	if [ "$rv_login" = -1 ]; then
+	if [ "$rv_login" != 1 ]; then
 		{ IFS= read -r l <"$HOME/.config/noodlebot/reviewer-login"; } 2>/dev/null
 		l=${l%"${l##*[![:space:]]}"}
 		if [ -n "$l" ]; then
@@ -4256,7 +4257,8 @@ review_settle() {
 	printf '%s' "$s"
 }
 # review_launch: start one background review pass unless one still runs (rv_pid, and a non-blocking flock on
-# state/<name>/review/pass.lock for a restarted loop or another process). The pass runs reviewer.py candidates with --settle
+# state/<name>/review/pass.lock for a restarted loop or another process). review_tick calls it once the review step is on.
+# The pass runs reviewer.py candidates with --settle
 # and --bot-login (when the bot login is known), takes the first eligible PR in PR number order, skips a head already
 # prepared or a live review session, runs reviewer.py prepare and writes the pending unit (N, sha, job, worktree) for
 # review_tick. All reviewer.py calls carry the reviewer profile and its token script in their own environment; failures go
@@ -4267,7 +4269,6 @@ review_settle() {
 rv_pid='' rv_pre='' rv_n=0
 declare -A rvheld=()
 review_launch() {
-	review_on || return 0
 	if [ -n "$rv_pid" ]; then
 		kill -0 "$rv_pid" 2>/dev/null && return 0
 		wait "$rv_pid" 2>/dev/null; rv_pid=''
@@ -4404,13 +4405,14 @@ rv_held_flush() {
 		say "$saw; review/$n: the work scope holds it"
 	done
 }
-# review_tick <saw>: launch the tick's pass and take the pending review unit (from review_launch) into the start machinery:
+# review_tick <saw>: with the review step on (review_on, once a tick: the probe's timeout bounds the tick's delay), launch
+# the tick's pass and take the pending review unit (from review_launch) into the start machinery:
 # want (the queue, SCHED_RAMP=1) or a direct start when the throttle and holds are open.
 review_tick() {
 	local saw=$1 n sha job wt br
-	review_launch
 	review_on || return 0
 	rv_held_flush "$saw"
+	review_launch
 	[ -f "$state/review/pending" ] || return 0
 	IFS=$'\t' read -r n sha job wt <"$state/review/pending" || return 0
 	[[ ${n:-} =~ ^[0-9]+$ ]] && [ -n "${sha:-}" ] && [ -n "${job:-}" ] && [ -n "${wt:-}" ] || return 0
