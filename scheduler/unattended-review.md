@@ -22,6 +22,7 @@ The job folder is {job}. Its context folder holds pr.md (the description), diff.
 
 ## Running things
 
+- The model policy file the run names is "$NOODLEBOT_MODELS" when that variable is set. If "$NOODLEBOT_MODELS" is unset or empty, the run names no model policy file. The scheduler selects the review session's model and effort before launch.
 - Run the RED and GREEN tests yourself only where it is cheap, and otherwise rely on checks.md and ci.json.
 - Keep every run bounded: test runners get bounded workers, the bound that AGENTS.md names or at most two where it names none, one test runner at a time, and a timeout on each command.
 - Never run a whole suite with its cache off.
