@@ -76,6 +76,7 @@ chmod +x "$S23/bin/claude"
 s36end_loop() {
 	local t=$1; shift
 	mkdir -p "$S23/$t/nb/plugin/hooks" && cp "$src/../plugin/hooks/guard.py" "$S23/$t/nb/plugin/hooks/guard.py"   # the guard the result check judges by (<plugin>/hooks/guard.py)
+	mkdir -p "$S23/$t/nb/plugin/hooks" && cp "$src/../plugin/hooks/codex.py" "$S23/$t/nb/plugin/hooks/codex.py"   # S42: a guarded roles/<n> start needs the adapter
 	s23profile "$t" poolcodex HARNESS=codex   # a codex profile takes no AUTH key (s36new's file, with AUTH=oauth, cannot start a session)
 	s23loop "$t" SCHED_PROFILES=poolalpha,poolcodex CODEX_HOME="$S23/$t/codexhome" FAKE_CODEX_LOG="$S23/$t/codexlog" \
 		FAKE_CODEX_OUTPUT="$src/testdata/harness/codex/normal.jsonl" FAKE_CODEX_COUNT="$S23/$t/codexlog/count" "$@"

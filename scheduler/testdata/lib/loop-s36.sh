@@ -44,6 +44,7 @@ s36new() {
 	s36catalog "$t"; s36policy "$t"
 	printf '%s' "$2" >"$sch/harnesses/codex-roles"
 	mkdir -p "$d/nb/plugin/agents" "$d/codexhome" "$d/codexlog"
+	mkdir -p "$d/nb/plugin/hooks" && cp "$src/../plugin/hooks/codex.py" "$d/nb/plugin/hooks/codex.py"   # S42: a guarded roles/<n> start needs the adapter
 	printf -- '---\nname: tester\n---\nYou are the tester.\n' >"$d/nb/plugin/agents/tester.md"
 	printf -- '---\nname: reviewer\n---\nYou are the reviewer.\n' >"$d/nb/plugin/agents/reviewer.md"
 	echo chatgpt >"$d/codexhome/fake-login"

@@ -55,10 +55,10 @@ ck "S36-AC-2: the fake harness takes the role_session:<role> capabilities from F
 	want SCHED_HARNESS=fake FAKE_HARNESS_CAPS=resume,role_sessions,role_session:tester
 
 # the Codex backend: the real scheduler (codex-roles as shipped) and a scratch copy whose codex-roles is written per case
-W=resume,role_session:reviewer,role_sessions,usage
-ck "S36-AC-2: Codex with the real codex-roles reports exactly resume,role_session:reviewer,role_sessions,usage" want SCHED_HARNESS=codex
-ck "S36-AC-2: scheduler/harnesses/codex-roles exists and names only reviewer (S39: S36's table qualifies it)" \
-	sh -c "[ -f '$croles' ] && [ \"\$(grep -v '^[[:space:]]*\$' '$croles')\" = reviewer ]"
+W=resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage
+ck "S36-AC-2: Codex with the real codex-roles reports exactly resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage" want SCHED_HARNESS=codex
+ck "S36-AC-2: scheduler/harnesses/codex-roles exists and names tester, implementer and reviewer" \
+	sh -c "[ -f '$croles' ] && [ \"\$(grep -v '^[[:space:]]*\$' '$croles')\" = \"\$(printf '%s\n%s\n%s' tester implementer reviewer)\" ]"
 sch=$S/sched
 mkdir -p "$sch" && cp "$src/harness.py" "$sch/" && cp -R "$src/harnesses" "$sch/harnesses" && rm -f "$sch/harnesses/codex-roles"
 cr=$sch/harnesses/codex-roles

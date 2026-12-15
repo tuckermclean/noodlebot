@@ -18,8 +18,9 @@ import _thread
 
 NAME = "codex"
 CAPS = ["resume", "usage"]
-# S36: the guard roles a role session may run under Codex, one per line in codex-roles (next to this file; empty while S29's
-# recorded run qualifies no role; a missing file names none). PLUGIN is the plugin a resume reads a role agent from: a resume
+# S36: the guard roles a role session may run under Codex, one per line in codex-roles (next to this file; S42's recorded
+# real Codex runs prove the blocks, and the shipped file names tester, implementer and reviewer; a missing file names none).
+# PLUGIN is the plugin a resume reads a role agent from: a resume
 # is given no plugin dir, so it uses the plugin next to this scheduler, as claude_code.py's resume does.
 ROLE_GUARDS = ("tester", "implementer", "reviewer")
 CODEX_ROLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-roles")
@@ -28,6 +29,18 @@ PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)
 # key); run-session.sh's forge variables are dropped too.
 PROVIDER_VARS = ("OPENAI_API_KEY", "CODEX_API_KEY")
 FORGE_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "NOODLEBOT_FORGE_TOKEN_SCRIPT")
+# S42: the guard hook a session registers through the argv. The kind of a state folder <state>/<repo>/<kind>/<id> is its
+# parent's name: node and pr sessions run the orchestrator's guard, triage and adoption register the hook without a role (the
+# hook then allows, and their permissions are unchanged), and every role session (a folder with request.json: <unit>/roles/<n>,
+# or the unit test's <state>/<repo>/review/<id>) registers its request's guard role. A guarded session (node, pr, and every
+# role session) fails closed when the hook cannot be registered: it never runs unguarded. Any other kind is unknown and
+# registers nothing, so the S25/S36 tests' arbitrary state folders keep the argv they had.
+HOOK_KINDS = {"node": ("orchestrator", True), "pr": ("orchestrator", True), "issue": (None, False), "adopt": (None, False)}
+ROLE_KINDS = ("review", "roles")
+HOOK_MATCHER = "Bash|apply_patch"
+# S33 Changes 2/S42: the variables a role session's environment loses (the same ones claude_code.py's ROLE_DROPPED names).
+ROLE_DROPPED = ("NOODLEBOT_FORGE", "NOODLEBOT_FORGE_REPO", "NOODLEBOT_FORGE_TOKEN_SCRIPT", "GH_TOKEN", "GITHUB_TOKEN",
+                "NOODLEBOT_ROLES", "NOODLEBOT_MODELS", "NOODLEBOT_MODEL_ROLE")
 # S25 Changes 8: the model policy's efforts as Codex takes them (its levels at the fixtures' version; max is xhigh, and
 # minimal is never chosen). An effort outside this table is not passed.
 EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
@@ -65,9 +78,57 @@ def capabilities():
     return list(CAPS) + (["role_sessions"] + ["role_session:%s" % r for r in roles] if roles else [])
 
 
+# S42-AC-4: role dispatch under Codex turns on only with the guard hooks available (the backend's plugin carries the adapter,
+# and the installed codex reports the hooks feature enabled) and the owner's routed roles (a version 2 policy and a catalog).
+# The feature probe runs once per process; every failure is False, so a Codex without hooks or the routed policy keeps S25
+# D1's answer (no role agents). The admission itself is capacity.py's lacks_roles and the router's "roles" need.
+_HOOKS = []   # the probe's answer, once per process: [True] or [False]
+
+
+def _hooks_available():
+    """S42-AC-4: True when this plugin carries the guard adapter and `codex features list` reports the hooks feature
+    enabled: a line whose whitespace-split first word is hooks, with no word removed, and whose last word is true. Probed
+    once per process; any exception, a non-zero exit or no such line is False (fail closed)."""
+    if _HOOKS:
+        return _HOOKS[0]
+    ok = False
+    if _adapter(PLUGIN) is not None:
+        import subprocess
+        try:
+            p = subprocess.run(["codex", "features", "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=20)
+            if p.returncode == 0:
+                for line in p.stdout.decode("utf-8", "replace").splitlines():
+                    words = line.split()
+                    if words and words[0] == "hooks" and "removed" not in words and words[-1] == "true":
+                        ok = True
+                        break
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+    _HOOKS.append(ok)
+    return ok
+
+
+def _routed_roles():
+    """S42-AC-4: True when role dispatch goes by role request under a valid version 2 policy and a catalog: the owner's
+    models.json parses as a JSON object whose "version" is the integer 2 (models.py's version_2) and catalog.json parses as
+    a JSON object. The configuration folder is the environment's HOME, else the user's; any read or parse error is False."""
+    conf = os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".config", "noodlebot")
+    try:
+        with open(os.path.join(conf, "models.json"), encoding="utf-8") as f:
+            policy = json.load(f)
+        with open(os.path.join(conf, "catalog.json"), encoding="utf-8") as f:
+            catalog = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (isinstance(policy, dict) and type(policy.get("version")) is int and policy["version"] == 2
+            and isinstance(catalog, dict))
+
+
 def roles_capable():
-    """No role agents: a node build's skill dispatches them, so the loop starts no such session under Codex (S25 D1)."""
-    return False
+    """S42-AC-4: role dispatch is on only when the guard hooks are available and the owner's version 2 policy and catalog
+    route roles; otherwise False (S25 D1: a node build's skill dispatches the role agents)."""
+    return _hooks_available() and _routed_roles()
 
 
 def small_capable():
@@ -614,11 +675,15 @@ def _run(worktree, state_dir, argv, env, fresh):
 
 # --- the command of a start and of a resume (S25 D4, D5) -------------------------------------------------------------
 
-def _env():
-    """This process's environment without the provider variables and the forge's. The Codex login is Codex's own file,
-    which only the codex command reads; CODEX_HOME is kept as inherited."""
-    drop = PROVIDER_VARS + FORGE_VARS
-    return {k: v for k, v in os.environ.items() if k not in drop}
+def _env(role=None):
+    """This process's environment without the provider variables and the forge's. A role session (S42: role is its guard
+    role) loses ROLE_DROPPED too and names the role as NOODLEBOT_ROLE, as claude_code.py's role session does. The Codex login
+    is Codex's own file, which only the codex command reads; CODEX_HOME is kept as inherited."""
+    drop = PROVIDER_VARS + FORGE_VARS + (ROLE_DROPPED if role else ())
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    if role:
+        env["NOODLEBOT_ROLE"] = role
+    return env
 
 
 def _text_file(path):
@@ -688,12 +753,67 @@ def _agent_body(agent, worktree, plugin):
 
 
 def _session_role(state_dir, worktree, plugin, sp):
-    """(guard role, developer instructions) of a session: a role session's guard role and its agent's definition, else
-    (None, sp), the ordinary session's system prompt sp. RoleError when a role session cannot start."""
+    """(request, guard role, developer instructions) of a session: a role session's request.json, its guard role and its
+    agent's definition, else (None, None, sp), the ordinary session's system prompt sp. RoleError when a role session cannot
+    start."""
     req = _role_request(state_dir)
     if req is None:
-        return None, sp
-    return req[1], _agent_body(req[0], worktree, plugin)
+        return None, None, sp
+    return req, req[1], _agent_body(req[0], worktree, plugin)
+
+
+# --- the guard hook (S42) ----------------------------------------------------------------------------------------------
+
+def _kind(state_dir):
+    """The session kind of a state folder <state>/<repo>/<kind>/<id>: its parent folder's name; "" when there is none."""
+    return os.path.basename(os.path.dirname(os.path.abspath(state_dir))) if state_dir else ""
+
+
+def _guard_hook(state_dir, request):
+    """(guard role of the hook, strict) when the session registers the guard hook, None when it registers none: node and pr
+    sessions run the orchestrator's guard, triage and adoption register the hook without a role (it allows), and a role
+    session (request is not None) registers its guard role. strict says a missing adapter must refuse the session: node, pr,
+    and every role session, review and roles alike; neither is best-effort."""
+    kind = _kind(state_dir)
+    if kind in HOOK_KINDS:
+        return HOOK_KINDS[kind]
+    if kind in ROLE_KINDS and request is not None:
+        return request[1], True
+    return None
+
+
+def _adapter(plugin):
+    """The guard hook's adapter under a plugin, made absolute and real; None when the plugin carries no hooks/codex.py."""
+    try:
+        path = os.path.join(os.path.realpath(plugin), "hooks", "codex.py")
+    except (TypeError, ValueError):
+        return None
+    return path if os.path.isfile(path) else None
+
+
+def _hook_config(adapter, role):
+    """The PreToolUse hook as one TOML inline-table value (json.dumps strings are TOML basic strings, as the developer
+    instructions use): one matcher for Bash and apply_patch, one command handler that runs the adapter under python3 -I, with
+    the session's guard role when it has one."""
+    command = "python3 -I " + adapter + (" --role " + role if role else "")
+    return "hooks.PreToolUse=[{matcher=%s, hooks=[{type=%s, command=%s}]}]" % (
+        json.dumps(HOOK_MATCHER), json.dumps("command"), json.dumps(command))
+
+
+def _hook(state_dir, plugin, request):
+    """The (guard role, adapter path) the argv registers, or None when the session registers nothing. RoleError when a
+    guarded session's plugin carries no adapter: it must not run."""
+    reg = _guard_hook(state_dir, request)
+    if reg is None:
+        return None
+    role, strict = reg
+    adapter = _adapter(plugin)
+    if adapter is None:
+        if strict:
+            raise RoleError("codex: the guard hook cannot be registered: the plugin carries no hooks/codex.py; the session "
+                            "is not started")
+        return None
+    return role, adapter
 
 
 def _git_common_dir(worktree):
@@ -732,12 +852,14 @@ def _git_dirs(worktree):
     return [common] + ([own] if own and os.path.realpath(own) != os.path.realpath(common) else [])
 
 
-def _options(worktree, state_dir, sp, model, effort, guard=None):
+def _options(worktree, state_dir, sp, model, effort, guard=None, hook=None):
     """The options of a start and of a resume, in D4's order (the non-global exec options come before `resume`). The system
     prompt is a TOML basic string (JSON's escapes, with DEL escaped too). A role session (S36: guard is its guard role) runs
     under its guard role's sandbox instead, and the network is off: the reviewer's is read-only with no writable root; the
     tester's and the implementer's is workspace-write over the git directories and the scratch folder <state>/tmp, with /tmp
-    and $TMPDIR excluded."""
+    and $TMPDIR excluded. S42: hook (a _hook() result) adds the session's guard hook before the model and effort options:
+    the hooks feature is enabled, the PreToolUse hook is one -c value, and the stored trust is bypassed (the deployment vets
+    the adapter)."""
     if guard is None:
         argv = ["codex", "exec", "--json", "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
                 "-c", "sandbox_workspace_write.network_access=true"]
@@ -755,6 +877,8 @@ def _options(worktree, state_dir, sp, model, effort, guard=None):
     for root in roots:
         argv += ["--add-dir", root]
     argv += ["-c", "developer_instructions=" + json.dumps(sp, ensure_ascii=False).replace("\x7f", "\\u007f")]
+    if hook is not None:
+        argv += ["--enable", "hooks", "-c", _hook_config(hook[1], hook[0]), "--dangerously-bypass-hook-trust"]
     if model:
         argv += ["--model", model]
     if EFFORT.get(effort):
@@ -842,17 +966,18 @@ def command(op, worktree, state_dir, *args, model=None, effort=None):
         sid, prompt = args
         plugin, sp = PLUGIN, _unattended(state_dir)
     try:
-        guard, sp = _session_role(state_dir, worktree, plugin, sp)
+        req, guard, sp = _session_role(state_dir, worktree, plugin, sp)
+        hook = _hook(state_dir, plugin, req)   # S42: before anything runs; a guarded session without the adapter refuses
     except RoleError as e:
         _report(str(e))
         return None, None, None
     if op == "start":
         if guard is None:   # a role session writes nothing into the worktree before its snapshot, so it gets no skill links
             _skill_links(worktree, plugin)
-        argv = _options(worktree, state_dir, sp, model, effort, guard) + [prompt]
+        argv = _options(worktree, state_dir, sp, model, effort, guard, hook) + [prompt]
     else:
-        argv = _options(worktree, state_dir, sp, model, effort, guard) + ["resume", sid, prompt]
-    return argv, _env(), worktree
+        argv = _options(worktree, state_dir, sp, model, effort, guard, hook) + ["resume", sid, prompt]
+    return argv, _env(guard), worktree
 
 
 def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort=None):
@@ -860,13 +985,15 @@ def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort
     if profile() is None:
         return 2
     try:
-        guard, sp = _session_role(state_dir, worktree, plugin, system_prompt)
+        req, guard, sp = _session_role(state_dir, worktree, plugin, system_prompt)
+        hook = _hook(state_dir, plugin, req)
     except RoleError as e:
         _report(str(e))
         return 2
     if guard is None:
         _skill_links(worktree, plugin)
-    return _run(worktree, state_dir, _options(worktree, state_dir, sp, model, effort, guard) + [prompt], _env(), True)
+    return _run(worktree, state_dir, _options(worktree, state_dir, sp, model, effort, guard, hook) + [prompt],
+                _env(guard), True)
 
 
 def resume(worktree, state_dir, session_id, prompt, model=None, effort=None):
@@ -874,9 +1001,10 @@ def resume(worktree, state_dir, session_id, prompt, model=None, effort=None):
     if profile() is None:
         return 2
     try:
-        guard, sp = _session_role(state_dir, worktree, PLUGIN, _unattended(state_dir))
+        req, guard, sp = _session_role(state_dir, worktree, PLUGIN, _unattended(state_dir))
+        hook = _hook(state_dir, PLUGIN, req)
     except RoleError as e:
         _report(str(e))
         return 2
-    argv = _options(worktree, state_dir, sp, model, effort, guard) + ["resume", session_id, prompt]
-    return _run(worktree, state_dir, argv, _env(), False)
+    argv = _options(worktree, state_dir, sp, model, effort, guard, hook) + ["resume", session_id, prompt]
+    return _run(worktree, state_dir, argv, _env(guard), False)

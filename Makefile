@@ -161,6 +161,7 @@ TESTS = \
 	scheduler/deploy-d07.test.sh \
 	scheduler/api-d07.test.sh \
 	scheduler/api-p04.test.sh \
+	plugin/hooks/codex.test.sh \
 	plugin/hooks/guard.test.sh \
 	plugin/hooks/guard-git.test.sh \
 	plugin/hooks/guard-shell.test.sh \
@@ -331,6 +332,9 @@ TESTS = \
 	scheduler/harness-s32.test.sh \
 	scheduler/harness-s33.test.sh \
 	scheduler/harness-s36.test.sh \
+	scheduler/harness-s42.test.sh \
+	scheduler/capacity-s42.test.sh \
+	scheduler/loop-s42.test.sh \
 	scheduler/roles.test.sh \
 	scheduler/role-check.test.sh \
 	scheduler/loop-s25.test.sh \
