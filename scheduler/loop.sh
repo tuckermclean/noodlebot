@@ -987,6 +987,8 @@ if mode == "refusal":   # S32: the last result of the last attempt holds the ref
     at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
     tail = evs[at[-1] + 1:] if at else evs
     rs = [e for e in tail if e.get("type") == "result"]
+    if rs and harness.state_backend(sys.argv[3]).NAME == "codex" and rs[-1].get("subtype") != "error":
+        sys.exit(1)
     sys.exit(0 if rs and "issue with the selected model" in str(rs[-1].get("text") or "") else 1)
 if mode == "report":   # S33: the text of the last result of the last start, the final report of a role session (empty when it has none)
     at = [i for i, e in enumerate(evs) if e.get("type") == "start"]

@@ -451,17 +451,49 @@ def _prior(state_dir):
     return thread, reset
 
 
-def _build(state_dir, limit=None):
-    """events.jsonl from the raw log (its first limit bytes when given), and events.pos."""
-    raw, ev, pos = _paths(state_dir)
+def _attempt_starts(state_dir):
+    """The raw byte offsets of attempts still in session.jsonl, from run-session.sh's profiles.pos."""
+    starts = []
+    try:
+        with open(os.path.join(state_dir, "profiles.pos"), "rb") as f:
+            for line in f:
+                field = line.strip()
+                if not field.isdigit():
+                    raise ValueError
+                start = int(field)
+                # A fresh start truncates the raw log, discarding the old boundaries.
+                while starts and starts[-1] >= start:
+                    starts.pop()
+                starts.append(start)
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as e:
+        _say("attempt offsets not read", e)
+        return set()
+    return set(starts)
+
+
+def _replay(state_dir, limit=None):
+    """Yield the raw byte position and events after each line, resetting the answer at each attempt start."""
     reader = _Reader(_profile_of(state_dir))
-    parts, size = [], 0
-    with open(raw, "rb") as f:
+    starts, size = _attempt_starts(state_dir), 0
+    with open(_paths(state_dir)[0], "rb") as f:
         for line in f:
             if limit is not None and size >= limit:
                 break
+            # A resume may add a newline after the old log's cut line, one byte after the recorded offset.
+            if size in starts or size - 1 in starts:
+                reader.answer = None
             size += len(line)
-            parts.append(reader.text(line))
+            yield size, reader.feed(line)
+
+
+def _build(state_dir, limit=None):
+    """events.jsonl from the raw log (its first limit bytes when given), and events.pos."""
+    _, ev, pos = _paths(state_dir)
+    parts, size = [], 0
+    for size, events in _replay(state_dir, limit):
+        parts.extend(json.dumps(e) + "\n" for e in events)
     _replace(ev, "".join(parts))
     _write_pos(pos, size)
 
@@ -480,15 +512,10 @@ def rebuild(state_dir):
 
 def _translate_file(state_dir):
     """The events of the raw log, translated in memory (no file written, no lock taken); None without a raw log."""
-    reader = _Reader(_profile_of(state_dir))
-    out = []
     try:
-        with open(_paths(state_dir)[0], "rb") as f:
-            for line in f:
-                out.extend(reader.feed(line))
+        return [e for _, events in _replay(state_dir) for e in events]
     except OSError:
         return None
-    return out
 
 
 def events(state_dir, write=True):
