@@ -197,4 +197,163 @@ s17ok sc0 "S17-AC-7: with SCHED_SCOPE_ISSUES absent both PRs are reviewed once e
 s17ok sc0 "S17-AC-7: with SCHED_SCOPE_ISSUES absent no status-log line says the scope holds a review" test -z "$(grep -E 'scope holds' "$(s17log sc0)" 2>/dev/null)"
 s17stop sc1
 s17stop sc0
+
+# --- Slice 4: review profile selection (added lines) ---
+# A fake codex on PATH: `login status` reports a ChatGPT login and `features list` reports the hooks feature enabled, so a
+# Codex profile is available and a node-kind (role-dispatching) selection can choose it; a review selection must not.
+s17fake_codex() {
+	cat >"$S17/bin/codex" <<'EOT'
+#!/bin/sh
+case "$*" in
+"login status") echo "Logged in using ChatGPT" ;;
+"features list") echo "hooks stable true" ;;
+esac
+exit 0
+EOT
+	chmod +x "$S17/bin/codex"
+}
+hold_n() { local n; n=$(grep -cF -- "$2" "$(s17log "$1")" 2>/dev/null || true); printf '%s' "${n:-0}"; }
+held_ok() { # tag n sha: no fake claude call, no session, no attempt, no post, no FAILED
+	local sd job
+	sd=$(s17state "$1"); job="$sd/review/$2/$3"
+	[ "$(s17calls "$1")" = 0 ] && [ ! -e "$sd/review/$2/session.pid" ] &&
+		[ ! -e "$sd/review/$2/FAILED" ] && [ ! -e "$job/FAILED" ] &&
+		{ [ ! -e "$job/attempts" ] || [ "$(cat "$job/attempts" 2>/dev/null)" = 0 ]; } &&
+		[ "$(s17review_n "$1" "$2")" = 0 ] && [ "$(s17rev_n "$1" post)" = 0 ] &&
+		[ "$(cat "$sd/review/$2/starts" 2>/dev/null || echo 0)" = 0 ]
+}
+review_prepared_ok() { [ "$(s17rev_n "$1" candidates)" -ge 1 ] && [ "$(s17rev_n "$1" prepare)" = 1 ]; }
+review_env_ok() { no_tokens "$1" "$2" && no_forge_vars "$1" "$2" && s17unset "$1" "$2" SCHED_READ_ONLY; }
+ord_hold_line_ok() {
+	local l
+	l=$(grep -F 'no profile can take it' "$(s17log "$1")" 2>/dev/null | sed -n 1p)
+	[ -n "$l" ] && printf '%s\n' "$l" | grep -qF 'poolcodex: harness codex has no read-only start' &&
+		printf '%s\n' "$l" | grep -qF 'apikey: read-only start needs the oauth credential (AUTH=oauth)'
+}
+route_hold_line_ok() {
+	local l
+	l=$(grep -F 'no model can take it' "$(s17log "$1")" 2>/dev/null | sed -n 1p)
+	[ -n "$l" ] && printf '%s\n' "$l" | grep -qF 'role final_reviewer' &&
+		printf '%s\n' "$l" | grep -qF 'rung 1' && printf '%s\n' "$l" | grep -qF 'cat-codex' &&
+		printf '%s\n' "$l" | grep -qF 'harness codex has no read-only start'
+}
+route_ok() { # tag n name pool model effort
+	[ "$(s17route_field "$1" "$2" name)" = "$3" ] && [ "$(s17route_field "$1" "$2" pool)" = "$4" ] &&
+		[ "$(s17route_field "$1" "$2" model)" = "$5" ] && [ "$(s17route_field "$1" "$2" effort)" = "$6" ]
+}
+s17json_field() { python3 -I -c 'import json, sys
+try:
+    v = json.loads(sys.argv[1]).get(sys.argv[2], "")
+except Exception:
+    v = ""
+sys.stdout.write(str(v))' "$1" "$2"; }
+route_is() { [ "$(s17json_field "$1" name)" = "$2" ] && [ "$(s17json_field "$1" pool)" = "$3" ]; }
+claim_profs() { # capacities file claim key: the profiles whose ledger holds a claim under that key
+	python3 -I - "$1" "$2" <<'PY'
+import json, sys
+try:
+    led = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("unreadable")
+    sys.exit(0)
+out = [p for p, en in led.get("profiles", {}).items() if sys.argv[2] in (en.get("claims") or {})]
+print(" ".join(sorted(out)))
+PY
+}
+cap_select_ord() { # data root profiles kind claim
+	env -u SCHED_PROFILES -u SCHED_PROFILE -u SCHED_HARNESS HOME="$S17/ord/home" NOODLEBOT_DATA="$1" \
+		python3 -I "$src/capacity.py" select --profiles "$2" --claim "$4" --kind "$3" 2>/dev/null
+}
+router_start_triage() { # tag label role kind profiles
+	local t=$1 label=$2 role=$3 kind=$4 profiles=$5 d=$S17/$1/tri-$2
+	mkdir -p "$d" "$S17/$1/tridata-$2" || return 1
+	env -u SCHED_PROFILE -u SCHED_HARNESS HOME="$S17/$1/home" NOODLEBOT_DATA="$S17/$1/tridata-$2" SCHED_PROFILES="$profiles" \
+		python3 -I "$src/router.py" start --state "$d" --role "$role" --kind "$kind" --unit triage/91 \
+		--policy "$S17/$1/home/.config/noodlebot/models.json" --catalog "$S17/$1/home/.config/noodlebot/catalog.json" 2>/dev/null
+}
+
+s17fake_codex
+for t in ord ordhold v2 v2hold; do
+	s17new "$t" || { echo "FAIL: setup: $t run"; exit 1; }
+	rm -f "$S17/$t/home/.config/noodlebot/units"
+done
+s17profile ord poolcodex HARNESS=codex
+printf 'S17-apikey-token-99d\n' >"$S17/ord/home/.config/noodlebot/apikey-token"
+s17profile ord apikey AUTH=api-key BASE_URL=http://apikey.invalid "TOKEN_FILE=$S17/ord/home/.config/noodlebot/apikey-token"
+s17profile ord work AUTH=oauth
+s17profile ordhold poolcodex HARNESS=codex
+printf 'S17-apikey-token-99d\n' >"$S17/ordhold/home/.config/noodlebot/apikey-token"
+s17profile ordhold apikey AUTH=api-key BASE_URL=http://apikey.invalid "TOKEN_FILE=$S17/ordhold/home/.config/noodlebot/apikey-token"
+s17profile v2 poolcodex HARNESS=codex
+s17profile v2 poolalpha AUTH=oauth
+s17v2policy v2
+s17catalog v2
+s17profile v2hold poolcodex HARNESS=codex
+s17v2policy v2hold
+s17catalog v2hold only-codex
+C81=$(s17branch ord feat/p81 feature.txt 'change for 81' 'add p81')
+C82=$(s17branch ordhold feat/p82 feature.txt 'change for 82' 'add p82')
+C83=$(s17branch v2 feat/p83 feature.txt 'change for 83' 'add p83')
+C84=$(s17branch v2hold feat/p84 feature.txt 'change for 84' 'add p84')
+[ -n "$C81" ] && [ -n "$C82" ] && [ -n "$C83" ] && [ -n "$C84" ] || { echo "FAIL: setup: slice 4 branch commits"; exit 1; }
+s17pr ord 81 feat/p81 "$C81" "$S17_BOT" 1
+s17ci ord 8301 feat/p81 "$C81"
+s17pr ordhold 82 feat/p82 "$C82" "$S17_BOT" 1
+s17ci ordhold 8302 feat/p82 "$C82"
+s17pr v2 83 feat/p83 "$C83" "$S17_BOT" 1
+s17ci v2 8303 feat/p83 "$C83"
+s17pr v2hold 84 feat/p84 "$C84" "$S17_BOT" 1
+s17ci v2hold 8304 feat/p84 "$C84"
+s17loop ord SCHED_PROFILES=poolcodex,apikey,work SCHED_REVIEW_SETTLE=1
+s17loop ordhold SCHED_PROFILES=poolcodex,apikey SCHED_REVIEW_SETTLE=1
+s17loop v2 SCHED_PROFILES=poolcodex,poolalpha SCHED_REVIEW_SETTLE=1
+s17loop v2hold SCHED_PROFILES=poolcodex SCHED_REVIEW_SETTLE=1
+
+echo "== Slice 4: ordered profiles, Codex first, compatible profile later (ord)"
+s17okw ord "S17-s4-3: ordered profiles with Codex first: the review session starts on the first compatible profile (work), not poolcodex or apikey" 20 s17called ord 1
+s17ok ord "S17-s4-3: the review session's profile is work, the OAuth claude-code profile" test "$(cat "$(s17state ord)/review/81/profile" 2>/dev/null)" = work
+s17ok ord "S17-s4-3: the started status line names profile work" grep -qE 'started review/81 .*profile work' "$(s17log ord)"
+s17ok ord "S17-s4-5: the review session started read-only (its argv has --disallowedTools)" s17hasarg ord 1 --disallowedTools
+s17ok ord "S17-s4-5: its recorded env holds neither marker token and no NOODLEBOT_FORGE* variable, and SCHED_READ_ONLY did not reach the harness" review_env_ok ord 1
+s17okw ord "S17-s4-3: the review is posted once at that head by the reviewer login (APPROVED)" 20 s17review_one ord 81 "$C81" "$S17_REV" APPROVED
+s17ok ord "S17-s4-3: exactly one review session and one prepare ran" test "$(s17calls ord)" = 1 -a "$(s17rev_n ord prepare)" = 1
+mkdir -p "$S17/capord/state/forge/review/81" "$S17/capord/state/forge/triage-91"
+s17ok ord "S17-s4-3: capacity.py select --kind review on poolcodex,apikey,work picks work" test "$(cap_select_ord "$S17/capord" poolcodex,apikey,work review "$S17/capord/state/forge/review/81")" = work
+s17ok ord "S17-s4-3: the review selection wrote no claim for the passed-over profiles (only work is claimed)" test "$(claim_profs "$S17/capord/state/capacities.json" "$S17/capord/state/forge/review/81")" = work
+s17ok ord "S17-s4-3: capacity.py select --kind triage on the same order still picks poolcodex (order preserved for other kinds)" test "$(cap_select_ord "$S17/capord" poolcodex,apikey,work triage "$S17/capord/state/forge/triage-91")" = poolcodex
+
+echo "== Slice 4: ordered profiles, Codex first, no compatible profile (ordhold)"
+s17okw ordhold "S17-s4-3: no compatible profile: the status log gets a clear hold line (no profile can take it)" 20 grep -qF 'no profile can take it' "$(s17log ordhold)"
+s17ok ordhold "S17-s4-3: the hold line names each profile and why (poolcodex: harness codex has no read-only start; apikey: the OAuth reason)" ord_hold_line_ok ordhold
+s17ok ordhold "S17-s4-3: candidates and prepare ran before the hold" review_prepared_ok ordhold
+
+echo "== Slice 4: v2 routed selection, Codex model first, compatible model later (v2)"
+s17okw v2 "S17-s4-4: v2 routed selection with cat-codex first: the review session starts on cat-pro's pool" 20 s17called v2 1
+s17ok v2 "S17-s4-4: review/83/route.json names cat-pro on poolalpha with model fake-id-pro and effort high" route_ok v2 83 cat-pro poolalpha fake-id-pro high
+s17ok v2 "S17-s4-4: review/83/profile is poolalpha" test "$(cat "$(s17state v2)/review/83/profile" 2>/dev/null)" = poolalpha
+s17ok v2 "S17-s4-4: the review session's argv has the routed --model fake-id-pro exactly once" s17flag_is v2 1 --model fake-id-pro
+s17ok v2 "S17-s4-4: the review session's argv has the routed --effort high exactly once" s17flag_is v2 1 --effort high
+s17ok v2 "S17-s4-4: the started status line names cat-pro and poolalpha" grep -qE 'started review/83 .*model cat-pro \(fake-id-pro\) on pool poolalpha' "$(s17log v2)"
+s17ok v2 "S17-s4-5: the review session started read-only (its argv has --disallowedTools)" s17hasarg v2 1 --disallowedTools
+s17ok v2 "S17-s4-5: its recorded env holds neither marker token and no NOODLEBOT_FORGE* variable, and SCHED_READ_ONLY did not reach the harness" review_env_ok v2 1
+s17okw v2 "S17-s4-4: one review is posted at that head by the reviewer login (APPROVED)" 20 s17review_one v2 83 "$C83" "$S17_REV" APPROVED
+s17ok v2 "S17-s4-4: exactly one review session and one prepare ran" test "$(s17calls v2)" = 1 -a "$(s17rev_n v2 prepare)" = 1
+rtri=$(router_start_triage v2 triage triage triage poolcodex,poolalpha)
+s17ok v2 "S17-s4-4: router.py start --kind triage on the same policy, catalog and profile order still picks cat-codex on poolcodex" route_is "$rtri" cat-codex poolcodex
+
+echo "== Slice 4: v2 routed selection, only a Codex model (v2hold)"
+s17okw v2hold "S17-s4-4: with only a Codex model the status log gets a clear wait line (no model can take it)" 20 grep -qF 'no model can take it' "$(s17log v2hold)"
+s17ok v2hold "S17-s4-4: the wait line names role final_reviewer, rung 1, cat-codex and harness codex has no read-only start" route_hold_line_ok v2hold
+s17ok v2hold "S17-s4-4: candidates and prepare ran before the hold" review_prepared_ok v2hold
+
+s17ticks 3 ordhold v2hold || true
+s17ok ordhold "S17-s4-3: the hold line is said once after three more ticks" test "$(hold_n ordhold 'no profile can take it')" = 1
+s17ok ordhold "S17-s4-5: after three more ticks no review session started, no attempt was consumed, nothing was posted and no FAILED was written" held_ok ordhold 82 "$C82"
+s17ok v2hold "S17-s4-4: the wait line is said once after three more ticks" test "$(hold_n v2hold 'no model can take it')" = 1
+s17ok v2hold "S17-s4-4: nothing is claimed for review/84 in capacities.json" test -z "$(claim_profs "$(dirname "$(s17state v2hold)")/capacities.json" "$(s17state v2hold)/review/84")"
+s17ok v2hold "S17-s4-5: after three more ticks no review session started, no attempt was consumed, nothing was posted and no FAILED was written" held_ok v2hold 84 "$C84"
+s17stop ord
+s17stop ordhold
+s17stop v2
+s17stop v2hold
 loop_end

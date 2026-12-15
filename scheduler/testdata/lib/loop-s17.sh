@@ -563,3 +563,49 @@ ok = (len(rs) == 1 and (rs[0].get("author") or {}).get("login") == login
 sys.exit(0 if ok else 1)
 PY
 }
+
+# --- Slice 4 helpers (added) ---
+# s17profile <tag> <name> <line>...: a profile file of the run's HOME (KEY=value lines).
+s17profile() {
+	local h=$S17/$1/home/.config/noodlebot p=$2
+	shift 2
+	mkdir -p "$h/profiles" && printf '%s\n' "$@" >"$h/profiles/$p"
+}
+# s17v2policy <tag>: the run's version 2 models.json (every role: one rung, tiers 4 4, effort high).
+s17v2policy() {
+	local h=$S17/$1/home/.config/noodlebot
+	python3 -I -c 'import json
+r = {"ladder": [{"tiers": [4, 4], "effort": "high"}]}
+d = {k: r for k in ("orchestrator", "triage", "pickup", "tester", "slice_reviewer", "final_reviewer", "implementer", "difficult")}
+print(json.dumps(dict(version=2, **d)))' >"$h/models.json.tmp" &&
+		mv -fT "$h/models.json.tmp" "$h/models.json"
+}
+# s17catalog <tag> [only-codex]: the run's catalog.json: cat-codex on pool poolcodex first (tier 4, effort high), and
+# cat-pro on pool poolalpha second unless only-codex is given.
+s17catalog() {
+	local h=$S17/$1/home/.config/noodlebot extra=''
+	if [ "${2:-}" != only-codex ]; then
+		extra=', {"name": "cat-pro", "pool": "poolalpha", "model": "fake-id-pro", "efforts": ["medium", "high"], "tier": 4, "cost": "subscription"}'
+	fi
+	cat >"$h/catalog.json.tmp" <<EOT
+{
+  "version": 1,
+  "token_mix": {"input": 3, "output": 1},
+  "models": [
+    {"name": "cat-codex", "pool": "poolcodex", "model": "fake-id-codex", "efforts": ["medium", "high"], "tier": 4, "cost": "subscription"}$extra
+  ]
+}
+EOT
+	mv -fT "$h/catalog.json.tmp" "$h/catalog.json"
+}
+# s17route_field <tag> <n> <key>: a key of state/review/<n>/route.json (empty when the file or key is absent).
+s17route_field() {
+	python3 -I - "$(s17state "$1")/review/$2/route.json" "$3" <<'PY'
+import json, sys
+try:
+    v = json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2], "")
+except Exception:
+    v = ""
+sys.stdout.write(str(v))
+PY
+}
