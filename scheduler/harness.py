@@ -422,6 +422,33 @@ def _has_read_only_start(be):
     return "read_only" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
 
 
+def _read_only_reason(name):
+    """S17: why inference profile NAME cannot run a read-only start, or None when it can. The harness is resolved as
+    selection() resolves a named profile: the built-in anthropic profile runs claude-code, the built-in codex profile codex,
+    a profile file's HARNESS when it names a backend, else SCHED_HARNESS (the default harness). A backend without a read-only
+    start (codex, fake) is incompatible; a claude-code profile's credential must be OAuth (the claude-code reader's
+    _settings/_auth; the built-in anthropic profile is oauth). A profile whose file cannot be read or is invalid is not
+    compatible; the reason names no profile file value (SPEC principle 4)."""
+    if name == "anthropic":
+        harness = "claude-code"
+    elif name == "codex":
+        harness = "codex"
+    else:
+        named = _profile_settings(name).get("HARNESS", "")
+        harness = named if named in BACKENDS else _default_harness()
+    be = _load(harness)
+    if not _has_read_only_start(be):
+        return "harness %s has no read-only start" % be.NAME
+    try:
+        cc = _load("claude-code")
+        auth = cc._auth(name, cc._settings(name))
+    except Exception:
+        auth = None
+    if auth != "oauth":
+        return "read-only start needs the oauth credential (AUTH=oauth)"
+    return None
+
+
 def _refuse_read_only(be):
     """A read-only start on a backend without one: one line on stderr and exit 2, nothing started."""
     sys.stderr.write("harness.py: the %s harness has no read-only start (--read-only)\n" % be.NAME)

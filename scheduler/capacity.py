@@ -49,7 +49,9 @@ The output of select is the chosen profile's name, or "none: " and the reasons.
 With --kind KIND (S28) a selection is for one session kind. node, followup, update and feedback dispatch role agents (S25
 D1), so a profile whose harness lacks roles (the codex backend's roles_capable() is False: the built-in codex profile and a
 file with HARNESS=codex) is refused for them, with the reason "harness <name> lacks roles" and a status line; the selection
-goes on down the order. The other kinds, and no --kind, select as before.
+goes on down the order. S17: with --kind review (a read-only review session) a profile whose harness has no read-only start
+or whose claude-code credential is not OAuth is refused, with harness.py's reason and a status line, and the selection goes
+on down the order. The other kinds, and no --kind, select as before.
 """
 import argparse
 import fcntl
@@ -82,7 +84,7 @@ except (Exception, SystemExit):   # no usable harness.py: no profile file is rea
 LEDGER, MARKER, LOCK = "capacities.json", "capacities.initialized", "capacities.lock"
 KINDS = ("node", "issue", "pr", "adopt")   # the unit folders whose session.pid is a session (turn.py's rule)
 LOG_KINDS = ("node", "issue", "pr", "pickup", "adopt", "probe")   # the unit folders codex_holds reads (usage.py's)
-SESSION_KINDS = ("node", "followup", "update", "feedback", "triage", "adopt", "pickup", "probe")   # select --kind (S28)
+SESSION_KINDS = ("node", "followup", "update", "feedback", "triage", "adopt", "pickup", "probe", "review")   # select --kind (S28, S17)
 ROLE_KINDS = ("node", "followup", "update", "feedback")   # the kinds that dispatch role agents (S25 D1)
 WEEK = 7 * 86400   # only the logs changed in the last week are read (usage.py's)
 GAP = 60.0   # SCHED_START_GAP when it is unset: the seconds a claim with no session stays pending
@@ -251,6 +253,12 @@ def lacks_roles(name):
     be = harness._load(named)
     roles = bool(be.roles_capable()) if hasattr(be, "roles_capable") else True
     return None if roles else named
+
+
+def not_read_only(name):
+    """S17: the reason profile NAME cannot run a read-only start, else None: its harness has no read-only start, or its
+    claude-code credential is not OAuth (harness.py's helper). None when harness.py cannot be used, as lacks_roles."""
+    return harness._read_only_reason(name) if harness is not None else None
 
 
 def readable(path):
@@ -656,6 +664,10 @@ def select(a, c, writable, state):
         if lacks:
             say("capacity: %s: harness %s lacks roles" % (name, lacks))
             why = ["harness %s lacks roles" % lacks] + why
+        ro = not_read_only(name) if a.kind == "review" else None   # S17: a review session starts read-only on an OAuth profile
+        if ro:
+            say("capacity: %s: %s" % (name, ro))
+            why = [ro] + why
         if fields["metered"] and c.acct is not None:
             say("capacity: %s: not eligible, capacities.json %s; it starts nothing until it is readable" % (name, c.acct))
         if fields["metered"] and c.budget_err is not None:
@@ -834,7 +846,8 @@ def main():
     s.add_argument("--priority", action="store_true", help="a soft hold does not refuse")
     s.add_argument("--holder", type=int, help="the pid that holds the claim: it counts as a running session while that runs")
     s.add_argument("--kind", choices=SESSION_KINDS,
-                   help="the session kind: a harness without roles is refused for node, followup, update and feedback (S28)")
+                   help="the session kind: a harness without roles is refused for node, followup, update and feedback (S28); "
+                        "review needs a read-only OAuth profile (S17)")
     r = sub.add_parser("release", help="drop a claim and its reservation (a failed turn or start)")
     r.add_argument("--profile", required=True)
     r.add_argument("--claim", required=True)

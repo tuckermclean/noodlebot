@@ -2132,13 +2132,15 @@ route_pool() {
 sys.exit(0 if any(r.get("pool") == sys.argv[1] for r in json.load(sys.stdin)) else 1)' "$1" 2>/dev/null
 }
 # route_kind <unit dir>: the kind of a start of the unit for the router (S32): a node folder gives node, or followup when it holds the FOLLOWUP
-# marker; a PR folder update; an issue folder triage; an adoption folder adopt. A feedback start passes feedback (launch's fifth argument).
+# marker; a PR folder update; an issue folder triage; an adoption folder adopt; a review folder review (S17). A feedback start passes feedback
+# (launch's fifth argument).
 route_kind() {
 	case $1 in
 	"$state"/node/*) if [ -e "$1/FOLLOWUP" ]; then echo followup; else echo node; fi ;;
 	"$state"/pr/*) echo update ;;
 	"$state"/issue/*) echo triage ;;
 	"$state"/adopt/*) echo adopt ;;
+	"$state"/review/*) echo review ;;
 	*) echo node ;;
 	esac
 }
@@ -2183,15 +2185,17 @@ print(len(json.load(open(sys.argv[1]))[sys.argv[2]]["ladder"]))' "$HOME/.config/
 # dir, as cap_sel's). A pick: <dir>/route.json is the pick (a temporary file renamed over it) and <dir>/profile its pool; lprof is the pool and
 # lnote the started line's "model <name> (<id>) on pool <pool>"; returns 0. No model can take it (exit 1): nothing is claimed or started, and one
 # status line says why, once per change of its text: "<unit>: not started, no model can take it: role <role>, rung <k>: <model> <reason>; ...".
+# S17: a review start (kind review) asks the router for a read-only-capable OAuth pool (--read-only).
 # Any other failure (exit 2, a timeout, a pick that cannot be recorded, whose claim is then given back) is one line per change too; returns 1.
 route_start() {
 	local dir=$1 role=$2 kind=$3 pri=${4:-} u rc name pool model effort text k l
-	local -a rl=() ua=() pa=()
+	local -a rl=() ua=() pa=() ro=()
 	u=${dir#"$state"/}
 	if [[ $u =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then ua=(--unit "$u"); fi
 	if [ -n "$pri" ]; then pa=(--priority); fi
+	[ "$kind" != review ] || ro=(--read-only)   # S17: a review session starts read-only
 	rc=0
-	router_call start --state "$dir" --role "$role" --kind "$kind" "${pa[@]}" "${ua[@]}" || rc=$?
+	router_call start --state "$dir" --role "$role" --kind "$kind" "${ro[@]}" "${pa[@]}" "${ua[@]}" || rc=$?
 	case $rc in
 	0)
 		IFS=$'\t' read -r name pool model effort <<<"$(python3 -I -c 'import json, sys
