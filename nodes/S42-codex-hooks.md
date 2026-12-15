@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S25, S28, S33, S34, S36, S39, R02 | S43 | M |
+| now | S25, S28, S33, S34, S36, S39, R02 | S44 | M |
 
 **Owns:** the Codex hook adapter and its registration under `plugin/hooks/` and `scheduler/harnesses/codex.py`; the guard rules needed for the node orchestrator in `plugin/hooks/guard.py`; the Codex capability and role qualification in `scheduler/harnesses/codex.py` and `scheduler/harnesses/codex-roles`; the routed-policy admission decision in `scheduler/capacity.py` and `scheduler/loop.sh`; their documentation in `scheduler/harnesses/README.md` and the README's harness section; new focused hook, harness, admission and loop tests and their fixtures and Makefile entries; the real Codex run records kept in the PR.
 **Resolves:** #345

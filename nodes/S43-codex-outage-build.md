@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S42 | none | S |
+| now | S44 | none | S |
 
 **Owns:** the run record in the demonstration PR's evidence table and its link in the S43 PR.
 **Resolves:** #345
@@ -21,7 +21,7 @@ multi-pool demonstration. S17's automatic GitHub review and G15's automatic merg
 
 ## Changes
 
-1. **Prepare the run.** Confirm S42 is deployed, C04 is eligible apart from work scope, and no C04 session or PR is
+1. **Prepare the run.** Confirm S44 and its S42 dependency are deployed, C04 is eligible apart from work scope, and no C04 session or PR is
    already in flight. Ask the owner before starting and before any live configuration change. C04 belongs to issue
    #296, which the owner can add to scope while retaining the existing entries. If C04 ceases to be eligible,
    ask the owner to name another existing node. *S43-AC-1.*
