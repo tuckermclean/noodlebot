@@ -306,6 +306,7 @@ class _Reader:
     def __init__(self, profile, prior=None):
         self.profile = profile
         self.thread, self.reset = prior or (None, None)
+        self.answer = None
 
     def feed(self, raw):
         """The events of one raw line (bytes). A line whose events cannot be made for any reason is one garbled event."""
@@ -331,15 +332,25 @@ class _Reader:
         if kind == "thread.started" and isinstance(d.get("thread_id"), str) and d["thread_id"]:
             sid = d["thread_id"]
             self.thread = _thread_time(sid)
+            self.answer = None
             return [{"t": None, "type": "start", "session": sid, "profile": self.profile}]
+        if kind == "turn.started":
+            self.answer = None
+            return [{"t": None, "type": "other"}]
         if kind == "turn.completed":
-            return [_result("success", None, False)]
+            answer, self.answer = self.answer, None
+            return [_result("success", answer, False)]
         if kind == "turn.failed":
+            self.answer = None
             err = d.get("error")
             return self._failure(err.get("message") if isinstance(err, dict) else None)
         if kind == "error":
+            self.answer = None
             return self._failure(d.get("message"))
         item = d.get("item")
+        if (kind == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message"
+                and item.get("phase") == "final_answer"):
+            self.answer = item.get("text") if isinstance(item.get("text"), str) else None
         out = _item(kind, item) if kind in ("item.started", "item.completed") and isinstance(item, dict) else None
         return out or [{"t": None, "type": "other"}]
 
