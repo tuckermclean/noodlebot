@@ -181,4 +181,48 @@ ck "S44-AC-2: live completion after well-formed headers has null success text" e
 ck "S44-AC-2: well-formed resume rebuild matches live recording byte for byte" rebuild_resume resume-with-offsets
 ck "S44-AC-2: a Codex success quoting the model refusal phrase does not trigger a refusal" model_refusal refusal-success 1
 ck "S44-AC-2: a Codex error with the model refusal phrase is still a refusal" model_refusal refusal-error 0
+
+foreground_codex() {
+	stream=$1; shift
+	env -i HOME="$HOME" CODEX_HOME="$S/foreground/codex-home" PATH="$PATH" TZ=UTC \
+		SCHED_PROFILE=codex SCHED_HARNESS=codex FAKE_CODEX_LOG="$S/foreground" FAKE_CODEX_OUTPUT="$stream" \
+		python3 -I -B "$here/harness.py" "$@"
+}
+
+record_foreground_resume() {
+	dir=$S/foreground
+	mkdir -p "$dir/worktree" && printf '%s\n' codex >"$dir/harness" &&
+		printf '%s\n' codex >"$dir/profile" || return 1
+	# Stop the fresh stream after its final_answer candidate, before any completion.
+	head -n 3 "$S/interrupted.raw" >"$dir/start.raw" || return 1
+	sid=$(sed -n '1s/.*"thread_id": "\([^"]*\)".*/\1/p' "$dir/start.raw")
+	[ -n "$sid" ] || return 1
+	# Both attempts go through the foreground harness, without scheduler offset records.
+	foreground_codex "$dir/start.raw" start "$dir/worktree" "$dir" start "$dir/unattended.md" "$dir/plugin" \
+		>"$dir/session.jsonl" &&
+		foreground_codex "$S/damaged-resume.raw" resume "$dir/worktree" "$dir" "$sid" resume >>"$dir/session.jsonl" &&
+		cat "$dir/start.raw" "$S/damaged-resume.raw" >"$dir/expected.raw" &&
+		cmp "$dir/expected.raw" "$dir/session.jsonl" &&
+		mv "$dir/events.jsonl" "$dir/live"
+}
+
+replay_matches_live() {
+	replay_dir=$S/$1; shift
+	hcodex events "$@" "$replay_dir" >"$replay_dir/replayed" 2>"$replay_dir/replay.err" ||
+		{ cat "$replay_dir/replay.err"; return 1; }
+	diff "$replay_dir/live" "$replay_dir/replayed"
+}
+
+rebuild_with_torn_offset() {
+	# The earlier damaged-resume case already verified these offsets against live.
+	printf '%s' 'garbled-offset' >>"$S/damaged-resume/profiles.pos" &&
+		mv "$S/damaged-resume/events.jsonl" "$S/damaged-resume/before-damage" &&
+		replay_matches_live damaged-resume
+}
+
+ck "S44-AC-2: foreground harness records the interrupted turn and garbled resume" record_foreground_resume
+ck "S44-AC-2: foreground live completion after garbled headers has null success text" events foreground results
+ck "S44-AC-2: foreground garbled resume read-only replay matches live recording" replay_matches_live foreground --no-write
+ck "S44-AC-2: foreground garbled resume rebuild matches live recording" replay_matches_live foreground
+ck "S44-AC-2: rebuild retains the valid resume boundary before a malformed offset" rebuild_with_torn_offset
 [ "$fails" -eq 0 ]
