@@ -352,8 +352,66 @@ s17ok ordhold "S17-s4-5: after three more ticks no review session started, no at
 s17ok v2hold "S17-s4-4: the wait line is said once after three more ticks" test "$(hold_n v2hold 'no model can take it')" = 1
 s17ok v2hold "S17-s4-4: nothing is claimed for review/84 in capacities.json" test -z "$(claim_profs "$(dirname "$(s17state v2hold)")/capacities.json" "$(s17state v2hold)/review/84")"
 s17ok v2hold "S17-s4-5: after three more ticks no review session started, no attempt was consumed, nothing was posted and no FAILED was written" held_ok v2hold 84 "$C84"
+# --- Slice 4 round 2: the pending review unit remains while a hold lasts (added lines)
+pending_ok() { # tag pr sha: state/review/pending holds the PR number and head sha as its first two tab-separated fields
+	local f p s rest
+	f="$(s17state "$1")/review/pending"
+	[ -f "$f" ] || return 1
+	IFS="$(printf '\t')" read -r p s rest <"$f" || return 1
+	[ "$p" = "$2" ] && [ "$s" = "$3" ]
+}
+s17ok ordhold "S17-s4-5: in the ordered hold world state/review/pending remains and names PR 82 at its head while the hold lasts" pending_ok ordhold 82 "$C82"
+s17ok v2hold "S17-s4-5: in the v2 routed hold world state/review/pending remains and names PR 84 at its head while the hold lasts" pending_ok v2hold 84 "$C84"
 s17stop ord
 s17stop ordhold
 s17stop v2
 s17stop v2hold
+# --- Slice 4 round 2: profile compatibility for capacity.py select --kind review (added lines) ---
+s17profile unitp4 poolcodex HARNESS=codex
+s17profile unitp4 fake HARNESS=fake AUTH=oauth
+printf 'S17-apikey-token-99d\n' >"$S17/unitp4/home/.config/noodlebot/apikey-token"
+s17profile unitp4 apikey AUTH=api-key BASE_URL=http://apikey.invalid "TOKEN_FILE=$S17/unitp4/home/.config/noodlebot/apikey-token"
+s17profile unitp4 noneauth AUTH=none BASE_URL=http://none.invalid
+s17profile unitp4 work AUTH=oauth
+s17profile unitp4 badprof HARNESS=bogus AUTH=oauth
+printf '%s\n' "$S17_OAUTH" >"$S17/unitp4/home/.config/noodlebot/oauth-token"
+mkdir -p "$S17/unitp4/home/.config/noodlebot/profiles/dirp"
+cap4() { # out err home data profiles kind claim [ENV=VAL...]: capacity.py select --kind KIND, stdout in OUT, stderr in ERR, rc in OUT.rc
+	local out=$1 err=$2 home=$3 data=$4 profiles=$5 kind=$6 claim=$7 rc
+	shift 7
+	mkdir -p "$(dirname "$claim")"
+	env -u SCHED_PROFILES -u SCHED_PROFILE -u SCHED_HARNESS HOME="$home" NOODLEBOT_DATA="$data" "$@" \
+		timeout 10 python3 -I "$src/capacity.py" select --profiles "$profiles" --claim "$claim" --kind "$kind" >"$out" 2>"$err"
+	rc=$?
+	printf '%s\n' "$rc" >"$out.rc"
+}
+cap4_out() { [ "$(cat "$1" 2>/dev/null)" = "$2" ]; }
+cap4_rc0() { [ "$(cat "$1.rc" 2>/dev/null)" = 0 ]; }
+cap4_claim() { [ "$(claim_profs "$2/state/capacities.json" "$3")" = "$1" ]; }
+cap4_pick_claim() { cap4_out "$1" "$2" && cap4_claim "$2" "$3" "$4"; }
+U=$S17/unitp4/home
+cap4 "$S17/cap4a.out" "$S17/cap4a.err" "$U" "$S17/cap4a" poolcodex,fake,apikey,noneauth,work review "$S17/cap4a/state/forge/review/91"
+echo "== Slice 4 round 2: capacity.py select --kind review profile compatibility"
+s17ok unitp4 "S17-s4-2: select --kind review over codex, fake, api-key, AUTH=none and OAuth profiles picks the OAuth profile (work)" cap4_out "$S17/cap4a.out" work
+s17ok unitp4 "S17-s4-2: stderr gives the codex profile's reason (harness codex has no read-only start)" grep -qF 'poolcodex: harness codex has no read-only start' "$S17/cap4a.err"
+s17ok unitp4 "S17-s4-2: stderr gives the fake profile's reason (harness fake has no read-only start)" grep -qF 'fake: harness fake has no read-only start' "$S17/cap4a.err"
+s17ok unitp4 "S17-s4-2: stderr gives the api-key profile's reason (read-only start needs the oauth credential (AUTH=oauth))" grep -qF 'apikey: read-only start needs the oauth credential (AUTH=oauth)' "$S17/cap4a.err"
+s17ok unitp4 "S17-s4-2: stderr gives the AUTH=none profile's reason (read-only start needs the oauth credential (AUTH=oauth))" grep -qF 'noneauth: read-only start needs the oauth credential (AUTH=oauth)' "$S17/cap4a.err"
+s17ok unitp4 "S17-s4-3: the review selection claims only the picked OAuth profile (work), nothing for the passed-over profiles" cap4_claim work "$S17/cap4a" "$S17/cap4a/state/forge/review/91"
+cap4 "$S17/cap4b1.out" "$S17/cap4b1.err" "$U" "$S17/cap4b1" anthropic review "$S17/cap4b1/state/forge/review/92"
+s17ok unitp4 "S17-s4-2: built-in anthropic is accepted for a review under the default harness" cap4_out "$S17/cap4b1.out" anthropic
+s17ok unitp4 "S17-s4-3: the default-harness anthropic review selection claims anthropic" cap4_claim anthropic "$S17/cap4b1" "$S17/cap4b1/state/forge/review/92"
+cap4 "$S17/cap4b2.out" "$S17/cap4b2.err" "$U" "$S17/cap4b2" anthropic review "$S17/cap4b2/state/forge/review/93" SCHED_HARNESS=codex
+anthropic_codex_refused() {
+	! cap4_out "$S17/cap4b2.out" anthropic && grep -qF 'harness codex has no read-only start' "$S17/cap4b2.err"
+}
+s17ok unitp4 "S17-s4-2: under SCHED_HARNESS=codex built-in anthropic is refused with harness codex has no read-only start" anthropic_codex_refused
+s17ok unitp4 "S17-s4-3: under SCHED_HARNESS=codex the refused anthropic review selection claims nothing" cap4_claim "" "$S17/cap4b2" "$S17/cap4b2/state/forge/review/93"
+cap4 "$S17/cap4c.out" "$S17/cap4c.err" "$U" "$S17/cap4c" badprof,work review "$S17/cap4c/state/forge/review/94"
+s17ok unitp4 "S17-s4-2: an invalid profile (HARNESS=bogus, AUTH=oauth) before an OAuth profile is passed over with HARNESS names no harness" grep -qF 'HARNESS names no harness' "$S17/cap4c.err"
+s17ok unitp4 "S17-s4-3: the invalid profile is not claimed and the OAuth profile (work) is picked" cap4_pick_claim "$S17/cap4c.out" work "$S17/cap4c" "$S17/cap4c/state/forge/review/94"
+cap4 "$S17/cap4d.out" "$S17/cap4d.err" "$U" "$S17/cap4d" dirp,work review "$S17/cap4d/state/forge/review/95"
+s17ok unitp4 "S17-s4-2: a directory named as a profile before an OAuth profile is passed over without hanging (timeout 10)" cap4_rc0 "$S17/cap4d.out"
+s17ok unitp4 "S17-s4-2: the non-regular profile's reason is profile file cannot be used" grep -qF 'profile file cannot be used' "$S17/cap4d.err"
+s17ok unitp4 "S17-s4-3: the non-regular profile is not claimed and the OAuth profile (work) is picked" cap4_pick_claim "$S17/cap4d.out" work "$S17/cap4d" "$S17/cap4d/state/forge/review/95"
 loop_end
