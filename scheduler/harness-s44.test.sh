@@ -225,4 +225,13 @@ ck "S44-AC-2: foreground live completion after garbled headers has null success 
 ck "S44-AC-2: foreground garbled resume read-only replay matches live recording" replay_matches_live foreground --no-write
 ck "S44-AC-2: foreground garbled resume rebuild matches live recording" replay_matches_live foreground
 ck "S44-AC-2: rebuild retains the valid resume boundary before a malformed offset" rebuild_with_torn_offset
+
+record_torn_numeric_offset() {
+	record_resume torn-numeric-offset damaged-resume &&
+		printf '%s' 1 >>"$S/torn-numeric-offset/profiles.pos"
+}
+
+ck "S44-AC-2: append an unterminated numeric offset after the valid resume boundary" record_torn_numeric_offset
+ck "S44-AC-2: read-only replay retains the valid resume boundary before a torn numeric offset" replay_matches_live torn-numeric-offset --no-write
+ck "S44-AC-2: rebuild retains the valid resume boundary before a torn numeric offset" replay_matches_live torn-numeric-offset
 [ "$fails" -eq 0 ]
