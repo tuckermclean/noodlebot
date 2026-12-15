@@ -1,0 +1,130 @@
+#!/bin/sh
+# S44: offline replay of a guarded Codex final_reviewer (role audit, request 2,
+# 2026-12-14, exit 0). real/s44-reviewer.jsonl is the recorded excerpt with
+# the thread id redacted and two incidental item errors omitted. Its answer is
+# one line. All variations below are controlled inputs made in scratch.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/testdata/lib/common.sh"
+tmp=$(mktemp -d) && [ -d "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
+S=$tmp/S44
+fx=$here/testdata/harness/codex
+capture=$fx/real/s44-reviewer.jsonl
+mkdir -p "$S/home" || exit 1
+export HOME="$S/home" PATH="$fx:$PATH" SCHED_PROFILE=codex SCHED_HARNESS=codex TZ=UTC
+
+ck() {
+	name=$1; shift
+	if "$@" >"$S/check.out" 2>&1; then pass "$name"
+	else fail "$name"; head -n 4 "$S/check.out" | sed 's/^/    /'; fi
+}
+hcodex() { python3 -I -B "$here/harness.py" "$@"; }
+
+# Use just the loop's S33 reader, without starting a loop. Compare stdout as
+# bytes including the newline hev prints, so shell substitution cannot trim it.
+sed -n '/^hev() {$/,/^}$/p' "$here/loop.sh" >"$S/hev.sh"
+. "$S/hev.sh"
+report() {
+	hev report "$S/$1" >"$S/report" && cmp "$S/$1.want" "$S/report"
+}
+
+inputs() {
+	python3 -I - "$capture" "$S" <<'PY'
+import json, sys
+from pathlib import Path
+
+fixture, scratch = map(Path, sys.argv[1:])
+thread, start, progress, tool, output, final, end = map(json.loads, fixture.read_text().splitlines())
+def save(name, *lines):
+    (scratch / name).write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+# Change only the final item's text for the controlled multiline replay.
+answer = "  Review  complete\n\n\t" + "check passed  " * 40 + "\nEnd — S44  \n"
+long_final = dict(final, item=dict(final["item"], text=answer))
+(scratch / "recorded.want").write_text("# S42 — codex-hooks\n")
+(scratch / "multiline.want").write_text(answer + "\n")
+save("multiline.raw", thread, start, progress, tool, output, long_final, end)
+save("no-final.raw", thread, start, progress, tool, output, end)
+
+# A final_answer is only a candidate until turn.completed. Follow a failed
+# turn with an unanswered turn, then a usage rejection with a resume.
+failed = {"type": "turn.failed", "error": {"message": "stream disconnected"}}
+limit = {"type": "error", "message": "Usage limit. Try again at Dec 9th, 2026 3:15 PM."}
+save("failed.raw", thread, start, final, failed, start, end, start, final, limit)
+save("retry.raw", thread, start, end)
+
+# Interrupt one turn with a new turn and another at EOF, then resume the same thread.
+save("interrupted.raw", thread, start, final, start, end, start, final)
+save("resume.raw", thread, start, progress, end, start, long_final, end, start, end)
+PY
+}
+
+# record <state> <fresh input> [<resumed input>]. Save the live file before
+# any reader can rebuild it. Force the normal events path to rebuild from raw.
+record() {
+	dir=$S/$1
+	mkdir -p "$dir" && echo codex >"$dir/harness" && echo codex >"$dir/profile" || return 1
+	hcodex record "$dir" fresh <"$2" >"$dir/session.jsonl" || return 1
+	if [ "$#" -eq 3 ]; then
+		hcodex record "$dir" append <"$3" >>"$dir/session.jsonl" || return 1
+	fi
+	mv "$dir/events.jsonl" "$dir/live" &&
+		hcodex events "$dir" >/dev/null && cmp "$dir/live" "$dir/events.jsonl"
+}
+
+events() {
+	[ -s "$S/$1/live" ] || return 1
+	python3 -I - "$S" "$1" "$2" <<'PY'
+import json, sys
+from pathlib import Path
+
+scratch, case, what = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+events = [json.loads(line) for line in (scratch / case / "live").read_text().splitlines()]
+def success(text=None):
+    return ("success", text, False)
+
+if what == "tools":
+    got = [(e["type"], e["id"], e.get("name")) for e in events if e["type"] in ("tool", "tool_result")]
+    want = [("tool", "item_3", "command_execution"), ("tool_result", "item_3", None)]
+elif what == "limit":
+    got = [(e["status"], e["reset"], events[i+1]["type"], events[i+1]["limit"])
+           for i, e in enumerate(events) if e["type"] == "usage"]
+    want = [("rejected", 1796829300, "result", True)]
+else:
+    got = [(e["subtype"], e["text"], e["limit"]) for e in events if e["type"] == "result"]
+    if case in ("recorded", "multiline"):
+        want = [success((scratch / (case + ".want")).read_text()[:-1])]
+    elif case == "failed":
+        want = [("error", "stream disconnected", False), success(),
+                ("error", "Usage limit. Try again at Dec 9th, 2026 3:15 PM.", True), success()]
+    elif case == "resumed":
+        want = [success(), success(), success((scratch / "multiline.want").read_text()[:-1]), success()]
+    else:
+        want = [success()]
+if got != want:
+    sys.exit("got %.120r, expected %.120r" % (got, want))
+PY
+}
+
+ck "S44-AC-1: prepare controlled variations of the reviewer excerpt" inputs
+ck "S44-AC-2: recorded reviewer events rebuild identically" record recorded "$capture"
+ck "S44-AC-3: replay the exact recorded excerpt" cmp "$capture" "$S/recorded/session.jsonl"
+ck "S44-AC-1: success contains the recorded one-line final answer" events recorded results
+ck "S44-AC-2: the command and its tool result retain their common id" events recorded tools
+ck "S44-AC-3: S33 report returns the recorded reviewer answer verbatim" report recorded
+
+ck "S44-AC-2: controlled multiline events rebuild identically" record multiline "$S/multiline.raw"
+ck "S44-AC-1: success preserves whitespace and text beyond 400 characters" events multiline results
+ck "S44-AC-3: S33 report returns the controlled multiline answer verbatim" report multiline
+ck "S44-AC-2: events without a final answer rebuild identically" record no-final "$S/no-final.raw"
+ck "S44-AC-1: commentary and tool output alone leave success text null" events no-final results
+
+ck "S44-AC-2: failures and a resumed retry rebuild identically" record failed "$S/failed.raw" "$S/retry.raw"
+ck "S44-AC-2: errors keep their messages and leave no answer for the next turn" events failed results
+ck "S44-AC-2: usage rejection and reset precede the limit result" events failed limit
+ck "S44-AC-2: interrupted turns rebuild identically" record interrupted "$S/interrupted.raw"
+ck "S44-AC-2: a new turn drops unfinished text and EOF publishes no result" events interrupted results
+ck "S44-AC-2: a resumed attempt rebuilds identically" record resumed "$S/interrupted.raw" "$S/resume.raw"
+ck "S44-AC-2: only the answered turn of the resume gets its own final text" events resumed results
+[ "$fails" -eq 0 ]
