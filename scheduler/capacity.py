@@ -61,6 +61,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -169,11 +170,21 @@ def amount(prof, key, default):
     return x
 
 
+def regular_file(path):
+    """Whether a profile file is a regular file: stat before any open, so a FIFO named as a profile never blocks."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def unreadable(name, cc):
     """Why a profile's settings cannot be read, in words that repeat no text of its file (SPEC principle 4): the
     backend's own message quotes a line or a value of the file, so it is never used. It names the profile, its file
     and, for a line that is no KEY=value line, the line's number (as models.py names it)."""
     path = cc._profile_path(name)
+    if not regular_file(path):
+        return "profile %s: cannot read %s" % (name, path)
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
@@ -196,6 +207,8 @@ def settings(name):
     if codex_harness(name):
         return codex_settings(name)
     cc = backend_profiles()
+    if name != "anthropic" and not regular_file(cc._profile_path(name)):
+        raise Bad(unreadable(name, cc))
     try:
         prof = cc._settings(name)
         cred = cc._credential_path(name, prof, prof.get("AUTH", ""))

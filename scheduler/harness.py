@@ -423,25 +423,49 @@ def _has_read_only_start(be):
 
 
 def _read_only_reason(name):
-    """S17: why inference profile NAME cannot run a read-only start, or None when it can. The harness is resolved as
-    selection() resolves a named profile: the built-in anthropic profile runs claude-code, the built-in codex profile codex,
-    a profile file's HARNESS when it names a backend, else SCHED_HARNESS (the default harness). A backend without a read-only
-    start (codex, fake) is incompatible; a claude-code profile's credential must be OAuth (the claude-code reader's
-    _settings/_auth; the built-in anthropic profile is oauth). A profile whose file cannot be read or is invalid is not
-    compatible; the reason names no profile file value (SPEC principle 4)."""
+    """S17: why inference profile NAME cannot run a read-only start, or None when it can. Resolved and validated as a
+    start does, without blocking: the built-in anthropic profile runs the default harness (SCHED_HARNESS or claude-code),
+    the built-in codex profile codex; a named profile's file must be a regular file (stat before any open, so a FIFO never
+    blocks here) of KEY=value lines, and a HARNESS that names no backend is invalid, an empty one SCHED_HARNESS (the
+    default harness). A backend without a read-only start (codex, fake) is incompatible; a claude-code profile's credential
+    must be OAuth (AUTH=oauth; the built-in anthropic profile is oauth). The reason names no profile file value (SPEC
+    principle 4)."""
+    settings = {}
     if name == "anthropic":
-        harness = "claude-code"
+        harness = _default_harness()
+        settings = {"AUTH": "oauth"}
     elif name == "codex":
         harness = "codex"
     else:
-        named = _profile_settings(name).get("HARNESS", "")
-        harness = named if named in BACKENDS else _default_harness()
+        path = os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "profiles", name)
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):   # stat before open: a FIFO named as a profile must never block here
+                return "profile file cannot be used"
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, ValueError):
+            return "profile file cannot be used"
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            k, sep, v = line.partition("=")
+            if not sep:
+                return "profile file cannot be used"
+            settings[k.strip()] = v.strip()
+        named = settings.get("HARNESS", "")
+        if named:
+            if named not in BACKENDS:
+                return "HARNESS names no harness"
+            harness = named
+        else:
+            harness = _default_harness()
     be = _load(harness)
     if not _has_read_only_start(be):
         return "harness %s has no read-only start" % be.NAME
     try:
         cc = _load("claude-code")
-        auth = cc._auth(name, cc._settings(name))
+        auth = cc._auth(name, settings)
     except Exception:
         auth = None
     if auth != "oauth":
