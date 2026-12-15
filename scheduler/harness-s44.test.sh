@@ -57,6 +57,16 @@ save("retry.raw", thread, start, end)
 # Interrupt one turn with a new turn and another at EOF, then resume the same thread.
 save("interrupted.raw", thread, start, final, start, end, start, final)
 save("resume.raw", thread, start, progress, end, start, long_final, end, start, end)
+
+# Use the recorded completion with two truncated JSON headers.
+(scratch / "damaged-resume.raw").write_text(
+    '{"type":"thread.started",\n{"type":"turn.started",\n' + json.dumps(end) + "\n"
+)
+
+phrase = "issue with the selected model"
+quoted = dict(final, item=dict(final["item"], text=f'The diagnostic was "{phrase}".'))
+save("refusal-success.raw", thread, start, quoted, end)
+save("refusal-error.raw", thread, start, {"type": "turn.failed", "error": {"message": phrase}})
 PY
 }
 
@@ -87,6 +97,10 @@ def success(text=None):
 if what == "tools":
     got = [(e["type"], e["id"], e.get("name")) for e in events if e["type"] in ("tool", "tool_result")]
     want = [("tool", "item_3", "command_execution"), ("tool_result", "item_3", None)]
+elif what == "refusal":
+    got = [(e["subtype"], "issue with the selected model" in (e["text"] or ""))
+           for e in events if e["type"] == "result"]
+    want = [(case.split("-", 1)[1], True)]
 elif what == "limit":
     got = [(e["status"], e["reset"], events[i+1]["type"], events[i+1]["limit"])
            for i, e in enumerate(events) if e["type"] == "usage"]
@@ -98,6 +112,8 @@ else:
     elif case == "failed":
         want = [("error", "stream disconnected", False), success(),
                 ("error", "Usage limit. Try again at Dec 9th, 2026 3:15 PM.", True), success()]
+    elif case in ("damaged-resume", "resume-with-offsets"):
+        want = [success(), success()]
     elif case == "resumed":
         want = [success(), success(), success((scratch / "multiline.want").read_text()[:-1]), success()]
     else:
@@ -105,6 +121,35 @@ else:
 if got != want:
     sys.exit("got %.120r, expected %.120r" % (got, want))
 PY
+}
+
+# Mirror run-session.sh's attempt records before each recorder starts.
+record_resume() {
+	dir=$S/$1
+	mkdir -p "$dir" && printf '%s\n' codex >"$dir/harness" &&
+		printf '%s\n' codex >"$dir/profile" && printf '0\n' >"$dir/profiles.pos" &&
+		printf '%s codex\n' "$(date +%s)" >"$dir/profiles" || return 1
+	hcodex record "$dir" fresh <"$S/interrupted.raw" >"$dir/session.jsonl" || return 1
+	offset=$(wc -c <"$dir/session.jsonl") &&
+		printf '%d\n' "$offset" >>"$dir/profiles.pos" &&
+		printf '%s codex\n' "$(date +%s)" >>"$dir/profiles" || return 1
+	hcodex record "$dir" append <"$S/$2.raw" >>"$dir/session.jsonl" &&
+		mv "$dir/events.jsonl" "$dir/live"
+}
+
+rebuild_resume() {
+	hcodex events "$S/$1" >/dev/null && cmp "$S/$1/live" "$S/$1/events.jsonl"
+}
+
+model_refusal() {
+	record "$1" "$S/$1.raw" && events "$1" refusal || return 1
+	rc=0
+	hev refusal "$S/$1" >"$S/refusal.out" 2>&1 || rc=$?
+	if [ "$rc" -ne "$2" ] || [ -s "$S/refusal.out" ]; then
+		echo "hev refusal returned $rc, expected $2"
+		cat "$S/refusal.out"
+		return 1
+	fi
 }
 
 ck "S44-AC-1: prepare controlled variations of the reviewer excerpt" inputs
@@ -127,4 +172,13 @@ ck "S44-AC-2: interrupted turns rebuild identically" record interrupted "$S/inte
 ck "S44-AC-2: a new turn drops unfinished text and EOF publishes no result" events interrupted results
 ck "S44-AC-2: a resumed attempt rebuilds identically" record resumed "$S/interrupted.raw" "$S/resume.raw"
 ck "S44-AC-2: only the answered turn of the resume gets its own final text" events resumed results
+
+ck "S44-AC-2: record an interrupted attempt and garbled resume at their byte offsets" record_resume damaged-resume damaged-resume
+ck "S44-AC-2: live completion after garbled headers has null success text" events damaged-resume results
+ck "S44-AC-2: garbled resume rebuild matches live recording byte for byte" rebuild_resume damaged-resume
+ck "S44-AC-2: record an interrupted attempt and well-formed resume at their byte offsets" record_resume resume-with-offsets retry
+ck "S44-AC-2: live completion after well-formed headers has null success text" events resume-with-offsets results
+ck "S44-AC-2: well-formed resume rebuild matches live recording byte for byte" rebuild_resume resume-with-offsets
+ck "S44-AC-2: a Codex success quoting the model refusal phrase does not trigger a refusal" model_refusal refusal-success 1
+ck "S44-AC-2: a Codex error with the model refusal phrase is still a refusal" model_refusal refusal-error 0
 [ "$fails" -eq 0 ]
