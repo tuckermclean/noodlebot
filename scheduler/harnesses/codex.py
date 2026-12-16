@@ -459,7 +459,7 @@ def _read_starts(path):
             for line in f:
                 field = line.strip()
                 try:
-                    if not field.isdigit():
+                    if not line.endswith(b"\n") or not field.isdigit():
                         raise ValueError
                     start = int(field)
                 except ValueError as e:
