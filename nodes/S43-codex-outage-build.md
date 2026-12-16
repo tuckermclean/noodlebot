@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S44 | none | S |
+| now | S44, S45 | none | S |
 
 **Owns:** the run record in the demonstration PR's evidence table and its link in the S43 PR.
 **Resolves:** #345
@@ -15,16 +15,17 @@ multi-pool demonstration. S17's automatic GitHub review and G15's automatic merg
 
 ## Tests
 
-- One recorded real run on C04, using its existing RED targets, quick gate, and PR CI. The run record includes the
+- One recorded real run on S45, from its first guarded RED through its quick gate and PR CI. The run record includes the
   owner-authorized policy and scope, role routes, guarded handoffs, verdict, and exact-head CI. If an unmet
   precondition or guard failure stops the run, record it and ask the owner before continuing.
 
 ## Changes
 
-1. **Prepare the run.** Confirm S44 and its S42 dependency are deployed, C04 is eligible apart from work scope, and no C04 session or PR is
-   already in flight. Ask the owner before starting and before any live configuration change. C04 belongs to issue
-   #296, which the owner can add to scope while retaining the existing entries. If C04 ceases to be eligible,
-   ask the owner to name another existing node. *S43-AC-1.*
+1. **Prepare the run.** Confirm S44 and S42 are deployed, S45 is eligible, and no S45 session or PR is already in
+   flight. Record a read-only Codex window check before starting. Ask the owner before starting and before any
+   live configuration change. S45 belongs to issue #344. The owner may authorize a temporary scope limited to
+   that issue and restoration of the prior scope afterward. If S45 ceases to be eligible, ask the owner to name
+   another existing node. *S43-AC-1.*
 2. **Route review during the outage.** The owner approves the temporary slice-review rung at tier [2, 2], High
    (GPT-6.2 Sol on Codex), and final-review rung at tier [4, 4], High (GPT-6.3 Astra on Codex). Check those
    entries against the live catalog, validate the policy, and verify the router selects a pool with the
@@ -51,5 +52,6 @@ multi-pool demonstration. S17's automatic GitHub review and G15's automatic merg
 ## Risks
 
 The Fable-only frontier and Opus-only difficult route are unavailable during the outage. If the run needs one,
-preserve its state and report the blocked rung. The demonstration ends at an independently reviewed PR with
+preserve its state and report the blocked rung. S45 is developed under the deployed scheduler and its new hold applies after S45 is deployed. The
+demonstration ends at an independently reviewed PR with
 passing CI. Formal GitHub approval and merge follow the repository's normal rules.
