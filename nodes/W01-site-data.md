@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | none | W02, W07 | M |
+| now | none | W02, W07, W08 | M |
 
 **Owns:** the `build` command of `scheduler/site.py`, `scheduler/site-schema.json`, `scheduler/site.test.sh`, its line in the `Makefile`'s `test` target, the fixtures `scheduler/testdata/site/`.
 **Resolves:** #47

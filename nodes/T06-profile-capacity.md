@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | T01, S18 | S19, S21, S22, S27, S30, S33, T08 | L |
+| now | T01, S18 | S19, S21, S22, S27, S30, S33, T08, W08 | L |
 
 **Owns:** `scheduler/capacity.py` (new: the per-profile record, eligibility, selection and its claim, the spending
 reservations and exposure, the `refresh` command and the initialization marker, the held claims of the probe and the pickup and their holders),
