@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S27 | none | S |
+| now | S27 | S43 | S |
 
 **Owns:** the read-only Codex quota read in `scheduler/harnesses/codex.py`, its integration with Codex admission and usage reporting in `scheduler/capacity.py` and `scheduler/usage.py`, its focused offline tests and fixtures, their Makefile entries, and documentation of the Codex hold in `README.md`.
 
