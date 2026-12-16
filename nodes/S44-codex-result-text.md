@@ -6,7 +6,8 @@
 
 **Owns:** the successful turn's closing text in the Codex event adapter in
 `scheduler/harnesses/codex.py`, a focused adapter test and its fixture, the test's line in
-`Makefile`, and the Codex result event description in `scheduler/harnesses/README.md`.
+`Makefile`, the Codex result event description in `scheduler/harnesses/README.md`, and the
+Codex result subtype check in `scheduler/loop.sh`'s model refusal reader.
 **Resolves:** #345
 
 ## Purpose

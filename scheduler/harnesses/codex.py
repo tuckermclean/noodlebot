@@ -306,6 +306,7 @@ class _Reader:
     def __init__(self, profile, prior=None):
         self.profile = profile
         self.thread, self.reset = prior or (None, None)
+        self.answer = None
 
     def feed(self, raw):
         """The events of one raw line (bytes). A line whose events cannot be made for any reason is one garbled event."""
@@ -331,15 +332,25 @@ class _Reader:
         if kind == "thread.started" and isinstance(d.get("thread_id"), str) and d["thread_id"]:
             sid = d["thread_id"]
             self.thread = _thread_time(sid)
+            self.answer = None
             return [{"t": None, "type": "start", "session": sid, "profile": self.profile}]
+        if kind == "turn.started":
+            self.answer = None
+            return [{"t": None, "type": "other"}]
         if kind == "turn.completed":
-            return [_result("success", None, False)]
+            answer, self.answer = self.answer, None
+            return [_result("success", answer, False)]
         if kind == "turn.failed":
+            self.answer = None
             err = d.get("error")
             return self._failure(err.get("message") if isinstance(err, dict) else None)
         if kind == "error":
+            self.answer = None
             return self._failure(d.get("message"))
         item = d.get("item")
+        if (kind == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message"
+                and item.get("phase") == "final_answer"):
+            self.answer = item.get("text") if isinstance(item.get("text"), str) else None
         out = _item(kind, item) if kind in ("item.started", "item.completed") and isinstance(item, dict) else None
         return out or [{"t": None, "type": "other"}]
 
@@ -440,17 +451,77 @@ def _prior(state_dir):
     return thread, reset
 
 
+def _read_starts(path):
+    """The raw byte offsets still in the log. A damaged record does not invalidate the other attempts."""
+    starts = []
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                field = line.strip()
+                try:
+                    if not line.endswith(b"\n") or not field.isdigit():
+                        raise ValueError
+                    start = int(field)
+                except ValueError as e:
+                    _say("attempt offset ignored", e)
+                    continue
+                # A fresh start truncates the raw log, discarding the old boundaries.
+                while starts and starts[-1] >= start:
+                    starts.pop()
+                starts.append(start)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        _say("attempt offsets not read", e)
+    return starts
+
+
+def _attempt_starts(state_dir):
+    """Use the scheduler's record until Codex has to keep its own."""
+    return _read_starts(os.path.join(state_dir, "codex.pos")) or _read_starts(os.path.join(state_dir, "profiles.pos"))
+
+
+def _record_attempt(state_dir, base):
+    """Under events.lock, preserve boundaries missing from profiles.pos (in particular, foreground resumes).
+    Use the raw size before any cut-line repair, as run-session.sh does. Never change its profile records."""
+    if base is None:
+        return
+    try:
+        if not os.path.samefile(_paths(state_dir)[0], sys.stdout.fileno()):
+            return
+        starts = _attempt_starts(state_dir)
+        if (starts[-1] if starts else 0) == base:
+            return
+        starts = [n for n in starts if n < base] + [base]
+        _replace(os.path.join(state_dir, "codex.pos"), "".join("%d\n" % n for n in starts))
+    except (OSError, ValueError) as e:
+        _say("attempt offset not recorded", e)
+
+
+def _replay(state_dir, limit=None):
+    """Yield the raw byte position and events after each line, resetting the answer at each attempt start."""
+    reader = _Reader(_profile_of(state_dir))
+    with open(_paths(state_dir)[0], "rb") as f:
+        # A lock-free reader must not follow a resume that starts after it reads the offsets.
+        if limit is None:
+            limit = os.fstat(f.fileno()).st_size
+        starts, size = set(_attempt_starts(state_dir)), 0
+        for line in f:
+            if size >= limit:
+                break
+            # A resume may add a newline after the old log's cut line, one byte after the recorded offset.
+            if size in starts or size - 1 in starts:
+                reader.answer = None
+            size += len(line)
+            yield size, reader.feed(line)
+
+
 def _build(state_dir, limit=None):
     """events.jsonl from the raw log (its first limit bytes when given), and events.pos."""
-    raw, ev, pos = _paths(state_dir)
-    reader = _Reader(_profile_of(state_dir))
+    _, ev, pos = _paths(state_dir)
     parts, size = [], 0
-    with open(raw, "rb") as f:
-        for line in f:
-            if limit is not None and size >= limit:
-                break
-            size += len(line)
-            parts.append(reader.text(line))
+    for size, events in _replay(state_dir, limit):
+        parts.extend(json.dumps(e) + "\n" for e in events)
     _replace(ev, "".join(parts))
     _write_pos(pos, size)
 
@@ -469,15 +540,10 @@ def rebuild(state_dir):
 
 def _translate_file(state_dir):
     """The events of the raw log, translated in memory (no file written, no lock taken); None without a raw log."""
-    reader = _Reader(_profile_of(state_dir))
-    out = []
     try:
-        with open(_paths(state_dir)[0], "rb") as f:
-            for line in f:
-                out.extend(reader.feed(line))
+        return [e for _, events in _replay(state_dir) for e in events]
     except OSError:
         return None
-    return out
 
 
 def events(state_dir, write=True):
@@ -537,12 +603,15 @@ def _end_cut_line(state_dir, base):
         return base
 
 
-def _open_events(state_dir, fresh, base):
+def _open_events(state_dir, fresh):
     """Before the agent's first line: take the lock and make events.jsonl and events.pos exist and agree with the raw log (a
     fresh start on an empty log: both empty; never deleted, so no reader sees them missing and rebuilds under the recorder).
-    Returns (lock fd, events.jsonl open for append)."""
+    Returns (lock fd, events.jsonl open for append, raw size after cut-line repair)."""
     _, ev, pos = _paths(state_dir)
     fd = _lock(state_dir, True)
+    base = _out_base()
+    _record_attempt(state_dir, base)
+    base = _end_cut_line(state_dir, base)
     if fresh and not base:
         _replace(ev, "")
         _write_pos(pos, 0)
@@ -554,7 +623,7 @@ def _open_events(state_dir, fresh, base):
             covered = -1
         if covered != base or not os.path.exists(ev):
             _build(state_dir, base)
-    return fd, open(ev, "a", encoding="utf-8")
+    return fd, open(ev, "a", encoding="utf-8"), base
 
 
 def _record_stream(src, evf, pos, base, out, reader):
@@ -602,8 +671,7 @@ def record(state_dir, fresh, pidfile=None):
     has come on the stream for 5 s, it ends."""
     import signal, threading   # imported here: only the recorder and the runner need them (start-up cost of the readers)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    base = _end_cut_line(state_dir, _out_base())
-    fd, evf = _open_events(state_dir, fresh, base)
+    fd, evf, base = _open_events(state_dir, fresh)
     reader = _Reader(_profile_of(state_dir), _prior(state_dir) if base else None)
     r, w = os.pipe()
     src = os.fdopen(r, "rb")
@@ -645,8 +713,7 @@ def record(state_dir, fresh, pidfile=None):
 def _run(worktree, state_dir, argv, env, fresh):
     """Runs codex in the worktree with its raw stream recorded as record() does; returns its exit code."""
     import signal, subprocess, threading
-    base = _end_cut_line(state_dir, _out_base())
-    fd, evf = _open_events(state_dir, fresh, base)
+    fd, evf, base = _open_events(state_dir, fresh)
     reader = _Reader(_profile_of(state_dir), _prior(state_dir) if base else None)
     try:
         proc = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
