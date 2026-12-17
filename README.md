@@ -274,7 +274,8 @@ The tested DeepSeek Flash configuration, with the DeepSeek key in `~/.config/noo
 Then start every loop under it with `SCHED_PROFILE=deepseek scheduler/loops.sh start`.
 
 **Codex profile.** `SCHED_PROFILE=codex` names the built-in `codex` profile, which needs no file and whose harness is `codex`: its
-sessions run under Codex on the owner's ChatGPT login, but a loop pinned to it starts nothing until S27 (see below).
+sessions run under Codex on the owner's ChatGPT login. Capacity selection for Codex starts also applies S27's provider
+rejection hold and S45's subscription quota hold (see below).
 The login is made with `codex login` on the ChatGPT account, and
 `codex login status` checks it: an API key is never used. Codex reads the login from its own login folder (`$CODEX_HOME`,
 default `~/.codex`), and it is never copied into a repository, a state folder, a log or a prompt, never printed and never
@@ -295,15 +296,20 @@ names for the owner's GPT models:
     MODEL_SONNET=gpt-example-medium
     MODEL_OPUS=gpt-example-large
 
-Role-dispatching sessions (node builds, updates and feedback) do not run on Codex yet: the loop starts none of them until
-S29's recorded run shows they can. Triage and adoption sessions run under Codex in a loop started with
-`SCHED_HARNESS=codex`.
+Role-dispatching sessions do not run on Codex unless S42's guard hooks and routed role requests are configured; with both,
+guarded role-dispatching sessions run under Codex. With `SCHED_HARNESS=codex` alone, the loop uses Codex's login but has
+no profile-capacity selection; use `SCHED_PROFILE=codex` or include `codex` in `SCHED_PROFILES` to use the capacity gate
+and failover.
 
-Until the codex profile has its own capacity record (S27), start a loop on Codex with
-`SCHED_HARNESS=codex scheduler/loops.sh start`. With no `SCHED_PROFILE` there is no capacity step, and the model policy
-and each session use the built-in `codex` profile: its login, and its tier keys from a file named `codex`. A loop pinned
-with `SCHED_PROFILE=codex`, or with a profile file that has `HARNESS=codex` (under any name), starts nothing at the
-capacity step, because `capacity.py select` refuses a Codex profile until then.
+With capacity selection and `SCHED_THROTTLE=1`, `capacity.py` reads `account/rateLimits/read` through Codex's app server,
+using the same inherited Codex login context as routed sessions and without starting a model turn. It holds new Codex
+starts, including priority and guarded role starts, when no usable five-hour reading exists or actual use reaches
+`USAGE_5H_LIMIT` (default 90%). The last normalized reading is shared across selectors and profile aliases: it is reused
+for 60 seconds, refresh attempts are at least 60 seconds apart, and a read older than 120 seconds or past its five-hour
+reset is expired. A failed refresh keeps a still-usable reading, whose age and stale state appear in the capacity status.
+Priority passes the existing soft projection and weekly-pace holds but cannot pass this quota hold or S27's provider
+rejection. Other eligible profiles remain available for failover. `SCHED_THROTTLE=0` turns off the new quota hold; S27's
+provider rejection still applies.
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
@@ -315,8 +321,8 @@ lock, and a restarted `capacity.py` reads it back to the same eligibility. The a
 noodlebot's own ceiling: it admits a session only while the session's reservation (`SPEND_RESERVE_USD`) fits within it, and
 a session already running is never cut off, though it may spend more than its reservation. A provider's own cap or balance
 is a different number, recorded beside the budget with `scheduler/capacity.py provider --profile <name> --cap <usd>` (or
-`--balance <usd>` for the balance); a cap or balance below the admission budget makes the profile ineligible. The provider's
-own limit is the only hard one, and the report and `scheduler/status.sh` label which of the two numbers is which.
+`--balance <usd>` for the balance); a cap or balance below the admission budget makes the profile ineligible. The report
+and `scheduler/status.sh` label the provider's limits separately from noodlebot's budget.
 
 ## Local inference
 

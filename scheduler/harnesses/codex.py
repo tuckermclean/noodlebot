@@ -9,9 +9,13 @@ covers, and a rebuild from the raw log is byte-identical to the live file.
 import datetime
 import fcntl
 import json
+import math
 import os
 import re
+import select
+import shutil
 import stat
+import subprocess
 import sys
 import time
 import _thread
@@ -751,6 +755,150 @@ def _env(role=None):
     if role:
         env["NOODLEBOT_ROLE"] = role
     return env
+
+
+QUOTA_TIMEOUT = 3.0
+QUOTA_LINE_LIMIT = 1024 * 1024
+
+
+def _quota_response(proc, wanted, deadline, pending):
+    """One bounded JSON-RPC response by id; never return or log the raw line on an error."""
+    while time.monotonic() < deadline:
+        end = pending.find(b"\n")
+        if end >= 0:
+            line, pending = pending[:end], pending[end + 1:]
+            try:
+                message = json.loads(line.decode("utf-8"))
+            except (UnicodeError, ValueError):
+                return None, pending, "invalid-response"
+            if isinstance(message, dict) and message.get("id") == wanted:
+                if "error" in message or "result" not in message:
+                    return None, pending, "remote-error"
+                return message["result"], pending, None
+            continue
+        if len(pending) > QUOTA_LINE_LIMIT:
+            return None, pending, "invalid-response"
+        remaining = deadline - time.monotonic()
+        try:
+            ready, _, _ = select.select([proc.stdout], [], [], remaining)
+        except (OSError, ValueError):
+            return None, pending, "unavailable"
+        if not ready:
+            return None, pending, "timeout"
+        try:
+            part = os.read(proc.stdout.fileno(), 65536)
+        except OSError:
+            return None, pending, "unavailable"
+        if not part:
+            return None, pending, "unavailable"
+        pending += part
+    return None, pending, "timeout"
+
+
+def _quota_number(value):
+    """A finite JSON number, excluding booleans and numeric strings."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _quota_window(value, duration, now):
+    if not isinstance(value, dict) or _quota_number(value.get("windowDurationMins")) != duration:
+        return None
+    used = _quota_number(value.get("usedPercent"))
+    reset = _quota_number(value.get("resetsAt"))
+    if used is None or not 0 <= used <= 100 or reset is None or reset <= now:
+        return None
+    return {"resetsAt": int(reset) if reset.is_integer() else reset,
+            "utilization": used / 100.0, "observed": now, "status": "allowed"}
+
+
+def _quota_windows(result, now):
+    """The normalized Codex subscription windows, or None when five-hour headroom is ambiguous or invalid."""
+    if not isinstance(result, dict):
+        return None
+    if "rateLimitsByLimitId" in result:
+        named = result.get("rateLimitsByLimitId")
+        snapshot = named.get("codex") if isinstance(named, dict) else None
+    else:
+        snapshot = result.get("rateLimits")
+        if not isinstance(snapshot, dict) or snapshot.get("limitId") != "codex":
+            return None
+    if not isinstance(snapshot, dict) or (snapshot.get("limitId") not in (None, "codex")):
+        return None
+    five, weekly = [], []
+    for value in snapshot.values():
+        if not isinstance(value, dict):
+            continue
+        duration = _quota_number(value.get("windowDurationMins"))
+        if duration == 300:
+            five.append(value)
+        elif duration == 10080:
+            weekly.append(value)
+    if len(five) != 1:
+        return None
+    five_hour = _quota_window(five[0], 300, now)
+    if five_hour is None:
+        return None
+    out = {"five_hour": five_hour}
+    if len(weekly) == 1:
+        seven_day = _quota_window(weekly[0], 10080, now)
+        if seven_day is not None:
+            out["seven_day"] = seven_day
+    return out
+
+
+def quota_read(now):
+    """Read the subscription quota without a model turn, retaining only normalized windows and no app-server output."""
+    command = shutil.which("codex")
+    if command is None:
+        return None, "unavailable"
+    proc = None
+    pending = b""
+    error = "unavailable"
+    deadline = time.monotonic() + QUOTA_TIMEOUT
+    try:
+        proc = subprocess.Popen([command, "app-server", "--listen", "stdio://"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_env(), bufsize=0)
+        initialize = {"id": 1, "method": "initialize", "params": {
+            "clientInfo": {"name": "noodlebot", "title": "noodlebot", "version": "1"}}}
+        proc.stdin.write((json.dumps(initialize, separators=(",", ":")) + "\n").encode("utf-8"))
+        result, pending, error = _quota_response(proc, 1, deadline, pending)
+        if error is not None or not isinstance(result, dict):
+            return None, error or "invalid-response"
+        proc.stdin.write(b'{"method":"initialized","params":{}}\n')
+        request = {"id": 2, "method": "account/rateLimits/read", "params": {}}
+        proc.stdin.write((json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8"))
+        result, pending, error = _quota_response(proc, 2, deadline, pending)
+        if error is not None:
+            return None, error
+        windows = _quota_windows(result, now)
+        return (windows, None) if windows is not None else (None, "invalid-response")
+    except (OSError, subprocess.SubprocessError):
+        return None, error if error == "timeout" else "unavailable"
+    finally:
+        if proc is not None:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=0.5)
+                    except subprocess.SubprocessError:
+                        pass
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
 
 
 def _text_file(path):

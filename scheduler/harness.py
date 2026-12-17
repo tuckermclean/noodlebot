@@ -89,6 +89,11 @@ def _load(name):
     return _LOADED[name]
 
 
+def codex_quota(now):
+    """Read Codex's subscription quota through the Codex backend and configured login context."""
+    return _load("codex").quota_read(now)
+
+
 # S26 Changes 2: the keys a profile that names the codex harness does not take (Codex's own login is its credential, and it
 # has no endpoint, no single-model key and no subagent override). The built-in codex profile's file, optional, gives its
 # tier keys only.

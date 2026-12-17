@@ -46,6 +46,8 @@ import harness   # the one interface to the agent harness (S08)
 
 FIVE_H, WEEK = 5 * 3600, 7 * 86400
 ANTHROPIC = "anthropic"   # the built-in profile: today's one account, every reading merging as before (S18)
+CODEX_QUOTA, CODEX_QUOTA_LOCK = "codex-quota.json", "codex-quota.lock"
+CODEX_QUOTA_REFRESH = 60.0
 
 
 def selected():
@@ -250,6 +252,95 @@ def replace(path, state):
             os.unlink(tmp)
         except OSError:
             pass
+
+
+def codex_quota_lock(root):
+    """The cross-loop lock for Codex quota refresh and capacity selection, separate from the capacity ledger lock."""
+    os.makedirs(root, exist_ok=True)
+    fd = os.open(os.path.join(root, CODEX_QUOTA_LOCK), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _quota_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+def read_codex_quota(root):
+    """The sanitized quota observation. Call while holding codex_quota_lock; unknown fields are never retained."""
+    try:
+        with open(os.path.join(root, CODEX_QUOTA), encoding="utf-8") as stream:
+            raw = json.load(stream)
+    except (OSError, ValueError, TypeError):
+        raw = {}
+    attempted = _quota_number(raw.get("attempted")) if isinstance(raw, dict) else None
+    observed = _quota_number(raw.get("observed")) if isinstance(raw, dict) else None
+    windows = {}
+    source = raw.get("windows") if isinstance(raw, dict) else None
+    if observed is not None and isinstance(source, dict):
+        for key in ("five_hour", "seven_day"):
+            window = source.get(key)
+            if not isinstance(window, dict):
+                continue
+            reset = _quota_number(window.get("resetsAt"))
+            used = _quota_number(window.get("utilization"))
+            if reset is None or reset <= observed or used is None or not 0 <= used <= 1:
+                continue
+            windows[key] = {"resetsAt": int(reset) if reset.is_integer() else reset,
+                            "utilization": used, "observed": observed, "status": "allowed"}
+    if "five_hour" not in windows:
+        observed, windows = None, {}
+    error = raw.get("error") if isinstance(raw, dict) else None
+    if error not in (None, "timeout", "remote-error", "invalid-response", "unavailable"):
+        error = "unavailable"
+    return {"attempted": attempted, "observed": observed, "windows": windows, "error": error}
+
+
+def _write_codex_quota(root, state):
+    fd, tmp = tempfile.mkstemp(prefix="codex-quota.", suffix=".tmp", dir=root)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(state, stream, separators=(",", ":"))
+        os.replace(tmp, os.path.join(root, CODEX_QUOTA))
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def refresh_codex_quota(root, now):
+    """Reuse a recent observation or make one serialized, bounded Codex read; retain normalized data only."""
+    fd = codex_quota_lock(root)
+    try:
+        cached = read_codex_quota(root)
+        attempted = cached["attempted"]
+        if attempted is not None and now - attempted <= CODEX_QUOTA_REFRESH:
+            return cached
+        cached["attempted"] = now
+        _write_codex_quota(root, cached)   # the attempt is shared before the external process starts
+        try:
+            windows, error = harness.codex_quota(now)
+        except Exception:
+            windows, error = None, "unavailable"
+        if isinstance(windows, dict) and isinstance(windows.get("five_hour"), dict):
+            cached = {"attempted": now, "observed": now, "windows": windows, "error": None}
+        else:
+            cached["error"] = error if error in ("timeout", "remote-error", "invalid-response", "unavailable") else "unavailable"
+        _write_codex_quota(root, cached)
+        return read_codex_quota(root)
+    finally:
+        os.close(fd)
 
 
 def main():

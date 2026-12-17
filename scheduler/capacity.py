@@ -560,6 +560,28 @@ def codex_holds(state, now):
     return out
 
 
+def quota_facts(c, name):
+    """The shared Codex observation's freshness and normalized five-hour window for one Codex profile."""
+    if not codex_harness(name) or not isinstance(c.quota, dict):
+        return {"status": "missing", "age_seconds": None, "window": None, "error": None}
+    windows = c.quota.get("windows")
+    five = windows.get("five_hour") if isinstance(windows, dict) else None
+    observed = number(c.quota.get("observed"))
+    if not isinstance(five, dict) or observed is None:
+        return {"status": "missing", "age_seconds": None, "window": None, "error": c.quota.get("error")}
+    age = c.now - observed
+    reset = number(five.get("resetsAt"))
+    if age < 0 or age > 120 or reset is None or reset <= c.now:
+        status = "expired"
+    elif age > 60:
+        status = "stale"
+    else:
+        status = "current"
+    return {"status": status, "age_seconds": max(0, int(age)), "observed": observed,
+            "resetsAt": reset, "utilization": number(five.get("utilization")),
+            "window": five, "error": c.quota.get("error")}
+
+
 def view(name, c, key=None, priority=False):
     """(the record fields of profile NAME at c's time, the reasons it cannot be selected now, the reservation a selection
     of it makes). key: the claim being made, which is not counted against itself (a unit holds one reservation).
@@ -577,6 +599,11 @@ def view(name, c, key=None, priority=False):
             # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
             if number(r["resetsAt"]) is not None and number(r["utilization"]) is not None:
                 usage.merge(wins, w, r)
+        quota_windows = c.quota.get("windows", {}) if codex_harness(name) and isinstance(c.quota, dict) else {}
+        for w, r in quota_windows.items():
+            if w in ("five_hour", "seven_day") and number(r.get("resetsAt")) is not None \
+                    and number(r.get("utilization")) is not None:
+                usage.merge(wins, w, r)
         samples = usage.window_samples(wins, v["samples"], c.now)
         hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
     else:   # no usable usage.py: no reading; a stored window rejected and not yet reset still holds (T06 Q4)
@@ -588,6 +615,17 @@ def view(name, c, key=None, priority=False):
     until = c.codex.get(name)   # a Codex usage limit holds its codex profile until its reset (S27 Changes 1)
     if until is not None and until > c.now:
         hard.append("usage limit until %d" % until)
+    quota = quota_facts(c, name)
+    if codex_harness(name) and c.quota_gate:
+        if quota["status"] == "missing":
+            hard.append("Codex quota reading missing; no usable five-hour headroom")
+        elif quota["status"] == "expired":
+            detail = "reset passed" if quota.get("resetsAt") is not None and quota["resetsAt"] <= c.now \
+                else "read is over 120 seconds old"
+            hard.append("Codex quota reading expired (%s)" % detail)
+        elif quota["utilization"] is not None and quota["utilization"] >= c.lim5:
+            hard.append("Codex five-hour quota %.0f%% used reaches reserve %.0f%%"
+                        % (quota["utilization"] * 100, c.lim5 * 100))
     cool = v["cooldown_until"]
     cool_on = cool is not None and cool > c.now
     claims = v["claims"]
@@ -633,6 +671,7 @@ def view(name, c, key=None, priority=False):
               "max_sessions": s["max"] if s else None, "metered": metered, "settled_usd": v["settled_usd"],
               "reserved_usd": reserved, "unknown_usd": v["unknown_usd"], "exposure_usd": expo,
               "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
+              "quota_reading": {k: value for k, value in quota.items() if k != "window"},
               "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
     return fields, refuse, (s["reserve"] if metered else 0.0)
 
@@ -652,6 +691,11 @@ def select(a, c, writable, state):
     refused, chosen, budget_refused = [], None, []
     for name in names:
         fields, why, reserve = view(name, c, a.claim, a.priority)
+        quota = fields["quota_reading"]
+        if codex_harness(name) and quota["status"] != "current":
+            age = " (read %ds ago)" % quota["age_seconds"] if quota["age_seconds"] is not None else ""
+            detail = "" if quota["error"] is None else "; refresh %s" % quota["error"]
+            say("capacity: %s: Codex quota reading %s%s%s" % (name, quota["status"], age, detail))
         lacks = lacks_roles(name) if a.kind in ROLE_KINDS else None   # S28: a role-dispatching kind needs roles
         if lacks:
             say("capacity: %s: harness %s lacks roles" % (name, lacks))
@@ -788,6 +832,23 @@ def run(a, now, state):
     readings = usage.readings(state, now) if usage is not None else {}
     codex = codex_holds(state, now)
     bud, bud_err = read_budget(budget_file())   # MONTHLY_USD, or why the file cannot be used (T08-AC-1)
+    names = [n for n in a.profiles.split(",") if n] if a.command == "select" else []
+    codex_profiles = [n for n in names if codex_harness(n)]
+    quota_gate = os.environ.get("SCHED_THROTTLE", "1") == "1"
+    quota, quota_fd = None, None
+    if codex_profiles and usage is not None:
+        try:
+            usage.refresh_codex_quota(state, now)
+        except Exception:
+            say("capacity: Codex quota refresh or cache failed; no usable five-hour headroom")
+        try:
+            quota_fd = usage.codex_quota_lock(state)
+            quota = usage.read_codex_quota(state)
+        except Exception:
+            if quota_fd is not None:
+                os.close(quota_fd)
+                quota_fd = None
+            say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
     fd = lock(state)
     try:
         led, writable, acct = accounting(state, fd)
@@ -795,13 +856,16 @@ def run(a, now, state):
             now=now, state=state, led=led, acct=acct, readings=readings, codex=codex, gap=start_gap(),
             lim5=float(os.environ.get("USAGE_5H_LIMIT", "0.90")),
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
-            pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err)
+            pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err,
+            quota=quota, quota_gate=quota_gate)
         if a.command == "select":
             return select(a, c, writable, state), 0
         return None, change(a, c, writable, state)
     finally:
         if fd is not None:
             os.close(fd)
+        if quota_fd is not None:
+            os.close(quota_fd)
 
 
 def finite_arg(s):
