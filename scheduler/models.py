@@ -29,6 +29,8 @@ import os
 import stat
 import sys
 
+sys.dont_write_bytecode = True   # the catalog loaded below must not leave bytecode in a deployed checkout
+
 TIERS = ("haiku", "sonnet", "opus")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ROLES = ("orchestrator", "triage", "tester", "slice_reviewer", "final_reviewer", "pickup")
