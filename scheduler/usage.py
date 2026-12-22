@@ -255,11 +255,16 @@ def replace(path, state):
             pass
 
 
+def codex_quota_context():
+    """A non-reversible cache key for the configured Codex login folder; never a display value."""
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("HOME", os.path.expanduser("~")), ".codex")
+    context = os.path.realpath(os.path.abspath(os.path.expanduser(home)))
+    return hashlib.sha256(os.fsencode(context)).hexdigest()
+
+
 def _codex_quota_paths(root):
     """Cache and lock names scoped to the configured Codex login folder without publishing that folder."""
-    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("HOME", os.path.expanduser("~")), ".codex")
-    context = os.path.abspath(os.path.expanduser(home))
-    key = hashlib.sha256(os.fsencode(context)).hexdigest()
+    key = codex_quota_context()
     return (os.path.join(root, "%s-%s.json" % (CODEX_QUOTA, key)),
             os.path.join(root, "%s-%s" % (CODEX_QUOTA_LOCK, key)))
 

@@ -594,8 +594,12 @@ def view(name, c, key=None, priority=False):
         s, perr = None, str(e)
     wins = {w: dict(r) for w, r in v["windows"].items()}   # the stored windows stand when usage.py is unusable (T06-AC-4)
     samples, hard, soft = v["samples"], [], []   # kept as stored when usage.py is unusable; a rejected one still holds
+    context_changed = codex_harness(name) and v.get("quota_context") != c.quota_context
+    if context_changed:
+        wins, samples = {}, []
     if usage is not None:   # the readings merged into the stored windows, and the holds usage.py makes of them
-        for w, r in (c.readings.get(name) or {}).items():
+        readings = {} if context_changed else (c.readings.get(name) or {})
+        for w, r in readings.items():
             # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
             if number(r["resetsAt"]) is not None and number(r["utilization"]) is not None:
                 usage.merge(wins, w, r)
@@ -673,6 +677,7 @@ def view(name, c, key=None, priority=False):
               "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
               "quota_reading": {k: value for k, value in quota.items() if k != "window"},
               "quota_applies": codex_harness(name), "quota_gate": c.quota_gate, "quota_limit": c.lim5,
+              "quota_context": c.quota_context if codex_harness(name) else None,
               "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
     return fields, refuse, (s["reserve"] if metered else 0.0)
 
@@ -860,7 +865,8 @@ def run(a, now, state, fixed_now=None):
             lim5=float(os.environ.get("USAGE_5H_LIMIT", "0.90")),
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
             pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err,
-            quota=quota, quota_gate=quota_gate)
+            quota=quota, quota_gate=quota_gate,
+            quota_context=usage.codex_quota_context() if usage is not None else None)
         if a.command == "select":
             return select(a, c, writable, state), 0
         return None, change(a, c, writable, state)
