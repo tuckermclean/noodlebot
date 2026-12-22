@@ -79,3 +79,70 @@ for event in ("expiry", "provider rejection"):
     claim_publication(event)
 report_shared_cap()
 print("== S45 slice 7 capacity checks complete", flush=True)
+
+
+def pending_at_publication():
+    world = World("pending-at-publication")
+    (world.config / "profiles/codex").write_text("HARNESS=codex\nMAX_SESSIONS=1\n")
+    world.env["SCHED_START_GAP"] = "2"
+    world.reply(quota(5))
+    first = world.claim("first")
+    now = NOW
+    dump = json.dump
+
+    def slow_preparation(document, stream, *args, **kwargs):
+        nonlocal now
+        dump(document, stream, *args, **kwargs)
+        if first in document.get("profiles", {}).get("codex", {}).get("claims", {}):
+            now = NOW + 3
+
+    args = SimpleNamespace(command="select", profiles="codex", claim=first,
+                           priority=False, holder=None, kind=None)
+    with patch.dict(os.environ, world.env, clear=True), patch.object(time, "time", side_effect=lambda: now), \
+            patch.object(json, "dump", side_effect=slow_preparation):
+        selected, status = capacity.run(args, NOW, str(world.state))
+    ready = (status == 0 and selected == "codex" and now == NOW + 3
+             and first in world.claims() and not (Path(first) / "session.pid").exists())
+    check("AC-3 pending-slot control published the first claim without a PID after the fake gap", ready)
+    second = world.pick(now, "second", repo="next")
+    check("AC-3 newly published pending slot blocks a second claim at the pool cap",
+          ready and held(second, r"session cap 1 reached: 0 running, 1 pending")
+          and first in world.claims() and world.claim("second", "next") not in world.claims())
+
+
+def report_provider_reset():
+    world = World("report-provider-reset")
+    (world.config / "profiles/codex").write_text("HARNESS=codex\nCOOLDOWN=30\n")
+    world.reply(quota(5))
+    target = world.state / "repo"
+    initial = world.pick(NOW, "login-history")
+    with patch.dict(os.environ, world.env, clear=True):
+        context = usage.codex_quota_context()
+    (target / "codex-quota-policy").write_text(f"{context} 1 0.90 0.10 0\n")
+    other_home = world.root / "other-login"
+    other_home.mkdir()
+    other = {"CODEX_HOME": str(other_home), "S45_EXPECT_CODEX_HOME": str(other_home)}
+    producer = Path(world.claim("producer", "other"))
+    (producer / "profile").write_text("codex\n")
+    (producer / "harness").write_text("codex\n")
+    log = producer / "session.jsonl"
+    log.write_bytes((src / "testdata/harness/codex/limit-none.jsonl").read_bytes())
+    os.utime(log, (NOW + 10, NOW + 10))
+    world.reply(quota(7))
+    reason = f"usage limit until {NOW + 40}"
+    blocked = world.pick(NOW + 11, "held", repo="other", env=other)
+    _, before, reasons = next(iter(report.profile_list(str(target), NOW + 39)), ("", "", []))
+    control = (picked(initial) and held(blocked, reason)
+               and world.record().get("quota_context") not in (None, context)
+               and "5-hour 5%" in before and "quota current" in before
+               and "ineligible" in before and reason in reasons)
+    check("AC-2 login overlay control renders below-reserve history and the live provider refusal", control)
+    _, after, reasons = next(iter(report.profile_list(str(target), NOW + 41)), ("", "", []))
+    check("AC-2 login overlay renders eligibility after the provider reset",
+          control and "5-hour 5%" in after and "quota current" in after
+          and "; eligible;" in after and not reasons)
+
+
+pending_at_publication()
+report_provider_reset()
+print("== S45 slice 9 capacity checks complete", flush=True)

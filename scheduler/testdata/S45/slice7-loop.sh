@@ -155,3 +155,97 @@ s23ok marker-generation "S45-AC-2/S45-AC-3 fresh production marker cannot attrib
 	"$src/testdata/S45/slice7-attribution.py" "$src" "$(s23state marker-generation)" "$world/show"
 : >"$world/end"
 s23stop "$s23pid"
+
+s45_replacement_live() {
+	local pid
+	pid=$(cat "$1/session.pid" 2>/dev/null) && [[ $pid =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] &&
+		kill -0 "$pid" 2>/dev/null &&
+		grep -aqF 'run-session.sh' "/proc/$pid/cmdline" 2>/dev/null &&
+		grep -q 'thread.started' "$1/session.jsonl" 2>/dev/null
+}
+s45_replacement_decided() {
+	s45_replacement_live "$node" ||
+		s23hasline "$tag" 'A01: priority start: it did not start'
+}
+s45_replacement_started() {
+	s45_replacement_live "$node" &&
+		[ "$(s32jv "$node/route.json" pool)" = codex ] && [ -s "$top/paused.last" ]
+}
+s45_replacement_case() {
+	local tag=$1 pool_cap=$2 world=$S23/$1 top node original='' decided=0
+	top=$(s23state "$tag")/issue/7
+	node=$(s23state "$tag")/node/A01
+	s45_routed_world "$tag"
+	s23profile "$tag" codex HARNESS=codex "MAX_SESSIONS=$pool_cap"
+	# Route the orchestrator to the same Codex model as the running triage.
+	python3 -I -B - "$world/home/.config/noodlebot/models.json" <<'PY' || exit 1
+import json
+from pathlib import Path
+import sys
+
+policy = Path(sys.argv[1])
+data = json.loads(policy.read_text())
+data["orchestrator"]["ladder"][0]["tiers"] = [2, 2]
+policy.write_text(json.dumps(data))
+PY
+	mkdir -p "$node" "$world/nb/plugin/hooks"
+	cp "$src/../plugin/hooks/codex.py" "$world/nb/plugin/hooks/"
+	echo 8 >"$node/issue"
+	: >"$node/FAILED"
+	echo 5 >"$world/used"
+	if [ "$tag" = log-failure ]; then
+		# A directory blocks fresh-log redirection even when the runner owns the scratch files.
+		mkdir "$node/session.jsonl.tmp" || exit 1
+	fi
+	if ! s45_hold_pool poolalpha >"$world/hold-alpha" 2>&1; then
+		fail "S45-AC-3 $tag fixture could not hold the alternate pool"
+		return
+	fi
+	slice3_launch "$tag" SCHED_MAX=1 SCHED_RAMP=1 SCHED_START_GAP=30 \
+		S45_PRIORITY=1 "S45_KEEP_RUNNING=$world/end"
+	if wait_until 15 s45_replacement_live "$top" &&
+		[ "$(s32jv "$top/route.json" pool)" = codex ]; then
+		original=$(cat "$top/session.pid")
+		pass "S45-AC-3 $tag control has a live Codex preemption candidate at SCHED_MAX=1"
+		rm "$node/FAILED"
+		if wait_until 15 s45_replacement_decided; then
+			decided=1
+		else
+			fail "S45-AC-3 $tag fixture wait for the priority decision"
+		fi
+	else
+		fail "S45-AC-3 $tag fixture wait for a live Codex preemption candidate"
+	fi
+	if [ "$decided" = 1 ]; then
+		if [ "$tag" = log-failure ]; then
+			s23ok "$tag" "S45-AC-3 log failure control reached fresh-log preparation without starting A01" \
+				s45_log_failure_seen
+			s23ok "$tag" "S45-AC-3 failed log preparation leaves the preemption candidate running" \
+				s45_log_candidate_kept
+			s23ok "$tag" "S45-AC-3 failed log preparation leaves no A01 machine turn" \
+				s45_log_turn_returned
+		else
+			s23ok "$tag" "S45-AC-3 priority replacement starts live in Codex at SCHED_MAX=1 and MAX_SESSIONS=$pool_cap" \
+				s45_replacement_started
+		fi
+	fi
+	: >"$world/end"
+	s23release "$tag"
+	s23stop "$s23pid"
+}
+s45_log_failure_seen() {
+	s23hasline "$tag" 'could not prepare session log for A01' &&
+		[ -d "$node/session.jsonl.tmp" ] && [ ! -s "$node/starts" ] && [ ! -e "$node/session.pid" ]
+}
+s45_log_candidate_kept() {
+	s45_log_failure_seen && [ ! -e "$top/paused.last" ] &&
+		[ "$(cat "$top/session.pid" 2>/dev/null)" = "$original" ] && s45_replacement_live "$top"
+}
+s45_log_turn_returned() {
+	s45_log_failure_seen && ! grep -qs '"unit": *"A01"' "$world/data/state/starts.json"
+}
+
+s45_replacement_case replacement-control 2
+s45_replacement_case replacement-full-pool 1
+s45_replacement_case log-failure 2
+echo "== S45 slice 9 loop checks complete"
