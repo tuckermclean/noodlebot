@@ -58,4 +58,7 @@ qstop
 . "$src/testdata/S45/slice3-loop.sh"
 echo "== S45 slice 3 loop checks complete"
 
+. "$src/testdata/S45/slice5-loop.sh"
+echo "== S45 slice 5 loop checks complete"
+
 loop_end
