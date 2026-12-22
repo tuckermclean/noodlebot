@@ -160,4 +160,68 @@ ok "C04-AC-6: the single-owner legacy ledger report exits 0" crun ghost 2026-04-
 cfirst 2026-04-27 "$tmp/legacy"
 ok "C04-AC-6: a single-owner ledger keeps its unlabeled run" grep -Eq "^- $S: first attempt 100(\.0+)?% \(1/1\)" "$tmp/legacy"
 
+# A stable ledger symlink makes the legacy row ambiguous in the Monday overview.
+widget_ledger=$root/state/widgets/role-runs.jsonl
+other_ledger=$root/state/other/role-runs.jsonl
+rm "$other_ledger" && ln -s ../widgets/role-runs.jsonl "$other_ledger" || exit 1
+{
+	run widgets N1 1 implementer 1 green "$H" 2026-04-29T09:00:00Z
+	run widgets N1 2 implementer 1 green "$S" 2026-04-29T10:00:00Z | sed 's/"repo":"owner\/widgets",//'
+} >"$widget_ledger"
+crun widgets 2026-05-04T09:00:00; cfirst 2026-05-04 "$tmp/stable-alias"
+ok "C04-AC-6 stable ledger symlink: the overview counts the labeled model once" grep -Eq "^- $H: first attempt 100(\.0+)?% \(1/1\)" "$tmp/stable-alias"
+ok "C04-AC-6 stable ledger symlink: the overview has only the labeled model" test "$(grep -c '^- claude-' "$tmp/stable-alias")" = 1
+
+# Replace the alias entry and its target before the first ledger open, while
+# posting the overview through report.py and the same fake forge as above.
+{
+	run widgets N1 1 implementer 1 green "$H" 2026-05-06T09:00:00Z
+	run widgets N1 2 implementer 1 green "$S" 2026-05-06T10:00:00Z | sed 's/"repo":"owner\/widgets",//'
+} >"$widget_ledger.next"
+run other N1 1 implementer 1 gate_failed "$X" 2026-05-06T09:00:00Z >"$other_ledger.next"
+env PATH="$ubin:$PATH" TZ=UTC NOODLEBOT_NOW=2026-05-11T09:00:00 NOODLEBOT_LIVE="$live" HOME="$home" NOODLEBOT_DATA="$root" \
+	python3 -I -B - "$src/report.py" "$widget_ledger" "$other_ledger" \
+	--repo owner/widgets --state "$root/state/widgets" --worktrees "$tmp/worktrees/widgets" --clone "$uclone" --owner owner 2>"$tmp/cerr" <<'PY'
+import os
+import runpy
+import sys
+from unittest.mock import patch
+
+script, widget, other = sys.argv[1:4]
+original_open = open
+replaced = False
+
+
+def open_after_rename(path, *args, **kwargs):
+    global replaced
+    if not replaced and path in (widget, other):
+        os.replace(other + ".next", other)
+        os.replace(widget + ".next", widget)
+        replaced = True
+    return original_open(path, *args, **kwargs)
+
+
+sys.argv = [script, *sys.argv[4:]]
+with patch("builtins.open", open_after_rename):
+    runpy.run_path(script, run_name="__main__")
+PY
+ok "C04-AC-6 ledger symlink replacement: the report exits 0 after both renames" \
+	sh -c '[ "$1" = 0 ] && [ ! -L "$2" ] && [ ! -e "$3.next" ]' sh "$?" "$other_ledger" "$widget_ledger"
+cfirst 2026-05-11 "$tmp/diverged"
+ok "C04-AC-6 ledger symlink replacement: the overview has the weekly heading" grep -qxF '**Models & attempts, 2026-05-04 to 2026-05-10:**' "$tmp/diverged"
+ok "C04-AC-6 ledger symlink replacement: the overview keeps the labeled model and excludes the other model" \
+	sh -c 'grep -qF -- "- $1:" "$3" && ! grep -qF -- "- $2:" "$3"' sh "$H" "$X" "$tmp/diverged"
+ok "C04-AC-6 ledger symlink replacement: the overview restores the legacy model count" grep -Eq "^- $S: first attempt 100(\.0+)?% \(1/1\)" "$tmp/diverged"
+
+# Foreign records incomplete at the producer level leave the legacy row
+# attributable to the sole owner of this ordinary ledger.
+{
+	run widgets N1 1 implementer 1 green "$H" 2026-05-13T09:00:00Z
+	run widgets N1 2 implementer 1 green "$S" 2026-05-13T10:00:00Z | sed 's/"repo":"owner\/widgets",//'
+	printf '%s\n' '{"kind":"run","repo":"owner/other"}' '{"kind":"slice","repo":"owner/other"}' '{"kind":"node","repo":"owner/other"}'
+} >"$widget_ledger"
+crun widgets 2026-05-18T09:00:00; cfirst 2026-05-18 "$tmp/incomplete-foreign"
+ok "C04-AC-6 incomplete foreign records: the overview has the weekly heading" grep -qxF '**Models & attempts, 2026-05-11 to 2026-05-17:**' "$tmp/incomplete-foreign"
+ok "C04-AC-6 incomplete foreign records: the overview keeps the legacy model count" grep -Eq "^- $S: first attempt 100(\.0+)?% \(1/1\)" "$tmp/incomplete-foreign"
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi

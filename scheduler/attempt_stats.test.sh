@@ -519,4 +519,94 @@ q "C04-AC-4 label-shared ledger: only the owner's labeled run enters its figures
 q "C04-AC-4 label-shared ledger: neither foreign nor unlabeled runs enter the aggregate" label_shared all "$IMP" all outcomes '{"green":1}'
 q "C04-AC-5 label-shared ledger: the two ambiguous rows are skipped once each" label_shared - - - skipped '{"ledgers":[],"lines":2}'
 
+# The ledger filename itself is a symlink. Initially the two paths share one ledger.
+widget_ledger=$ownership_ledger
+gear_ledger=$dt/state/gears/role-runs.jsonl
+mkdir -p "$dt/state/gears" || exit 1
+ln -s ../widgets/role-runs.jsonl "$gear_ledger" || exit 1
+printf '%s\n' acme/widgets beta/gears >"$identity_list"
+{
+	line acme/widgets "$H" green 3 1
+	line acme/widgets "$O" abandoned 3 2 | sed 's/"repo":"acme\/widgets",//'
+	printf '%s\n' '{malformed'
+} >"$widget_ledger"
+run stable_alias --json
+q "C04-AC-4 stable ledger symlink: the aggregate counts only the labeled run once" stable_alias all "$IMP" all outcomes '{"green":1}'
+q "C04-AC-5 stable ledger symlink: one ambiguous row and one malformed line each count once" stable_alias - - - skipped '{"ledgers":[],"lines":2}'
+
+# Replace both entries immediately before the first ledger open, after a reader
+# may have discovered the alias. The replacements contain three malformed
+# lines in total, distinct from the two skips while the alias was stable.
+cp "$widget_ledger" "$widget_ledger.next" || exit 1
+{
+	line beta/gears "$S" gate_failed 3 1
+	printf '%s\n' '{malformed' '{also malformed'
+} >"$gear_ledger.next"
+env HOME="$hm" NOODLEBOT_DATA="$dt" TZ="$TZ_FIX" \
+	python3 -I -B - "$AS" "$widget_ledger" "$gear_ledger" >"$tmp/diverged.out" 2>"$tmp/diverged.err" <<'PY'
+import os
+import runpy
+import sys
+from unittest.mock import patch
+
+script, widget, gear = sys.argv[1:]
+original_open = open
+replaced = False
+
+
+def open_after_rename(path, *args, **kwargs):
+    global replaced
+    if not replaced and path in (widget, gear):
+        os.replace(gear + ".next", gear)
+        os.replace(widget + ".next", widget)
+        replaced = True
+    return original_open(path, *args, **kwargs)
+
+
+sys.argv = [script, "--json"]
+with patch("builtins.open", open_after_rename):
+    runpy.run_path(script, run_name="__main__")
+PY
+echo $? >"$tmp/diverged.rc"
+ck "C04-AC-4 ledger symlink replacement: the request succeeds after both renames" \
+	sh -c '[ "$1" = 0 ] && [ ! -L "$2" ] && [ ! -e "$3.next" ]' sh "$(cat "$tmp/diverged.rc")" "$gear_ledger" "$widget_ledger"
+q "C04-AC-4 ledger symlink replacement: widgets keeps its labeled and legacy attempts" diverged acme/widgets "$IMP" all outcomes '{"green":1,"abandoned":1}'
+q "C04-AC-4 ledger symlink replacement: gears counts its own Sonnet attempt" diverged beta/gears "$IMP" "$S" outcomes '{"gate_failed":1}'
+q "C04-AC-5 ledger symlink replacement: each of the three malformed lines counts once" diverged - - - skipped '{"ledgers":[],"lines":3}'
+
+# An incomplete producer record is malformed before its foreign label can
+# affect ownership. Keep only widgets in the configured population.
+printf '%s\n' acme/widgets >"$identity_list"
+{
+	line acme/widgets "$H" green 3 1
+	line acme/widgets "$O" abandoned 3 2 | sed 's/"repo":"acme\/widgets",//'
+	line acme/widgets "$O" abandoned 3 3 | sed 's/"repo":"acme\/widgets",//'
+} >"$tmp/legacy-ownership.jsonl"
+for kind in run slice node; do
+	{
+		cat "$tmp/legacy-ownership.jsonl"
+		printf '{"kind":"%s","repo":"beta/gears"}\n' "$kind"
+	} >"$widget_ledger"
+	run "incomplete_$kind" --json
+	q "C04-AC-4 incomplete foreign $kind: widgets keeps its labeled and legacy attempts" "incomplete_$kind" acme/widgets "$IMP" all outcomes '{"green":1,"abandoned":2}'
+	q "C04-AC-5 incomplete foreign $kind: the record counts as one malformed skip" "incomplete_$kind" - - - skipped '{"ledgers":[],"lines":1}'
+done
+
+# More readable ledgers than the process can hold open simultaneously.
+: >"$identity_list"
+i=1
+while [ "$i" -le 28 ]; do
+	printf 'acme/ledger-%s\n' "$i" >>"$identity_list"
+	mkdir -p "$dt/state/ledger-$i" || exit 1
+	line "acme/ledger-$i" "$H" green 3 1 >"$dt/state/ledger-$i/role-runs.jsonl"
+	i=$((i + 1))
+done
+if (ulimit -S -n 24 && run bounded --json); then
+	ck "C04-AC-5 ledger descriptor limit: the request exits 0" rc_is bounded 0
+	q "C04-AC-4 ledger descriptor limit: all 28 green attempts count" bounded all "$IMP" all outcomes '{"green":28}'
+	q "C04-AC-5 ledger descriptor limit: no readable ledger is skipped" bounded - - - skipped '{"ledgers":[],"lines":0}'
+else
+	fail "C04-AC-4 C04-AC-5 ledger descriptor limit: could not set the soft limit to 24"
+fi
+
 [ "$fails" -eq 0 ]
