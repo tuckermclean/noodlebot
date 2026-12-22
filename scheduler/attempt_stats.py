@@ -97,23 +97,22 @@ def ledger_path(root, repo):
 
 def open_ledgers(stack, paths_by_repo, selected):
     """Pin each selected ledger until its owners are known. Other paths only need metadata."""
-    # Resolve each path once, even if C03 replaces the ledger while we discover aliases.
-    canonical = {path: os.path.realpath(path) for path in dict.fromkeys(paths_by_repo.values())}
+    # Only group identical paths before lookup. A missing component before .. can fool realpath().
     by_path = {}
     for repo, path in paths_by_repo.items():
-        by_path.setdefault(canonical[path], []).append(repo)
+        by_path.setdefault(path, []).append(repo)
 
     files, owners, unreadable = {}, {}, set()
-    for aliases in by_path.values():
+    for path, aliases in by_path.items():
         requested = [repo for repo in aliases if repo in selected]
         try:
             if requested:
                 # Preserve the original --state traversal. Hard links can diverge before
                 # open, so only the descriptor identifies the file we will actually read.
-                ledger = stack.enter_context(open(paths_by_repo[requested[0]], "rb"))
+                ledger = stack.enter_context(open(path, "rb"))
                 info = os.fstat(ledger.fileno())
             else:
-                info = os.stat(paths_by_repo[aliases[0]])
+                info = os.stat(path)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
