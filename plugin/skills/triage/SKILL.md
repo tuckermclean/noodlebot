@@ -134,10 +134,14 @@ merges `origin/main` first.
 4. If the merge had conflicts, run the resolution review before anything is pushed. Dispatch a new reviewer
    (the repository's reviewer role, `noodlebot:reviewer` when it names none) with the merge commit
    and its diffs against both parents; these inputs and this checklist replace its usual brief
-   and criteria. It checks that the resolution keeps the intent of both sides, that the test blocks of
+   and criteria. With no role request command and the model policy file the run names, every resolution review, including the one more
+   after `request_changes`, is dispatched with the `final_reviewer` pair as the dispatch's `model` and
+   `effort` parameters, overriding the agent definition's frontmatter. With no role request command and without the file, the resolution review
+   passes neither parameter and the agent definition's frontmatter is used. Under the role request command the run names, the resolution review is a role request at rung 1, waited on until it has a result, and a run of it that ends with no verdict is run again one rung up; after its last rung fails, one `difficult` request with the same agent and everything the earlier attempts were given, then the node skill's step 7 stop (here, the rule for a rejected re-review below). It checks that the resolution keeps
+   the intent of both sides, that the test blocks of
    different nodes share no names or state, and that no frozen test line was changed, removed or
    renamed. Its verdict is posted on the PR as `Resolution review (<verdict>)`: a comment, never an approval
-   (with `--dry-run` it goes into `result.md`, step 5, and is not posted). Nothing is pushed until the
+   (with `--dry-run` it goes into `result.md`, step 5, and is not posted). Once its verdict is judged, the session (not the reviewer) appends the resolution review's line to `out/triage/pr-<N>/role-runs.jsonl`, with `node` `null`, `pr` the PR's number and `label` the dispatch's description `pr-<N> resolution review <n>`, as the node skill's role-run record has it (`/node`, step 1). Nothing is pushed until the
    review approves. On `request_changes`, fix the findings as new commits and run one more new
    reviewer on the result. A second rejection pushes nothing: comment on the PR with the findings
    (with `--dry-run`, write them to `result.md`), run `git reset --hard origin/<branch>` (no merge commit left) and end. An

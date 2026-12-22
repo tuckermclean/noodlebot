@@ -10,10 +10,10 @@
 
 A file that cannot be read exits 2 with a message on stderr, and so does a profile file that exists but cannot be
 read. A pool is the built-in anthropic or codex profile, or a file $HOME/.config/noodlebot/profiles/NAME (S18, S26).
-Of a profile file only METERED (T06's key: 1 is on) and HARNESS are read, never a credential. A model's harness is
-its pool's, as S26's selection gives it: codex for the built-in codex; else the file's HARNESS when it names a
-backend; else SCHED_HARNESS; else claude-code. A problem line never shows a profile's text or a credential (SPEC
-principle 4). Standard library only.
+Of a profile file only METERED (T06's key: 1 is on), HARNESS and COOLDOWN (S32: a refused model's hold, in seconds) are
+read, never a credential. A model's harness is its pool's, as S26's selection gives it: codex for the built-in codex;
+else the file's HARNESS when it names a backend; else SCHED_HARNESS; else claude-code. A problem line never shows a
+profile's text or a credential (SPEC principle 4). Standard library only.
 """
 import errno
 import json
@@ -66,9 +66,9 @@ def price(v):
 
 
 def profile(pool):
-    """The settings of POOL's profile that the catalog reads (METERED and HARNESS), or None when POOL is no profile: no
-    file, or a path that is not a regular file (never opened: a FIFO would block). The built-in anthropic has no file
-    read ({}), and the built-in codex needs none ({}). Unusable when the file exists and cannot be read."""
+    """The settings of POOL's profile that the catalog reads (METERED, HARNESS and COOLDOWN), or None when POOL is no
+    profile: no file, or a path that is not a regular file (never opened: a FIFO would block). The built-in anthropic
+    has no file read ({}), and the built-in codex needs none ({}). Unusable when the file exists and cannot be read."""
     if pool == "anthropic":
         return {}
     path = os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "profiles", pool)
@@ -89,7 +89,7 @@ def profile(pool):
     for line in text.splitlines():
         line = line.strip()
         k, sep, v = line.partition("=")
-        if sep and not line.startswith("#") and k.strip() in ("HARNESS", "METERED"):
+        if sep and not line.startswith("#") and k.strip() in ("HARNESS", "METERED", "COOLDOWN"):
             settings[k.strip()] = v.strip()
     return settings
 

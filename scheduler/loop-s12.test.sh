@@ -131,7 +131,8 @@ urun12
 ok "S12-AC-5: a later run posts none" test "$(ucount 47 '(?i)out of memory')" = 1
 rm -f "$S12/hold.node.X03.2"
 ok "S12-AC-4: a second such end writes FAILED" wait_until 25 test -e "$state/node/X03/FAILED"
-ok "S12-AC-4: the two ends of X03 are two end lines, both naming out of memory and the ceiling" sh -c "[ \"\$(grep -cE 'session X03 ended' '$state/status.log')\" = 2 ] && [ \"\$(grep -E 'session X03 ended' '$state/status.log' | grep -i 'out of memory' | grep -cF 3G)\" = 2 ]"
+# the loop writes FAILED before its end line (loop.sh ended): wait for the two lines themselves, as the case waits for any other end
+ok "S12-AC-4: the two ends of X03 are two end lines, both naming out of memory and the ceiling" wait_until 25 sh -c "[ \"\$(grep -cE 'session X03 ended' '$state/status.log')\" = 2 ] && [ \"\$(grep -E 'session X03 ended' '$state/status.log' | grep -i 'out of memory' | grep -cF 3G)\" = 2 ]"
 ok "S12-AC-4: the second end line says FAILED" sh -c "grep -E 'session X03 ended' '$state/status.log' | tail -n1 | grep -q 'wrote FAILED'"
 wait_ticks 1
 ok "S12-AC-4: X03 is held, not started a third time" test "$(cat "$S12/runs.node.X03")" = 2

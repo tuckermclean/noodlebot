@@ -19,6 +19,9 @@
 . "$(dirname "$0")/testdata/lib/loop-prelude.sh"
 exec </dev/null
 . "$src/testdata/lib/loop-s20.sh"
+# the settings and runtime variables of a session (or a caller's shell) do not reach the loops (issue #393, as the S19 files)
+for v in $(env | cut -d= -f1 | grep -E '^(SCHED_|FAKE_|PICKUP|NOODLEBOT_|USAGE_|S09_|S08_|T06_|TMUX)'); do unset "$v"; done
+unset GH_TOKEN
 
 ck() { local name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 
@@ -142,7 +145,9 @@ fi
 
 # One deadline for the things that must happen: a missing subject fails each later check at once.
 # A queued in-scope start takes its own tick (one start a tick, as without a scope), and ten loops make a tick slow.
-DL=$(($(date +%s) + 75))
+# Under load the first start, I04, took 40 s (a loaded base run, S19 #380), so the bound is 90 s; each check below still ends
+# as soon as its line is seen.
+DL=$(($(date +%s) + 90))
 dl() { local left=$((DL - $(date +%s))); [ "$left" -ge 0 ] || left=0; wait_until "$left" "$@"; }
 
 # ---- S20-AC-3: the main run, SCHED_SCOPE_ISSUES=319 ----

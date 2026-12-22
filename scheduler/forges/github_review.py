@@ -1,5 +1,5 @@
-"""Part of the GitHub backend (forges/github.py): a PR's comments, reviews and line comments, a reply, resolving a
-thread (feedback.py).
+"""Part of the GitHub backend (forges/github.py): a PR's comments, reviews and line comments, its review threads (S16), a reply,
+resolving a thread (feedback.py).
 
 Not a module of its own: github.py compiles this file into its own namespace the first time a call needs one of these
 operations (so a process compiles only the families it uses), and the functions named in _register at the end become
@@ -100,4 +100,68 @@ def _thread_author(self, thread):
         raise forge.ForgeError("gh api graphql: no thread %s in the answer" % thread)
 
 
-_register(_thread_author, _paginate, pr_comments, pr_reviews, pr_line_comments, pr_reply, pr_resolve_thread, pr_review, pr_dismiss_review, pr_head_ref)
+# A PR's review threads (S16): the threads 100 per page, each thread's comments 100 per page (the first page of each comes with
+# its thread); every further page is read with the `after` cursor its predecessor gives.
+_THREADS_QUERY = ("query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){"
+                  "pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} "
+                  "nodes{id isResolved resolvedBy{__typename login} comments(first:100){pageInfo{hasNextPage endCursor} "
+                  "nodes{databaseId}}}}}}}")
+_COMMENTS_QUERY = ("query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{"
+                   "comments(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{databaseId}}}}}")
+
+
+def _next_cursor(page, used):
+    """The `after` cursor of the page after one read with `used` (None for the first page); None when there is no next page.
+    A page that says it has more must give a new end cursor, else the reads would not end."""
+    if not (page or {}).get("hasNextPage"):
+        return None
+    nxt = page.get("endCursor")
+    if not nxt or nxt == used:
+        raise forge.ForgeError("gh api graphql: the page after %s gives no new cursor" % (used or "the first page"))
+    return nxt
+
+
+def _comment_ids(self, conn, thread):
+    """The database ids of a thread's comments: those of its comments connection, then of each further page of it."""
+    ids, used = [], None
+    while True:
+        ids += [c["databaseId"] for c in conn["nodes"]]
+        nxt = _next_cursor(conn.get("pageInfo"), used)
+        if nxt is None:
+            return ids
+        got = self._api("POST", "graphql", {"query": _COMMENTS_QUERY, "variables": {"id": thread, "after": nxt}})
+        try:
+            conn = got["data"]["node"]["comments"]
+        except (TypeError, KeyError):
+            raise forge.ForgeError("gh api graphql: no comments of thread %s in the answer" % thread)
+        used = nxt
+
+
+def pr_threads(self, number):
+    """Every review thread of a PR in the forge's order, every page: [{"id" (the thread's node id), "resolved", "resolved_by"
+    (the login that resolved it, a bot's with [bot] as `_thread_author` gives it; None when no one is named), "comments" (the
+    database ids of its comments)}]. Read-only; [] for a PR with no thread."""
+    owner, _, name = self.repo.partition("/")
+    out, used = [], None
+    while True:
+        got = self._api("POST", "graphql", {"query": _THREADS_QUERY, "variables": {
+            "owner": owner, "name": name, "number": int(number), "after": used}})
+        try:
+            conn = got["data"]["repository"]["pullRequest"]["reviewThreads"]
+        except (TypeError, KeyError):
+            raise forge.ForgeError("gh api graphql: no review threads of PR %d in the answer" % int(number))
+        for n in conn["nodes"]:
+            by = n.get("resolvedBy") or {}
+            login = by.get("login")
+            if login and by.get("__typename") == "Bot":
+                login += "[bot]"
+            out.append({"id": n["id"], "resolved": bool(n.get("isResolved")), "resolved_by": login or None,
+                        "comments": _comment_ids(self, n["comments"], n["id"])})
+        nxt = _next_cursor(conn.get("pageInfo"), used)
+        if nxt is None:
+            return out
+        used = nxt
+
+
+_register(_thread_author, _paginate, pr_comments, pr_reviews, pr_line_comments, pr_reply, pr_resolve_thread, pr_review, pr_dismiss_review, pr_head_ref,
+          pr_threads)

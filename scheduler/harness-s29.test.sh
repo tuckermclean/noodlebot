@@ -83,7 +83,7 @@ done
 
 echo "--- S29-AC-2: the Codex backend's capabilities"
 caps() { "$@" capabilities 2>/dev/null | sort | tr '\n' ,; }
-ck "S29-AC-2: codex capabilities are exactly resume and usage" sh -c "[ \"$(caps hcodex)\" = resume,usage, ]"
+ck "S29-AC-2: codex capabilities are exactly resume, role_session:implementer, role_session:reviewer, role_session:tester, role_sessions and usage" sh -c "[ \"$(caps hcodex)\" = resume,role_session:implementer,role_session:reviewer,role_session:tester,role_sessions,usage, ]"
 ck "S29-AC-2: harness.py roles exits 1 under codex (the record: no role was dispatched)" sh -c "[ \"$(rc hcodex roles)\" = 1 ]"
 ck "S29-AC-2: harness.py small exits 1 under codex" sh -c "[ \"$(rc hcodex small)\" = 1 ]"
 for b in hcodex hclaude hfake; do
@@ -131,16 +131,74 @@ for l in body:
 sys.exit("no line in the section names %s with a runs under Codex or not under Codex marker" % name)' "$@"; }
 ck "S29-AC-2: scheduler/harnesses/README.md has the section Roles and session kinds under Codex" \
 	grep -qiE '^#+[[:space:]]+Roles and session kinds under Codex[[:space:]]*$' "$hr"
-# the marker each line must carry follows the capabilities: a role runs iff `harness.py roles` exits 0; the kinds that
-# dispatch roles likewise; pickup (a small-model start) iff `harness.py small` exits 0; a skill session (issue triage,
-# adoption mapping) iff the harness has no skills capability or has it on.
-[ "$(rc hcodex roles)" = 0 ] && rolewant=runs || rolewant=not
+# the marker each line must carry follows the capabilities (S42): the tester and the implementer follow codex-roles via
+# their role_session:<role> capability; the kinds that dispatch roles run iff the routed+hooks condition holds (a scratch
+# HOME with a version 2 policy and a catalog, and a fake codex whose features list reports hooks enabled); pickup (a
+# small-model start) iff `harness.py small` exits 0; a skill session (issue triage, adoption mapping) iff the harness has no
+# skills capability or has it on.
+for r in tester implementer; do
+	if hcodex capabilities 2>/dev/null | grep -qx "role_session:$r"; then rwant=runs; else rwant=not; fi
+	ck "S29-AC-2: the section's line for $r says $rwant under Codex, as the role_session:$r capability, with a reason" \
+		secline "$hr" "$r" "$rwant"
+done
+rh=$tmp/S42
+mkdir -p "$rh/home/.config/noodlebot" "$rh/bin"
+printf '{"version": 2}\n' >"$rh/home/.config/noodlebot/models.json"
+printf '{"version": 1, "models": []}\n' >"$rh/home/.config/noodlebot/catalog.json"
+cat >"$rh/bin/codex" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = features ] && [ "${2:-}" = list ]; then
+	echo "hooks stable true"
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$rh/bin/codex"
+rhcodex() { HOME="$rh/home" PATH="$rh/bin:$PATH" SCHED_HARNESS=codex python3 -I "$src/harness.py" "$@"; }
+[ "$(rc rhcodex roles)" = 0 ] && kindwant=runs || kindwant=not
+# rhsecline <README> <name> <runs|not>: secline, and the reason after the marker names the routed+hooks condition
+rhsecline() {
+	secline "$1" "$2" "$3" || return 1
+	python3 -I -c '
+import re, sys
+path, name = sys.argv[1:3]
+lines = open(path, encoding="utf-8").read().split("\n")
+start = level = None
+for i, l in enumerate(lines):
+    m = re.match(r"^(#+)\s+roles and session kinds under codex\s*$", l.lower())
+    if m:
+        start, level = i, len(m.group(1))
+        break
+if start is None:
+    sys.exit("no heading")
+body = []
+for l in lines[start + 1:]:
+    m = re.match(r"^(#+)\s", l)
+    if m and len(m.group(1)) <= level:
+        break
+    body.append(l)
+name = name.lower()
+for l in body:
+    lo = l.lower()
+    marks = list(re.finditer(r"runs under codex|not under codex", lo))
+    if not marks or name not in lo[:marks[0].start()]:
+        continue
+    tail = lo[marks[0].end():]
+    if "rout" not in tail or "hook" not in tail:
+        sys.exit("the reason for %s does not name the routed+hooks condition: %s" % (name, l.strip()))
+    sys.exit(0)
+sys.exit("no line names %s" % name)' "$1" "$2"
+}
 [ "$(rc hcodex small)" = 0 ] && smallwant=runs || smallwant=not
 if hcodex capabilities 2>/dev/null | grep -qi skills; then skillwant=not; else skillwant=runs; fi
-for n in tester implementer reviewer 'resolution review' 'node build and follow-up' 'node-PR update and feedback' \
+for n in 'resolution review' 'node build and follow-up' 'node-PR update and feedback' \
 	'spec- and adoption-PR update and feedback'; do
-	ck "S29-AC-2: the section's line for $n says $rolewant under Codex, as harness.py roles, with a reason" secline "$hr" "$n" "$rolewant"
+	ck "S29-AC-2: the section's line for $n says $kindwant under Codex, as the routed+hooks condition, with a reason" \
+		rhsecline "$hr" "$n" "$kindwant"
 done
+hcodex capabilities 2>/dev/null | grep -qx "role_session:reviewer" && revwant=runs || revwant=not
+ck "S29-AC-2: the section's line for reviewer says $revwant under Codex, as the role_session:reviewer capability, with a reason" \
+	secline "$hr" reviewer "$revwant"
 for n in 'issue triage' 'adoption mapping'; do
 	ck "S29-AC-2: the section's line for $n says $skillwant under Codex, as the skills capability, with a reason" secline "$hr" "$n" "$skillwant"
 done
@@ -159,12 +217,13 @@ ck "S29-AC-2: scheduler/harnesses/README.md's roles paragraph no longer says rol
 	sh -c '! grep -qF "until S29'"'"'s real run shows otherwise" "$1"' sh "$hr"
 
 echo "--- S29-AC-4: the node changes no skill, agent definition or hook"
-if git -C "$root" rev-parse --git-dir >/dev/null 2>&1 && git -C "$root" rev-parse --verify -q origin/main >/dev/null 2>&1 \
-	&& git -C "$root" diff --name-only origin/main...HEAD >"$tmp/diff.out" 2>/dev/null; then
-	ck "S29-AC-4: git diff origin/main...HEAD lists nothing under plugin/skills/, plugin/agents/, plugin/hooks/, .claude/agents/" \
+s29=2867e085a0d4d0fcbdcf93405d7648f4026e4387   # S29's squash merge on main (#363)
+if git -C "$root" rev-parse --git-dir >/dev/null 2>&1 && git -C "$root" rev-parse --verify -q "$s29^{commit}" >/dev/null 2>&1 \
+	&& git -C "$root" diff --name-only "$s29^" "$s29" >"$tmp/diff.out" 2>/dev/null; then
+	ck "S29-AC-4: S29's merged commit 2867e08 lists nothing under plugin/skills/, plugin/agents/, plugin/hooks/, .claude/agents/" \
 		sh -c '! grep -E "^(plugin/skills/|plugin/agents/|plugin/hooks/|\.claude/agents/)" "$1"' sh "$tmp/diff.out"
 else
-	echo "SKIP: S29-AC-4: no git repository or no origin/main to diff against"
+	echo "SKIP: S29-AC-4: no git repository or S29's commit 2867e08 is not in its history"
 fi
 
 echo "--- S29-AC-5: the argv keeps the sandbox and a Codex session commits, merges and fetches in a loop-made linked worktree"

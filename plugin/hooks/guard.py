@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Role guard: holds a tester, an implementer and a reviewer to their roles.
+"""Role guard: holds a tester, an implementer, a reviewer and an orchestrator to their roles.
 
   python3 -I guard.py --role ROLE --kind write|shell [--root DIR] [--path=P ...] [--command=C]
 
-ROLE is tester, implementer or reviewer; any other role is not a role and is allowed.
+ROLE is tester, implementer, reviewer or orchestrator; any other role is not a role and is allowed.
 --kind write takes the paths written (none: allowed); --kind shell takes the command.
 --root is the repository root (default: the working directory). Nothing is read from
 stdin. Exit 0 allows; exit 2 blocks with the reason on stderr. The same decision is
 available as check(role, kind, root, paths, command), which returns None to allow and
 the reason to block.
 
-  tester       may write only test paths
-  implementer  may not write test or spec paths
-  reviewer     may write nothing in the repository
+  tester        may write only test paths
+  implementer   may not write test or spec paths
+  reviewer      may write nothing in the repository
+  orchestrator  may write anything except test and fixture paths
 
 Paths come from `.noodlebot/roles.yaml` in the repository root (`tests:` and `specs:`,
 root-relative globs; a key that is present replaces that key's default). A malformed file
@@ -114,12 +115,18 @@ class Repo:
         if rel is None:
             if strict_outside and role == "tester":
                 raise Block(f"the tester may write only test paths; {p} is outside the repository")
+            if strict_outside and role == "orchestrator":
+                raise Block(f"the orchestrator may write only inside the repository; {p} is outside")
             return
         if role == "tester":
             if not self.hit("tests", rel, dirs):
                 raise Block(f"the tester may write only test and fixture paths; {rel} is not one")
-        elif self.hit("tests", rel, dirs) or self.hit("specs", rel, dirs) or rel == ".noodlebot/roles.yaml":
-            raise Block(f"the implementer may not write test, fixture or spec paths; {rel} is one")
+        elif role == "implementer":
+            if self.hit("tests", rel, dirs) or self.hit("specs", rel, dirs) or rel == ".noodlebot/roles.yaml":
+                raise Block(f"the implementer may not write test, fixture or spec paths; {rel} is one")
+        elif role == "orchestrator":
+            if self.hit("tests", rel, dirs):
+                raise Block(f"the orchestrator may not write test or fixture paths; {rel} is one")
 
     def staged(self):
         try:
@@ -475,7 +482,7 @@ def decide(role, repo, kind, paths, command):
 
 def check(role, kind, root=None, paths=(), command=""):
     """None when the role may do this, else the reason it may not."""
-    if role not in ("tester", "implementer", "reviewer"):
+    if role not in ("tester", "implementer", "reviewer", "orchestrator"):
         return None
     try:
         decide(role, Repo(root or os.getcwd()), kind, list(paths), command)
@@ -486,7 +493,7 @@ def check(role, kind, root=None, paths=(), command=""):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="guard.py")
-    ap.add_argument("--role", required=True)
+    ap.add_argument("--role", required=True, help="tester, implementer, reviewer or orchestrator")
     ap.add_argument("--kind", required=True, choices=["write", "shell"])
     ap.add_argument("--root")
     ap.add_argument("--path", action="append", default=[])

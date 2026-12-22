@@ -1,0 +1,2 @@
+{"kind":"run","node":"C03","slice":1,"role":"reviewer","attempt":1,"review":"slice","label":"C03 s1 reviewer a1","model_asked":null,"effort_asked":null,"outcome":"request_changes","findings":2}
+{"kind":"slice","node":"C03","slice":1,"outcome":"stopped"}

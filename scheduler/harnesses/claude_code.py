@@ -18,7 +18,10 @@ import sys
 import time
 
 NAME = "claude-code"
-CAPS = ["usage", "resume", "bg-wait"]
+# S36: the three role_session:<role> capabilities are on. A role session's guard role is the one its request names, and its
+# result is checked by role_check.py whatever the harness.
+CAPS = ["usage", "resume", "bg-wait", "role_sessions", "role_session:tester", "role_session:implementer",
+        "role_session:reviewer"]
 SMALL_MODEL = "haiku"
 LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit", re.I)
 CUTOFF_RE = re.compile(r"background tasks? still running.*after the last turn.*stopping them", re.I)
@@ -46,7 +49,30 @@ ALIASES = ("haiku", "sonnet", "opus", "inherit")
 # S23: the owner's model policy. A session that run-session.sh started with NOODLEBOT_MODELS (its copy of the policy file, checked
 # when it was copied) and NOODLEBOT_MODEL_ROLE (its role key) gets that role's tier and effort as --model and --effort, and no
 # CLAUDE_CODE_SUBAGENT_MODEL: the Agent tool's own model parameter of each dispatch is what runs.
+# S32: a session whose state folder has route.json (the router's pick) gets the route's model id and effort as --model and
+# --effort instead of the role's pair: harness.py passes them as model and effort, and the policy copy's pair is not read then.
+# The environment stays the profile's (S18's endpoint, credential and aliases). A resume on another route than the session
+# started on is refused by harness.py before this module runs (route_refusal).
 MODELS_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models.py")
+# S16-AC-3: what a read-only start may not use (its --disallowedTools patterns, one argument each): the edit tools, the git
+# commands that change a ref or fetch, gh, curl, the credential folder and the forge scripts of any checkout. This deny
+# list is the barrier between the review session and the token scripts (the spec's Risks); code the session runs is not
+# bound by it.
+READ_ONLY_DENY = ("Edit", "Write", "NotebookEdit", "MultiEdit",
+                  "Bash(git commit:*)", "Bash(git push:*)", "Bash(git merge:*)", "Bash(git rebase:*)", "Bash(git reset:*)",
+                  "Bash(git checkout:*)", "Bash(git switch:*)", "Bash(git branch:*)", "Bash(git tag:*)",
+                  "Bash(git update-ref:*)", "Bash(git fetch:*)", "Bash(gh:*)", "Bash(curl:*)",
+                  "Read(~/.config/noodlebot/**)", "Bash(*.config/noodlebot*)",
+                  "Read(**/scheduler/forge-cli.sh)", "Read(**/scheduler/forge.py)",
+                  "Read(//**/scheduler/forge-cli.sh)", "Read(//**/scheduler/forge.py)",
+                  "Bash(*forge-cli.sh*)", "Bash(*forge.py*)")
+# S33: a state folder with request.json (a role session's, roles/<n>/, written by roles.py) starts as the named agent: --agent
+# <agent> in the argv, after the route's --model and --effort; NOODLEBOT_ROLE is its guard role in the environment (the plugin's
+# hook holds the session to that role, S33-AC-4), and the environment loses ROLE_DROPPED (no forge variable, roles command or
+# model policy). A folder without request.json is an ordinary session, as before.
+ROLE_GUARDS = ("tester", "implementer", "reviewer")
+ROLE_DROPPED = ("NOODLEBOT_FORGE", "NOODLEBOT_FORGE_REPO", "NOODLEBOT_FORGE_TOKEN_SCRIPT", "GH_TOKEN", "GITHUB_TOKEN",
+                "NOODLEBOT_ROLES", "NOODLEBOT_MODELS", "NOODLEBOT_MODEL_ROLE")
 
 
 class ProfileError(Exception):
@@ -54,7 +80,8 @@ class ProfileError(Exception):
 
 
 class PolicyError(Exception):
-    """A session's model policy that cannot be used: its copy unreadable or invalid, or its role without a pair in it."""
+    """A session's model policy that cannot be used: its copy unreadable or invalid, or its role without a pair in it; or
+    (S33) a request.json that names no agent and no guard role."""
 
 
 def capabilities():
@@ -204,14 +231,33 @@ def _model_values(prof):
     return model, haiku, sonnet, opus, subagent
 
 
-def _environment(name, prof):
+def _read_only_profile(name, prof):
+    """S16-AC-3: a read-only start runs on the OAuth credential only, the Claude login the spec names; a profile with another
+    credential (api-key, none) is refused with the reason."""
+    auth = _auth(name, prof)
+    if auth != "oauth":
+        raise ProfileError("profile %s: a read-only start needs the oauth credential (AUTH=oauth), not AUTH=%s"
+                           % (name, auth))
+
+
+def _read_only_drop(k):
+    """S16-AC-3: whether a read-only start's environment drops the variable k: the forge's (GH_TOKEN, NOODLEBOT_FORGE*), git's
+    configuration (GIT_CONFIG*) and every name holding TOKEN, SECRET or PASSWORD, the OAuth credential too (the backend sets
+    it again from the profile)."""
+    u = k.upper()
+    return (u == "GH_TOKEN" or u.startswith(("NOODLEBOT_FORGE", "GIT_CONFIG"))
+            or any(w in u for w in ("TOKEN", "SECRET", "PASSWORD")))
+
+
+def _environment(name, prof, read_only=False):
     """This process's environment with every provider variable removed, plus the selected profile's endpoint, credential
-    and model aliases; the credential is read here, once, and lives only in the returned environment."""
+    and model aliases; the credential is read here, once, and lives only in the returned environment. read_only: and without
+    the variables _read_only_drop names (S16-AC-3)."""
     auth = _auth(name, prof)
     if auth in ("api-key", "none") and not prof.get("BASE_URL"):
         raise ProfileError("profile %s: BASE_URL is missing" % name)
     credential = _read_credential(name, _credential_path(name, prof, auth))
-    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_VARS}
+    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_VARS and not (read_only and _read_only_drop(k))}
     if auth == "oauth":
         env["CLAUDE_CODE_OAUTH_TOKEN"] = credential
     elif auth == "api-key":
@@ -268,13 +314,15 @@ def _check_models(worktree, name, prof):
         raise ProfileError("profile %s: unknown model value %s (in .claude/agents/%s)" % (name, model, fn))
 
 
-def _session_env(worktree):
+def _session_env(worktree, read_only=False):
     """The environment of one session start (ProfileError when the profile cannot be used), checked for the worktree's
-    agent definitions."""
+    agent definitions. read_only: the read-only start's profile and environment (S16-AC-3)."""
     name = profile_name()
     prof = _settings(name)
+    if read_only:
+        _read_only_profile(name, prof)
     _check_models(worktree, name, prof)
-    return _environment(name, prof)
+    return _environment(name, prof, read_only)
 
 
 def _policy_pair():
@@ -293,9 +341,65 @@ def _policy_pair():
         raise PolicyError("model policy: no usable pair for role %s in the session's copy (%s)" % (role, type(e).__name__))
 
 
+def _session_pair(model, effort):
+    """(model id, effort) of the session's route (S32: harness.py passes both when the state folder has a route.json), else
+    the pair of its role in the policy copy (_policy_pair, S23); None without either."""
+    if model is not None:
+        return (model, effort)
+    return _policy_pair()
+
+
+def _route_pair(state_dir):
+    """(model id, effort) of the state folder's route.json (S32: the router's pick, which the loop writes for a routed start), or None
+    when the folder has none. PolicyError when the file is there but names no model and effort (no text of it is printed)."""
+    path = os.path.join(state_dir, "route.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            route = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        route = None
+    if not isinstance(route, dict) or not all(isinstance(route.get(k), str) and route.get(k) for k in ("model", "effort")):
+        raise PolicyError("the session's route.json names no model and effort")
+    return route["model"], route["effort"]
+
+
 def _model_args(pair):
     """--model and --effort of a role's pair (exactly one of each); none without a pair (S18's argv)."""
     return [] if pair is None else ["--model", pair[0], "--effort", pair[1]]
+
+
+def _role_request(state_dir):
+    """(agent, guard role) of the state folder's request.json (S33: a role session's), or None when the folder has none.
+    PolicyError when the file is there but names no agent (a name, not empty and not dashed) or no guard role of
+    ROLE_GUARDS; no text of it is printed."""
+    if not state_dir or not os.path.exists(os.path.join(state_dir, "request.json")):
+        return None
+    try:
+        with open(os.path.join(state_dir, "request.json"), encoding="utf-8") as f:
+            req = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        req = None
+    agent, guard = (req.get("agent"), req.get("guard")) if isinstance(req, dict) else (None, None)
+    if not isinstance(agent, str) or not agent or agent.startswith("-") or guard not in ROLE_GUARDS:
+        raise PolicyError("the session's request.json names no agent and no guard role")
+    return agent, guard
+
+
+def _agent_args(role):
+    """--agent and the role session's agent (S33); none for an ordinary session."""
+    return [] if role is None else ["--agent", role[0]]
+
+
+def _role_env(env, role):
+    """The environment of a role session, changed in place (S33): NOODLEBOT_ROLE is its guard role and the variables of
+    ROLE_DROPPED are gone. None (an ordinary session) changes nothing. Returns env."""
+    if role is not None:
+        for k in ROLE_DROPPED:
+            env.pop(k, None)
+        env["NOODLEBOT_ROLE"] = role[1]
+    return env
 
 
 def _event_profile(state_dir):
@@ -1056,12 +1160,13 @@ def record(state_dir, fresh, pidfile=None):
     return 0
 
 
-def command(op, worktree, state_dir, *args):
+def command(op, worktree, state_dir, *args, model=None, effort=None, read_only=False):
     """What to run for start (prompt, system prompt file, plugin) or resume (session id, prompt): (argv, env, cwd), or
     (None, None, None) after the profile's reason is written to stderr (harness.py then exits 2). The credential is read
-    here once and goes in the environment only."""
+    here once and goes in the environment only. model and effort: the session's route (S32), when it has one. read_only: the
+    read-only start's profile, environment and argv (S16-AC-3). A state folder with request.json is a role session (S33)."""
     try:
-        env = _session_env(worktree)
+        env = _session_env(worktree, read_only)
     except ProfileError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
@@ -1069,11 +1174,13 @@ def command(op, worktree, state_dir, *args):
     if not env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     try:
-        pair = _policy_pair()
+        pair = _session_pair(model, effort)
+        role = _role_request(state_dir)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
         return None, None, None
+    env = _role_env(env, role)   # S33: a role session's environment (none for an ordinary session)
     if op == "start":
         prompt, sp_file, plugin = args
         try:
@@ -1081,9 +1188,9 @@ def command(op, worktree, state_dir, *args):
                 sp = f.read().rstrip("\n")
         except OSError:
             sp = ""
-        return _command(prompt, sp, plugin, pair=pair), env, worktree
+        return _command(prompt, sp, plugin, pair=pair, read_only=read_only, role=role), env, worktree
     sid, prompt = args
-    return _command(prompt, *_resume_context(state_dir), resume=sid, pair=pair), env, worktree
+    return _command(prompt, *_resume_context(state_dir), resume=sid, pair=pair, read_only=read_only, role=role), env, worktree
 
 
 def _resume_context(state_dir):
@@ -1096,15 +1203,16 @@ def _resume_context(state_dir):
     return sp, plugin
 
 
-def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
+def _run(worktree, state_dir, argv, fresh, cwd=None, unset=(), read_only=False, role=None):
     try:
-        env = _session_env(worktree)
+        env = _session_env(worktree, read_only)
     except ProfileError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
         return 2
     for k in unset:
         env.pop(k, None)
+    _role_env(env, role)   # S33: a role session's environment
     if not env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     base = _end_cut_line(state_dir, _out_base())
@@ -1130,31 +1238,43 @@ def _run(worktree, state_dir, argv, fresh, cwd=None, unset=()):
     return 128 - rc if rc < 0 else rc
 
 
-def _command(prompt, system_prompt, plugin, resume=None, pair=None):
+def _deny_args(read_only):
+    """S16-AC-3: a read-only start's deny flag, given once, then each pattern of READ_ONLY_DENY as an argument of its own (the
+    flag takes a list); nothing for any other start."""
+    return (["--disallowedTools"] + list(READ_ONLY_DENY)) if read_only else []
+
+
+def _command(prompt, system_prompt, plugin, resume=None, pair=None, read_only=False, role=None):
     return (["claude", "-p", prompt] + (["--resume", resume] if resume else []) +
             ["--plugin-dir", plugin, "--permission-mode", "auto", "--permission-prompts", "none",
-             "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt] + _model_args(pair))
+             "--output-format", "stream-json", "--verbose", "--append-system-prompt", system_prompt] + _model_args(pair) +
+            _agent_args(role) + _deny_args(read_only))
 
 
-def start(worktree, state_dir, prompt, system_prompt, plugin):
+def start(worktree, state_dir, prompt, system_prompt, plugin, model=None, effort=None, read_only=False):
+    """read_only: the read-only start (S16-AC-3): the deny flag in the argv, a scrubbed environment, and an OAuth profile only
+    (any other is refused by _run, exit 2, before claude runs)."""
     try:
-        pair = _policy_pair()
+        pair = _session_pair(model, effort)
+        role = _role_request(state_dir)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
         return 2
-    return _run(worktree, state_dir, _command(prompt, system_prompt, plugin, pair=pair), True)
+    return _run(worktree, state_dir, _command(prompt, system_prompt, plugin, pair=pair, read_only=read_only, role=role), True,
+                read_only=read_only, role=role)
 
 
-def resume(worktree, state_dir, session_id, prompt):
+def resume(worktree, state_dir, session_id, prompt, model=None, effort=None):
     sp, plugin = _resume_context(state_dir)
     try:
-        pair = _policy_pair()
+        pair = _session_pair(model, effort)
+        role = _role_request(state_dir)
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
         return 2
-    return _run(worktree, state_dir, _command(prompt, sp, plugin, session_id, pair=pair), False)
+    return _run(worktree, state_dir, _command(prompt, sp, plugin, session_id, pair=pair, role=role), False, role=role)
 
 
 def small_capable():
@@ -1179,8 +1299,8 @@ def small_start(state_dir, prompt):
         sys.stderr.write("profile %s: cannot record %s: %s\n" % (name, os.path.join(state_dir, "profile"), e.strerror or e))
         sys.stderr.flush()
         return 2
-    try:   # S23: under the policy the pickup role's pair replaces the small model's --model haiku (and adds --effort)
-        pair = _policy_pair()
+    try:   # S23: under the policy the pickup role's pair replaces the small model's --model haiku (and adds --effort); S32: a route.json does first
+        pair = _route_pair(state_dir) or _policy_pair()
     except PolicyError as e:
         sys.stderr.write("%s\n" % e)
         sys.stderr.flush()
