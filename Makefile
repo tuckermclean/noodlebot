@@ -44,6 +44,7 @@ TESTS = \
 	scheduler/loop-s36-pid.test.sh \
 	scheduler/loop-s36-pid2.test.sh \
 	scheduler/run-session-s36.test.sh \
+	scheduler/run-session-s47.test.sh \
 	scheduler/role-check-s36b.test.sh \
 	scheduler/role-check-s36c.test.sh \
 	scheduler/role-check-s36d.test.sh \
@@ -68,6 +69,7 @@ TESTS = \
 	scheduler/models-s23-echo.test.sh \
 	scheduler/models-s26.test.sh \
 	scheduler/models-s31.test.sh \
+	scheduler/models-s47.test.sh \
 	scheduler/router.test.sh \
 	scheduler/router-s32.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
@@ -337,6 +339,7 @@ TESTS = \
 	scheduler/harness-s33.test.sh \
 	scheduler/harness-s36.test.sh \
 	scheduler/harness-s42.test.sh \
+	scheduler/harness-s44.test.sh \
 	scheduler/capacity-s42.test.sh \
 	scheduler/loop-s42.test.sh \
 	scheduler/roles.test.sh \

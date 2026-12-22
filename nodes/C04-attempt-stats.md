@@ -22,6 +22,8 @@ weekly line of them. Changing a model tier is not part of it.
   fixture's README.
 - `scheduler/report-c04.test.sh` (new): `report.py`'s morning overview with a fixed clock (`NOODLEBOT_NOW`) on a
   Monday and on another day, against the fake forge, as `scheduler/report-log.test.sh` does.
+- Exercise ownership of labeled and unlabeled rows on shared ledger paths, count malformed lines once, and
+  check that the weekly overview uses the same ownership rules.
 - The existing `scheduler/report*.test.sh`, unchanged, at the node's base and head.
 
 ## Changes
@@ -38,6 +40,10 @@ weekly line of them. Changing a model tier is not part of it.
    - for every figure, the counts it is made from.
    Slice figures are grouped by the model of the slice's first implementer attempt (the tier being weighed). An
    unknown cost or token count is skipped, never counted as 0; a run with an unknown model is grouped under `unknown`.
+   Use the canonical repository identity from a row's `repo` label when present. Assign an unlabeled row to the
+   ledger's owner when there is a single identifiable owner. A ledger is shared when multiple configured
+   repositories map to it or its labeled rows identify more than one repository. Exclude unlabeled rows whose
+   ownership is ambiguous.
    *AC-1, AC-2, AC-3, AC-4.*
 2. **The command.** `attempt_stats.py [--repo <owner/name>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]` prints a
    table of change 1's figures (by default every listed repository and the last 7 days), or with `--json` one object
@@ -45,13 +51,15 @@ weekly line of them. Changing a model tier is not part of it.
    the API (P05) and the site (W07) reuse; a bad date or an unknown repository exits 2 with a message. A missing ledger
    is a repository with no runs, not a skip. A ledger that exists but cannot be read (a directory at its path, no read
    permission) is skipped and its repository named in `skipped.ledgers`; a malformed line is skipped and counted in
-   `skipped.lines`; neither stops the command. A function `stats(root, repos, since, until)` returns the same object. Standard
-   library only. *AC-1, AC-5.*
+   `skipped.lines`; neither stops the command. Read and parse each shared ledger once per statistics request.
+   Count each malformed line and each unlabeled row with ambiguous ownership once in `skipped.lines`.
+   A function `stats(root, repos, since, until)` returns the same object. Standard library only. *AC-1, AC-5.*
 3. **The weekly line.** The morning overview of a log issue whose date is a Monday gets, after the summary,
    `**Models & attempts, <since> to <until>:**` and one line per implementer model of the last 7 days (the first-attempt
    pass rate, the fail rate by reason, the share reaching attempt 4 and stopped, the cost per completed slice, with the
    slice count), or `no role runs recorded` when there are none. It covers the log issue's own repository only
-   (`report.py`'s `--repo`, its ledger in the `--state` folder): each repository has its own log issue. Other days'
+   (`report.py`'s `--repo`, its ledger in the `--state` folder), using change 1's ownership rules even when the
+   ledger is shared. Each repository has its own log issue. Other days'
    overviews have no such line. The computation failed when `stats()` raises or names that repository's ledger in
    `skipped.ledgers` (unreadable); then stderr gets one line and the overview is posted without the heading. A missing
    ledger is no failure: it gives `no role runs recorded`. *AC-6.*

@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S26, T06 | S28 | S |
+| now | S26, T06 | S28, S45 | S |
 
 **Owns:** in `scheduler/capacity.py`, the rules of a profile whose harness is `codex` (never metered, `METERED=1`
 refused for it, the hold of a Codex usage limit until its reported reset or `COOLDOWN`) and the probe's skip of a

@@ -1,0 +1,7 @@
+{"type": "thread.started", "thread_id": "019b0000-0000-7000-8000-000000000044"}
+{"type": "turn.started"}
+{"type": "item.completed", "item": {"id": "item_2", "type": "agent_message", "text": "I’ll read just the first line of the file.", "phase": "commentary"}}
+{"type": "item.started", "item": {"id": "item_3", "type": "command_execution", "command": "/bin/bash -lc 'head -n 1 nodes/S42-codex-hooks.md'", "aggregated_output": "", "exit_code": null, "status": "in_progress"}}
+{"type": "item.completed", "item": {"id": "item_3", "type": "command_execution", "command": "/bin/bash -lc 'head -n 1 nodes/S42-codex-hooks.md'", "aggregated_output": "# S42 — codex-hooks\n", "exit_code": 0, "status": "completed"}}
+{"type": "item.completed", "item": {"id": "item_4", "type": "agent_message", "text": "# S42 — codex-hooks", "phase": "final_answer"}}
+{"type": "turn.completed", "usage": {"input_tokens": 28357, "cached_input_tokens": 23605, "cache_write_input_tokens": 0, "output_tokens": 65, "reasoning_output_tokens": 0}}
