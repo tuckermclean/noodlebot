@@ -100,30 +100,45 @@ def file_key(info):
 
 
 def ledger_location(path):
-    """Sample the file and its resolved entry, validating the exact input traversal."""
+    """Sample the final directory entry, its resolved destination and the file version."""
     for _ in range(2):
         try:
+            # Verify the exact traversal first, even for paths containing "..".
             key = file_key(os.stat(path))
         except OSError:
-            return None, None
+            return None, None, None
+        entry = None
         try:
+            parent, name = os.path.split(path)
+            directory = os.stat(parent or ".")
+            entry = directory.st_dev, directory.st_ino, name
             target = os.path.realpath(path, strict=True)
             if file_key(os.stat(target)) == key:
-                return target, key
+                return entry, target, key
         except OSError:
             pass
         # A rename may land between the two stats without changing the
         # target entry that the spelling reaches. Sample both again.
-    return None, key
+    return entry, None, key
 
 
-def cached_snapshot(path, target, by_target):
-    """Reuse an entry's snapshot while both spellings still reach that entry."""
-    if target in by_target:
+def cached_snapshot(path, by_entry, by_target):
+    """Check for a shared entry before falling back to file identity."""
+    for _ in range(2):
+        entry, target, key = ledger_location(path)
+        # Directory aliases still share one entry when C03 renames over
+        # the final symlink itself, changing both destination and inode.
+        if entry in by_entry:
+            return by_entry[entry], target, key
+        if target not in by_target:
+            break
+        # Distinct entries may diverge. Verify that both still reach the
+        # same destination, even if the file at that destination changed.
         previous, source = by_target[target]
-        if ledger_location(source)[0] == ledger_location(path)[0] == target:
-            return previous
-    return None
+        if ledger_location(source)[1] == ledger_location(path)[1] == target:
+            by_entry[entry] = previous
+            return previous, target, key
+    return None, target, key
 
 
 def read_snapshot(path, target, snapshots):
@@ -135,7 +150,7 @@ def read_snapshot(path, target, snapshots):
             return None
         with ledger:
             opened = file_key(os.fstat(ledger.fileno()))
-            after_target, after_key = ledger_location(path)
+            entry, after_target, after_key = ledger_location(path)
             if after_key != opened and target != after_target:
                 if after_target is not None and retry:
                     # The first open raced with a symlink replacement. Sample
@@ -143,12 +158,8 @@ def read_snapshot(path, target, snapshots):
                     target = after_target
                     continue
                 after_target = None
-            try:
-                raw = ledger.read() if opened not in snapshots else None
-            except OSError:
-                # Even without the bytes, fstat verified this spelling's owner.
-                return opened, after_target, None, True
-        return opened, after_target, raw, False
+            raw = ledger.read() if opened not in snapshots else None
+        return opened, entry, after_target, raw
 
 
 def open_ledgers(paths_by_repo, selected):
@@ -158,51 +169,39 @@ def open_ledgers(paths_by_repo, selected):
         by_path.setdefault(path, set()).add(repo)
 
     snapshots, owners, unreadable = {}, {}, set()
-    by_target, failed_reads = {}, []
-    # stats() places the requested repositories first, so stat-only aliases
-    # can be checked against the snapshots that were actually read.
+    by_entry, by_target, stat_only = {}, {}, {}
     for path, aliases in by_path.items():
         requested = selected & aliases
-        target, key = ledger_location(path)
-        if target in by_target:
-            # A C03 rename can change the inode at the shared target, or replace
-            # a final symlink and change where either spelling leads. Verify
-            # both spellings still reach the entry before sharing its snapshot.
-            previous = cached_snapshot(path, target, by_target)
-            if previous is None:
-                target, key = ledger_location(path)
-                previous = cached_snapshot(path, target, by_target)
-            if previous is not None:
-                owners[previous].update(aliases)
-                continue
         if not requested:
-            if key in snapshots:
-                owners[key].update(aliases)
+            stat_only[path] = aliases
             continue
-
+        previous, target, _ = cached_snapshot(path, by_entry, by_target)
+        if previous is not None:
+            owners[previous].update(aliases)
+            continue
         try:
             snapshot = read_snapshot(path, target, snapshots)
         except OSError:
             unreadable.update(requested)
+            stat_only[path] = aliases
             continue
         if snapshot is None:
             continue
-        opened, after_target, raw, failed = snapshot
-        if failed:
-            unreadable.update(requested)
-            failed_reads.append((path, after_target, opened, aliases))
-            continue
+        opened, entry, after_target, raw = snapshot
         if raw is not None:
             snapshots[opened] = parse_ledger(raw.split(b"\n"))
         owners.setdefault(opened, set()).update(aliases)
+        if entry is not None:
+            by_entry[entry] = opened
         if after_target is not None:
             by_target[after_target] = opened, path
 
-    for path, target, opened, aliases in failed_reads:
-        # Another selected spelling may have supplied the bytes. The read
-        # failure still applies to the failed path and its owners.
-        shared = opened if opened in snapshots else cached_snapshot(path, target, by_target)
-        if shared is not None:
+    # A failed open or read can still identify an owner of a readable
+    # snapshot. Recheck it like an unselected path in case it diverged.
+    for path, aliases in stat_only.items():
+        previous, _, key = cached_snapshot(path, by_entry, by_target)
+        shared = previous if previous is not None else key
+        if shared in snapshots:
             owners[shared].update(aliases)
     return snapshots, owners, unreadable
 
