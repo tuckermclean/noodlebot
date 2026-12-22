@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | S31, S36 | none | M |
 
-**Owns:** Bytecode prevention for the model policy's catalog-loading verification in `scheduler/models.py` and for other isolated Python entry points used directly by guarded scheduler verification if the audit finds that they produce bytecode. The guarded role bytecode and restoration notes in `scheduler/harnesses/README.md`. If the restoration regression identifies a gap, the handling or reporting of a generated artifact in `scheduler/role_check.py` and its normal and fallback callers in `scheduler/run-session.sh` and `scheduler/loop.sh` as needed. New `scheduler/models-s47.test.sh` and `scheduler/run-session-s47.test.sh` and their Makefile entries.
+**Owns:** Bytecode prevention for the model policy's catalog-loading verification in `scheduler/models.py` and for other isolated Python entry points used directly by guarded scheduler verification if the audit finds that they produce bytecode. The guarded role bytecode and restoration notes in `scheduler/harnesses/README.md`. If the restoration regression identifies a gap, the handling or reporting of a generated artifact in `scheduler/role_check.py` and its normal and fallback callers in `scheduler/run-session.sh` and `scheduler/loop.sh` as needed. New `scheduler/models-s47.test.sh` and `scheduler/run-session-s47.test.sh`, their shared fixture helper `scheduler/testdata/lib/models-s47.sh`, and their Makefile entries.
 **Resolves:** #420
 
 ## Purpose
