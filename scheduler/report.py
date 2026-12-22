@@ -1565,9 +1565,7 @@ def weekly_lines(a, date):
     since, until = [(day - timedelta(days=k)).strftime("%Y-%m-%d") for k in (7, 1)]
     try:
         import attempt_stats   # imported here: the loop fixtures copy report.py without it, and only a Monday needs it
-        obj = attempt_stats.stats(
-            os.path.dirname(os.path.dirname(os.path.abspath(a.state))), [a.repo], since, until,
-            state_dirs={a.repo: os.path.abspath(a.state)})
+        obj = attempt_stats.stats(None, [a.repo], since, until, state_dirs={a.repo: a.state})
     except Exception as e:
         print("report.py: models & attempts left out: %s" % " ".join(str(e).split())[:200], file=sys.stderr)
         return []
