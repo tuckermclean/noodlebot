@@ -66,6 +66,11 @@ def local_date(when):
         return None
 
 
+def canonical_repo(repo):
+    """The configured/recorded GitHub spellings of one repository have the same identity."""
+    return repo[len("github:"):] if isinstance(repo, str) and repo.startswith("github:") else repo
+
+
 def repo_list(home):
     """The listed repositories, parsed as scheduler/api.py's repo_list parses ~/.config/noodlebot/repos."""
     try:
@@ -78,6 +83,7 @@ def repo_list(home):
         line = re.sub(r"\s", "", line.split("#", 1)[0])
         if not line or line.startswith("/") or line.endswith("/") or line.count("/") != 1:
             continue
+        line = canonical_repo(line)
         if line not in out:
             out.append(line)
     return out
@@ -288,6 +294,17 @@ def count_repo(groups, repo, items, since, until):
             f.add_slice(outcome_of(slice_obj), reached4, cost)
 
 
+def items_for_repo(items, repo):
+    """Filter records with an explicit repository label; retain legacy unlabeled ledger rows."""
+    selected = []
+    for obj in items:
+        label = obj.get("repo")
+        if isinstance(label, str) and label and canonical_repo(label) != repo:
+            continue
+        selected.append(obj)
+    return selected
+
+
 def group_row(key, f):
     repo, role, model = key
     row = {"repo": repo, "role": role, "model": model}
@@ -325,18 +342,40 @@ def stats(root, repos, since, until, *, state_dirs=None):
     since..until (YYYY-MM-DD or dates, both ends included). state_dirs can override a repository's state directory;
     the four-argument root-based call remains the public default."""
     since, until = day(since), day(until)
-    repos = list(dict.fromkeys(repos))
+    selected = []
+    seen = set()
+    for requested in repos:
+        repo = canonical_repo(requested)
+        if repo not in seen:
+            selected.append((repo, requested))
+            seen.add(repo)
+
+    entries = []
+    for repo, requested in selected:
+        state_dir_found = False
+        if state_dirs:
+            if requested in state_dirs:
+                state_dir = state_dirs[requested]
+                state_dir_found = True
+            else:
+                for name, path in state_dirs.items():
+                    if canonical_repo(name) == repo:
+                        state_dir = path
+                        state_dir_found = True
+                        break
+        path = os.path.join(state_dir, "role-runs.jsonl") if state_dir_found else ledger_path(root, repo)
+        entries.append((repo, path))
+
+    repos = [repo for repo, _ in selected]
     groups, ledgers, lines = {}, [], 0
-    for repo in repos:
-        path = (os.path.join(state_dirs[repo], "role-runs.jsonl")
-                if state_dirs and repo in state_dirs else ledger_path(root, repo))
+    for repo, path in entries:
         raw = read_ledger(path)
         if raw is None:
             ledgers.append(repo)
             continue
         items, skipped = parse_ledger(raw)
         lines += skipped
-        count_repo(groups, repo, items, since, until)
+        count_repo(groups, repo, items_for_repo(items, repo), since, until)
     return {
         "version": VERSION,
         "since": since.isoformat(),
@@ -435,9 +474,10 @@ def main(argv):
     if since > until:
         ap.error("--since %s is after --until %s" % (since, until))
     listed = repo_list(os.path.expanduser("~"))
-    if a.repo is not None and a.repo not in listed:
+    selected = canonical_repo(a.repo) if a.repo is not None else None
+    if selected is not None and selected not in listed:
         ap.error("--repo %s is not a listed repository (~/.config/noodlebot/repos)" % a.repo)
-    repos = [a.repo] if a.repo is not None else listed
+    repos = [selected] if selected is not None else listed
     root = os.path.abspath(os.environ.get("NOODLEBOT_DATA")
                            or os.path.join(os.path.expanduser("~"), ".local/share/noodlebot"))
     obj = stats(root, repos, since, until)

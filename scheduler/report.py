@@ -1565,14 +1565,15 @@ def weekly_lines(a, date):
     since, until = [(day - timedelta(days=k)).strftime("%Y-%m-%d") for k in (7, 1)]
     try:
         import attempt_stats   # imported here: the loop fixtures copy report.py without it, and only a Monday needs it
-        obj = attempt_stats.stats(None, [a.repo], since, until, state_dirs={a.repo: a.state})
+        repo = attempt_stats.canonical_repo(a.repo)
+        obj = attempt_stats.stats(None, [repo], since, until, state_dirs={repo: a.state})
     except Exception as e:
         print("report.py: models & attempts left out: %s" % " ".join(str(e).split())[:200], file=sys.stderr)
         return []
-    if a.repo in obj["skipped"]["ledgers"]:
-        print("report.py: models & attempts left out: the ledger of %s cannot be read" % a.repo, file=sys.stderr)
+    if repo in obj["skipped"]["ledgers"]:
+        print("report.py: models & attempts left out: the ledger of %s cannot be read" % repo, file=sys.stderr)
         return []
-    rows = sorted((g for g in obj["groups"] if g["repo"] == a.repo and g["role"] == "implementer" and g["model"] != "all"),
+    rows = sorted((g for g in obj["groups"] if g["repo"] == repo and g["role"] == "implementer" and g["model"] != "all"),
                   key=lambda g: g["model"])
     return ["", "**Models & attempts, %s to %s:**" % (since, until), ""] + ([model_line(g) for g in rows] or
                                                                              ["no role runs recorded"])
