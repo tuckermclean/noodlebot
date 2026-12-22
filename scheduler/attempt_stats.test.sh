@@ -480,4 +480,43 @@ ck "C04-AC-4 alias list: --repo acme/widgets exits 0" rc_is alias_selected 0
 q "C04-AC-4 alias list: bare selection reports canonical repos" alias_selected - - - repos '["acme/widgets"]'
 q "C04-AC-4 alias list: bare selection reports the owned run once" alias_selected acme/widgets "$IMP" all outcomes '{"green":1}'
 
+# Config alone makes the ledger shared: its only labeled run names acme/widgets.
+hm=$identity_home; dt=$identity_data
+ownership_ledger=$dt/state/widgets/role-runs.jsonl
+printf '%s\n' acme/widgets beta/widgets >"$identity_list"
+{
+	line acme/widgets "$H" green 3 1
+	line acme/widgets "$O" abandoned 3 2 | sed 's/"repo":"acme\/widgets",//'
+	line acme/widgets "$O" abandoned 3 3 | sed 's/"repo":"acme\/widgets",//'
+	printf '%s\n' '{malformed'
+} >"$ownership_ledger"
+run configured_shared --json
+run configured_selected --repo acme/widgets --json
+for request in configured_shared configured_selected; do
+	ck "C04-AC-5 $request: the command exits 0" rc_is "$request" 0
+	q "C04-AC-5 $request: two ambiguous rows and one malformed line are skipped once each" "$request" - - - skipped '{"ledgers":[],"lines":3}'
+	q "C04-AC-4 $request: acme counts only its labeled green run" "$request" acme/widgets "$IMP" all outcomes '{"green":1}'
+	q "C04-AC-4 $request: beta has no unlabeled runs" "$request" beta/widgets "$IMP" all outcomes absent
+done
+q "C04-AC-4 configured shared ledger: the aggregate contains only the labeled run" configured_shared all "$IMP" all outcomes '{"green":1}'
+q "C04-AC-4 --repo on a configured shared path: any aggregate contains only the labeled run" configured_selected all "$IMP" all outcomes '?{"green":1}'
+q "C04-AC-4 --repo on a configured shared path: only the selected repo is listed" configured_selected - - - repos '["acme/widgets"]'
+
+# The same file has one identifiable owner when the second configured repository is removed.
+printf '%s\n' acme/widgets >"$identity_list"
+run legacy_owner --json
+q "C04-AC-4 single-owner ledger: unlabeled runs still belong to the owner" legacy_owner acme/widgets "$IMP" all outcomes '{"green":1,"abandoned":2}'
+q "C04-AC-5 single-owner ledger: only the malformed line is skipped" legacy_owner - - - skipped.lines 1
+
+# A foreign label makes the ledger shared even with only acme/widgets configured.
+{
+	sed '$d' "$ownership_ledger"
+	line beta/gears "$S" gate_failed 3 1
+} >"$tmp/label-shared.jsonl"
+mv "$tmp/label-shared.jsonl" "$ownership_ledger" || exit 1
+run label_shared --json
+q "C04-AC-4 label-shared ledger: only the owner's labeled run enters its figures" label_shared acme/widgets "$IMP" all outcomes '{"green":1}'
+q "C04-AC-4 label-shared ledger: neither foreign nor unlabeled runs enter the aggregate" label_shared all "$IMP" all outcomes '{"green":1}'
+q "C04-AC-5 label-shared ledger: the two ambiguous rows are skipped once each" label_shared - - - skipped '{"ledgers":[],"lines":2}'
+
 [ "$fails" -eq 0 ]

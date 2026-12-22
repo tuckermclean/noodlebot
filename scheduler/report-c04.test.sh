@@ -125,4 +125,39 @@ ok "C04-AC-6: the mixed ledger overview has the weekly heading" grep -qxF '**Mod
 ok "C04-AC-6: the mixed ledger overview counts the log repository's run" grep -Eq "^- $H: first attempt 100(\.0+)?% \(1/1\)" "$tmp/mixed"
 ok "C04-AC-6: the mixed ledger overview omits the foreign repository's model" sh -c "! grep -qF -- '- $X:' '$tmp/mixed'"
 
+# Both configured repos map to state/empty, but only owner/empty has a label in the ledger.
+printf '%s\n' 'github:beta/empty' >>"$home/.config/noodlebot/repos"
+{
+	run empty N1 1 implementer 1 green "$H" 2026-04-08T09:00:00Z
+	run empty N1 2 implementer 1 gate_failed "$H" 2026-04-08T10:00:00Z | sed 's/"repo":"owner\/empty",//'
+} >"$root/state/empty/role-runs.jsonl"
+ok "C04-AC-6: the configured shared ledger report exits 0" crun empty 2026-04-13T09:00:00
+cfirst 2026-04-13 "$tmp/configured-shared"
+ok "C04-AC-6: the configured shared ledger gets the Monday heading" grep -qxF '**Models & attempts, 2026-04-06 to 2026-04-12:**' "$tmp/configured-shared"
+ok "C04-AC-6: the configured shared ledger counts only the labeled attempt (1 of 1)" grep -Eq "^- $H: first attempt 100(\.0+)?% \(1/1\)" "$tmp/configured-shared"
+
+# Use the exact --state ledger outside the runtime layout. A different ledger at the canonical
+# path has an in-range decoy. Only the labels in the supplied ledger reveal that it is shared.
+exact_state=$tmp/custom/report-state
+mkdir -p "$exact_state" || exit 1
+: >"$exact_state/status.log"
+{
+	run ghost N1 1 implementer 1 green "$H" 2026-04-15T09:00:00Z
+	run other N1 1 implementer 1 green "$X" 2026-04-15T10:00:00Z
+	run ghost N1 2 implementer 1 green "$S" 2026-04-15T11:00:00Z | sed 's/"repo":"owner\/ghost",//'
+} >"$exact_state/role-runs.jsonl"
+run ghost N1 1 implementer 1 gate_failed "$O" 2026-04-15T09:00:00Z >"$root/state/ghost/role-runs.jsonl"
+ok "C04-AC-6: the label-shared report at the exact --state path exits 0" \
+	env PATH="$ubin:$PATH" TZ=UTC NOODLEBOT_NOW=2026-04-20T09:00:00 NOODLEBOT_LIVE="$live" HOME="$home" NOODLEBOT_DATA="$root" \
+	python3 -I "$src/report.py" --repo owner/ghost --state "$exact_state" --worktrees "$tmp/worktrees/ghost" --clone "$uclone" --owner owner 2>"$tmp/cerr"
+cfirst 2026-04-20 "$tmp/label-shared"
+ok "C04-AC-6: the exact --state ledger supplies the log repo's labeled attempt" grep -Eq "^- $H: first attempt 100(\.0+)?% \(1/1\)" "$tmp/label-shared"
+ok "C04-AC-6: the label-shared overview omits unlabeled, foreign and canonical-path decoy models" test "$(grep -c '^- claude-' "$tmp/label-shared")" = 1
+
+# An ordinary per-repo ledger with no labels still supplies its own model line.
+run ghost N1 1 implementer 1 green "$S" 2026-04-22T09:00:00Z | sed 's/"repo":"owner\/ghost",//' >"$root/state/ghost/role-runs.jsonl"
+ok "C04-AC-6: the single-owner legacy ledger report exits 0" crun ghost 2026-04-27T09:00:00
+cfirst 2026-04-27 "$tmp/legacy"
+ok "C04-AC-6: a single-owner ledger keeps its unlabeled run" grep -Eq "^- $S: first attempt 100(\.0+)?% \(1/1\)" "$tmp/legacy"
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
