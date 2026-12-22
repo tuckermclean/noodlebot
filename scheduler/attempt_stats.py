@@ -367,17 +367,27 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
         return ledger_path(root, repo)
 
     paths_by_repo = {repo: path_for(repo) for repo in population}
-    # Resolve each path once for grouping. C03 may replace its inode while the request runs.
-    path_keys = {path: os.path.realpath(path) for path in dict.fromkeys(paths_by_repo.values())}
-    owners_by_path = {}
-    for repo, path in paths_by_repo.items():
-        owners_by_path.setdefault(path_keys[path], set()).add(repo)
+    canonical_paths = {path: os.path.realpath(path) for path in dict.fromkeys(paths_by_repo.values())}
+    # Sample each resolved path once so aliases keep the same membership if C03 replaces the ledger.
+    ledger_keys = {}
+    for path in dict.fromkeys(canonical_paths.values()):
+        try:
+            info = os.stat(path)
+        except OSError:
+            ledger_keys[path] = path
+        else:
+            ledger_keys[path] = (info.st_dev, info.st_ino)
+
+    keys_by_repo = {repo: ledger_keys[canonical_paths[path]] for repo, path in paths_by_repo.items()}
+    owners_by_ledger = {}
+    for repo, key in keys_by_repo.items():
+        owners_by_ledger.setdefault(key, set()).add(repo)
 
     selected_paths = {}
     for repo in repos:
         path = paths_by_repo[repo]
         # Open the original selected path, preserving the caller's --state traversal.
-        selected_paths.setdefault(path_keys[path], (path, []))[1].append(repo)
+        selected_paths.setdefault(keys_by_repo[repo], (path, []))[1].append(repo)
 
     groups, ledgers, lines = {}, [], 0
     for key, (path, selected_for_path) in selected_paths.items():
@@ -386,7 +396,7 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
             ledgers.extend(selected_for_path)
             continue
         items, skipped = parse_ledger(raw)
-        owned, ambiguous = group_owned(items, owners_by_path[key])
+        owned, ambiguous = group_owned(items, owners_by_ledger[key])
         lines += skipped + ambiguous
         for repo in selected_for_path:
             count_repo(groups, repo, owned.get(repo, ()), since, until)
