@@ -1566,7 +1566,13 @@ def weekly_lines(a, date):
     try:
         import attempt_stats   # imported here: the loop fixtures copy report.py without it, and only a Monday needs it
         repo = attempt_stats.canonical_repo(a.repo)
-        obj = attempt_stats.stats(None, [repo], since, until, state_dirs={repo: a.state})
+        configured = attempt_stats.repo_list(os.path.expanduser("~"))
+        if repo not in configured:
+            configured.append(repo)
+        root = os.path.abspath(os.environ.get("NOODLEBOT_DATA")
+                               or os.path.join(os.path.expanduser("~"), ".local/share/noodlebot"))
+        obj = attempt_stats.stats(root, [repo], since, until, state_dirs={repo: a.state},
+                                  ownership_repos=configured)
     except Exception as e:
         print("report.py: models & attempts left out: %s" % " ".join(str(e).split())[:200], file=sys.stderr)
         return []
