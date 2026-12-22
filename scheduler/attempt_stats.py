@@ -30,7 +30,7 @@ UNRECORDED = "unrecorded"
 ATTEMPTS = (1, 2, 3, 4)
 FAIL_REASONS = ("gate_failed", "review_rejected", "abandoned")
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
-STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
+STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z")
 
 
 def day(value):
@@ -48,12 +48,13 @@ def day(value):
 
 
 def started(value):
-    """The UTC instant of a run's "started" (YYYY-MM-DDTHH:MM:SSZ), or None when it is no such timestamp."""
+    """The UTC instant of a run's started timestamp, with optional fractional seconds, or None when invalid."""
     if not isinstance(value, str) or not STAMP.match(value):
         return None
     try:
-        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
+        stamp = value.replace("Z", "+00:00")
+        return datetime.datetime.fromisoformat(stamp).astimezone(datetime.timezone.utc)
+    except (OverflowError, ValueError):
         return None
 
 
