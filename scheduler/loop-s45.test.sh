@@ -10,5 +10,6 @@ unset GH_TOKEN GITHUB_TOKEN
 python3 -I -B "$src/testdata/S45/capacity-cases.py" "$src" "$tmp/S45-capacity" ||
 	fail "S45-AC-1 through S45-AC-3: quota, capacity and router cases"
 . "$src/testdata/S45/loop-cases.sh"
+. "$src/testdata/S45/review-loop-cases.sh"
 echo "== S45 checks complete"
 [ "$fails" -eq 0 ] || exit 1

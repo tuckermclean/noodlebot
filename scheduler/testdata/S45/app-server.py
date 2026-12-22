@@ -36,6 +36,12 @@ def configured_reply():
 
 
 expected = os.environ.get("S45_EXPECT_CODEX_HOME")
+presence_log = os.environ.get("S45_CREDENTIAL_FLAGS")
+if presence_log:
+    names = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+             "OPENAI_API_KEY", "CODEX_API_KEY", "GH_TOKEN", "GITHUB_TOKEN")
+    Path(presence_log).write_text(json.dumps({name: name in os.environ for name in names}))
+
 if expected and (os.environ.get("CODEX_HOME") != expected or "OPENAI_API_KEY" in os.environ):
     trace("wrong-subscription-context")
     sys.exit(2)

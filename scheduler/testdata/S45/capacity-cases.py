@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -460,5 +461,6 @@ capacity_cases()
 concurrent_case()
 admission_cases()
 rejection_case()
+runpy.run_path(str(Path(__file__).with_name("review-cases.py")), init_globals=globals())
 print("== S45 protocol, capacity and router checks complete", flush=True)
 sys.exit(bool(failures))
