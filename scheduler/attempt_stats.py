@@ -95,16 +95,30 @@ def ledger_path(root, repo):
     return os.path.join(root, "state", repo.split("/", 1)[1], "role-runs.jsonl")
 
 
+def ledger_entry(path):
+    """Resolve aliases only when the kernel can traverse the original path."""
+    try:
+        # Even strict realpath can collapse a directory followed by .. without search permission.
+        if os.access(path, os.F_OK):
+            return os.path.realpath(path, strict=True)
+    except OSError:
+        pass
+    return path
+
+
 def open_ledgers(stack, paths_by_repo, selected):
     """Pin each selected ledger until its owners are known. Other paths only need metadata."""
-    # Only group identical paths before lookup. A missing component before .. can fool realpath().
-    by_path = {}
+    # C03 can replace the file at a shared directory entry between opens. Resolve
+    # each distinct spelling once and open only one snapshot of that entry.
+    entries = {path: ledger_entry(path) for path in dict.fromkeys(paths_by_repo.values())}
+    by_entry = {}
     for repo, path in paths_by_repo.items():
-        by_path.setdefault(path, []).append(repo)
+        by_entry.setdefault(entries[path], []).append(repo)
 
     files, owners, unreadable = {}, {}, set()
-    for path, aliases in by_path.items():
+    for aliases in by_entry.values():
         requested = [repo for repo in aliases if repo in selected]
+        path = paths_by_repo[(requested or aliases)[0]]
         try:
             if requested:
                 # Preserve the original --state traversal. Hard links can diverge before
@@ -374,12 +388,13 @@ def group_row(key, f):
 def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
     """The version-1 object of the figures of the repositories' ledgers under root, for the runs and slices in the range
     since..until (YYYY-MM-DD or dates, both ends included). state_dirs can override a repository's state directory;
-    the four-argument root-based call remains the public default."""
+    ownership is checked against the selected repositories and, by default, all listed repositories."""
     since, until = day(since), day(until)
     repos = list(dict.fromkeys(canonical_repo(repo) for repo in repos))
+    if ownership_repos is None:
+        ownership_repos = repo_list(os.path.expanduser("~"))
     population = dict.fromkeys(repos)
-    if ownership_repos is not None:
-        population.update(dict.fromkeys(canonical_repo(repo) for repo in ownership_repos))
+    population.update(dict.fromkeys(canonical_repo(repo) for repo in ownership_repos))
 
     def path_for(repo):
         if state_dirs:
