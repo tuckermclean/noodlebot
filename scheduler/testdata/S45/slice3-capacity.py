@@ -33,7 +33,7 @@ def projection_history():
     world = World("alternating-projections")
     world.reply(quota(5))
     seed = world.pick(NOW, "seed")
-    other = second_login(world, 75)
+    other = second_login(world, 74)
     b = world.pick(NOW + 600, "login-b", env=other)
     world.reply(quota(75))
     a = world.pick(NOW + 601, "login-a")
@@ -45,7 +45,7 @@ def projection_history():
 
 def legacy_history():
     world = World("legacy-history")
-    world.reply(quota(75, week_used=0))
+    world.reply(quota(74, week_used=0))
     state = world.state
     existing = world.claim("existing")
     logdir = Path(world.claim("unattributed-log"))
