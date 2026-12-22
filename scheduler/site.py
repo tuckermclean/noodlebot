@@ -494,7 +494,7 @@ def thin(samples, n=60):
     return [samples[round(k * (len(samples) - 1) / (n - 1))] for k in range(n)]
 
 
-def throttle_file(root, line):
+def throttle_file(root, line, now):
     usage = {}
     try:
         with open(os.path.join(root, "state", "usage.json"), encoding="utf-8") as f:
@@ -510,14 +510,25 @@ def throttle_file(root, line):
     for k in sorted(w) if isinstance(w, dict) else []:
         v = w[k]
         if isinstance(v, dict):
-            st = v.get("status")
-            wins.append({"name": text(str(k)), "utilization": num(v.get("utilization")), "resets_at": integ(v.get("resetsAt")),
-                         "status": cut(text(st), 60) if isinstance(st, str) else None})
+            reset = num(v.get("resetsAt"))
+            expired = reset is not None and reset <= now
+            st = None if expired else v.get("status")
+            try:
+                observed = integ(v.get("observed"))
+            except OverflowError:
+                observed = None
+            wins.append({"name": text(str(k)), "utilization": None if expired else num(v.get("utilization")),
+                         "resets_at": integ(reset), "status": cut(text(st), 60) if isinstance(st, str) else None,
+                         "observed_at": observed})
     samples = []
     sm = usage.get("samples5h")
-    for s in sm if isinstance(sm, list) else []:
-        if isinstance(s, list) and len(s) >= 2 and num(s[0]) is not None and num(s[1]) is not None:
-            samples.append({"t": int(s[0]), "u": s[1]})
+    five = w.get("five_hour") if isinstance(w, dict) else None
+    reset = num(five.get("resetsAt")) if isinstance(five, dict) else None
+    if reset is not None and reset > now and isinstance(sm, list):
+        for s in sm:
+            if isinstance(s, list) and len(s) >= 3 and num(s[0]) is not None and num(s[1]) is not None and \
+                    s[2] == reset and s[0] < reset and s[0] <= now:
+                samples.append({"t": int(s[0]), "u": s[1]})
     is_held, reason = False, None
     if line is not None:
         m = HOLD.match(line)
@@ -679,7 +690,7 @@ def build(a):
         except Exception as e:  # noqa: BLE001 - one repository's bad files do not stop the others
             log("%s: %s: %s" % (repo, type(e).__name__, e))
     try:
-        files["throttle.json"] = jdump(throttle_file(root, throttle))
+        files["throttle.json"] = jdump(throttle_file(root, throttle, a.now if a.now is not None else time.time()))
     except Exception as e:  # noqa: BLE001
         log("throttle.json: %s: %s" % (type(e).__name__, e))
         files["throttle.json"] = jdump({"windows": [], "updated": None, "held": False, "reason": None, "history": []})
@@ -710,7 +721,8 @@ def forge_patch(a, gist, body_path):
 def publish(a):
     root = os.path.abspath(a.data_root)
     site = os.path.join(root, "site")
-    now = a.now if a.now is not None else int(time.time())
+    build_now = a.now if a.now is not None else time.time()
+    now = int(build_now)
     try:
         os.makedirs(site, exist_ok=True)
         lk = open(os.path.join(site, "lock"), "a")
@@ -721,7 +733,7 @@ def publish(a):
         log("cannot lock %s: %s" % (site, e))
         return 1
     a.out = os.path.join(site, "out")
-    a.now = now
+    a.now = build_now
     try:
         LOGFILE[0] = open(os.path.join(site, "build.log"), "w", encoding="utf-8")
     except OSError:

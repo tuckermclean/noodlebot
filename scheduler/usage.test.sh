@@ -179,5 +179,42 @@ ev "$sa/b/adopt/plan/session.jsonl" 0.12 $r5 0.33 $r7
 runa $now
 if [ $rc = 0 ] && [ "$(python3 -I -c "import json; d=json.load(open('$sa/usage.json')); print(d['windows']['five_hour']['utilization'], d['windows']['seven_day']['utilization'])")" = "0.12 0.33" ]; then pass "A07-AC-4: an adoption session's reading is merged with a node session's across repositories (the highest wins, both windows)"; else fail "A07-AC-4: merged adoption reading: $out $(tr -d '\n ' <"$sa/usage.json" 2>&1)"; fi
 
+# W11-AC-1: use the same ledger across reset, with gaps longer than the sampling interval.
+w11=$tmp/W11
+w11_log=$w11/s/a/node/X01/session.jsonl
+before=$((now - 600))
+after=$((now + 600))
+ev "$w11_log" 0.20 "$now" 0.30 "$r7" rejected
+touch -d "@$clock" "$w11_log"
+tmp=$w11 run "$before"
+if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^hold: five-hour window rejected' &&
+	[ "$(tmp=$w11 field "d['hold'] is True and d['samples5h'] == [[$before, 0.20, $now]]")" = True ]; then
+	pass "W11-AC-1: a current rejected window samples and holds"
+else
+	fail "W11-AC-1: current rejected window should sample and hold ($out)"
+fi
+
+for tick in "$now" "$after"; do
+	tmp=$w11 run "$tick"
+	if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^open:' &&
+		[ "$(tmp=$w11 field "(d['hold'] is False and d['samples5h'] in ([], [[$before, 0.20, $now]]) and
+			(d['windows']['five_hour']['observed'], d['windows']['five_hour']['resetsAt']) == ($clock, $now))")" = True ]; then
+		pass "W11-AC-1: at $tick the expired window opens, retains observation and reset and adds no sample"
+	else
+		fail "W11-AC-1: at $tick expected open with retained metadata and no new sample, got $out and $(tmp=$w11 field "d['samples5h']")"
+	fi
+done
+
+ev "$w11_log" 0.10 "$r5" 0.30 "$r7"
+touch -d "@$((clock + 1))" "$w11_log"
+tmp=$w11 run "$after"
+if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^open:' &&
+	[ "$(tmp=$w11 field "(d['samples5h'] == [[$after, 0.10, $r5]] and
+		(d['windows']['five_hour']['observed'], d['windows']['five_hour']['resetsAt']) == ($((clock + 1)), $r5))")" = True ]; then
+	pass "W11-AC-1: a fresh window resumes sampling under its own reset"
+else
+	fail "W11-AC-1: expected a fresh window sample ($out)"
+fi
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all usage checks"

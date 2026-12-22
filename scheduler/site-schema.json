@@ -52,7 +52,8 @@
         "name": "string",
         "utilization": {"nullable": "number"},
         "resets_at": {"nullable": "integer"},
-        "status": {"nullable": "string"}
+        "status": {"nullable": "string"},
+        "observed_at": {"nullable": "integer"}
       }}},
       "updated": {"nullable": "integer"},
       "held": "boolean",

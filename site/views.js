@@ -22,8 +22,8 @@ export function isStale({ seen, lastSuccess, now }) {
 }
 
 const utc = (s) => {
-  const i = new Date(s * 1000).toISOString();
-  return `${i.slice(0, 10)} ${i.slice(11, 16)} UTC`;
+  const [date, time] = new Date(s * 1000).toISOString().split('T');
+  return `${date} ${time.slice(0, 5)} UTC`;
 };
 const hm = (s) => new Date(s * 1000).toISOString().slice(11, 16);
 
@@ -130,18 +130,24 @@ function countdown(resetsAt, nowMs) {
 
 export function renderThrottle(data, ctx) {
   const t = data.files['throttle.json'] || { windows: [], held: false, reason: null, history: [] };
-  const wins = (t.windows || []).map((w) => {
-    const has = w.utilization != null;
-    const pct = has ? `${Math.round(w.utilization * 100)}%` : 'n/a';
+  const windows = t.windows || [];
+  const isExpired = (w) => w?.resets_at != null && w.resets_at * 1000 <= ctx.now;
+  const wins = windows.map((w) => {
+    const expired = isExpired(w);
+    const has = !expired && w.utilization != null;
+    const pct = expired ? 'Unknown' : has ? `${Math.round(w.utilization * 100)}%` : 'n/a';
     const gauge = has ? `<meter value="${e(w.utilization)}" min="0" max="1" high="0.8" optimum="0">${pct}</meter>` : '';
     const reset = w.resets_at == null ? '<p class="reset">resets n/a</p>'
-      : `<p class="reset">${utc(w.resets_at)} <span class="countdown">${countdown(w.resets_at, ctx.now)}</span></p>`;
+      : `<p class="reset">${utc(w.resets_at)}${expired ? '' : ` <span class="countdown">${countdown(w.resets_at, ctx.now)}</span>`}</p>`;
+    const hasObservation = Number.isFinite(w.observed_at) && Number.isFinite(new Date(w.observed_at * 1000).getTime());
+    const observed = hasObservation ? `<p class="observed">observed ${utc(w.observed_at)}</p>` : '';
     return `<li class="window" data-window="${e(w.name)}"><div class="window-head"><h2>${e(w.name)}</h2><span class="pct">${pct}</span></div>` +
-      `${gauge}${reset}<p class="status">${e(w.status ?? '')}</p></li>`;
+      `${gauge}${reset}${observed}<p class="status">${e(expired ? '' : w.status ?? '')}</p></li>`;
   }).join('');
   const state = t.held ? `<p class="held">${badge('held')} <span class="reason">${e(t.reason ?? '')}</span></p>` : `<p class="open">${badge('open')}</p>`;
+  const historyExpired = isExpired(windows.find((w) => w.name === 'five_hour'));
   const body = `<h1>Throttle</h1><div class="panel" data-held="${t.held ? 'true' : 'false'}">${state}</div>` +
-    `<ul class="windows">${wins}</ul><div class="panel chart-panel">${history(t.history)}</div>`;
+    `<ul class="windows">${wins}</ul><div class="panel chart-panel">${history(historyExpired ? [] : t.history)}</div>`;
   return page('throttle', data, ctx, body);
 }
 
