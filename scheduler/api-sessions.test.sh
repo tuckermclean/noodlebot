@@ -9,7 +9,19 @@ tmp=$(mktemp -d) && [ -d "$tmp" ] || exit 1
 . "$src/testdata/lib/api-common.sh"
 . "$src/testdata/lib/api-setup.sh"
 up=0
-if start_server; then up=1; else fail "the server did not start: $(head -c 200 "$tmp/api.out")"; fi
+# W11 request clock: Python loads this only for the fixture API process.
+w11=$tmp/usage-W11
+mkdir -p "$w11"
+printf '%s\n' 1794222000 >"$w11/now"
+cat >"$w11/sitecustomize.py" <<'PYTHON'
+from pathlib import Path
+import time
+
+clock = Path(__file__).with_name("now")
+
+time.time = lambda: float(clock.read_text())
+PYTHON
+if PYTHONPATH="$w11" start_server; then up=1; else fail "the server did not start: $(head -c 200 "$tmp/api.out")"; fi
 record_all
 # ================= P01-AC-5: sessions =================
 # S3 contract (fields named once here; the schema "sessions" declares them; read from the loop's session files, never from gh):
@@ -127,11 +139,75 @@ rm -rf "$a/pr/16" "$a/issue/20"
 #    An issue that issues.json lists as labelled false (the owner did not label it) and that has no folder is not listed.
 set_usage open
 get P01-AC-6 /v1/throttle throttle
-chk P01-AC-6 "/v1/throttle gives both windows, the projection, hold and reason (open)" "d['five_hour'] == {'utilization': 0.12, 'resets_at': 1794236400, 'status': 'allowed'} and d['seven_day'] == {'utilization': 0.3, 'resets_at': 1794441600, 'status': 'allowed'} and d['projected_5h'] == 0.3 and d['hold'] is False and d['reason'] == '' and d['updated'] == 1794222000"
+chk P01-AC-6 "/v1/throttle gives both windows, the projection, hold and reason (open)" "d['five_hour'] == {'utilization': 0.12, 'resets_at': 1794236400, 'status': 'allowed', 'observed_at': None} and d['seven_day'] == {'utilization': 0.3, 'resets_at': 1794441600, 'status': 'allowed', 'observed_at': None} and d['projected_5h'] == 0.3 and d['hold'] is False and d['reason'] == '' and d['updated'] == 1794222000"
 chk P01-AC-6 "/v1/throttle carries the mtime of usage.json" "abs(d['modified'] - $(mt "$data/state/usage.json")) <= 1"
 set_usage holding
 get P01-AC-6 /v1/throttle throttle
 chk P01-AC-6 "/v1/throttle follows usage.json while it holds: utilization, projection, hold and reason" "d['five_hour']['utilization'] == 0.93 and d['seven_day']['utilization'] == 0.4 and d['projected_5h'] == 1.7 and d['hold'] is True and d['reason'] == '5-hour window projected to 170% before its reset' and abs(d['modified'] - $(mt "$data/state/usage.json")) <= 1"
+
+# W11-AC-3: get checks version 1 and the schema on every throttle response.
+# The validator permits undeclared keys, so also check the schema describes observed_at.
+req GET /v1/schema/throttle
+chk W11-AC-3 'both windows declare a nullable observation timestamp in the v1 schema' \
+	"all(set(d['properties'][name]['properties']['observed_at']['type']) in ({'integer', 'null'}, {'number', 'null'}) for name in ('five_hour', 'seven_day'))"
+
+cat >"$w11/current.json" <<'EOF'
+{
+  "updated": 1794221990,
+  "windows": {
+    "five_hour": {"utilization": 0, "resetsAt": 1794222600, "status": "allowed", "observed": 1794221400},
+    "seven_day": {"utilization": 0.48, "resetsAt": 1794441600, "status": "allowed_warning", "observed": 1794221100}
+  },
+  "projected5h": 0.25,
+  "hold": true,
+  "reason": "recorded fixture hold"
+}
+EOF
+set_usage W11/current
+get W11-AC-3 /v1/throttle throttle
+chk W11-AC-3 'measured 0% keeps its status, reset, observation and current projection' \
+	"d['five_hour'] == {'utilization': 0, 'resets_at': 1794222600, 'status': 'allowed', 'observed_at': 1794221400} and d['five_hour']['utilization'] is not False and d['projected_5h'] == 0.25"
+
+# Advance the request clock without touching usage.json.
+printf '%s\n' 1794222600 >"$w11/next-now"
+mv "$w11/next-now" "$w11/now"
+get W11-AC-3 /v1/throttle throttle
+chk W11-AC-3 'at reset, utilization and status are null while observation and reset stay' \
+	"d['five_hour'] == {'utilization': None, 'resets_at': 1794222600, 'status': None, 'observed_at': 1794221400}"
+chk W11-AC-3 'the projection expires and the recorded hold and reason stay' \
+	"d['projected_5h'] is None and d['hold'] is True and d['reason'] == 'recorded fixture hold'"
+chk W11-AC-3 'the current weekly window keeps its own observation, value, status and reset' \
+	"d['seven_day'] == {'utilization': 0.48, 'resets_at': 1794441600, 'status': 'allowed_warning', 'observed_at': 1794221100}"
+
+cat >"$w11/missing.json" <<'EOF'
+{
+  "windows": {"five_hour": {"resetsAt": 1794236400, "status": "allowed"}},
+  "projected5h": 0.25
+}
+EOF
+set_usage W11/missing
+get W11-AC-3 /v1/throttle throttle
+chk W11-AC-3 'a future reset without a reading has null utilization, observation and projection' \
+	"d['five_hour']['utilization'] is None and d['five_hour']['observed_at'] is None and d['projected_5h'] is None"
+chk W11-AC-3 'a missing weekly entry has null utilization and observation' \
+	"d['seven_day']['utilization'] is None and d['seven_day']['observed_at'] is None"
+
+cat >"$w11/legacy.json" <<'EOF'
+{
+  "windows": {
+    "five_hour": {"utilization": 0.1, "resetsAt": 1794236400, "status": "allowed"},
+    "seven_day": {"utilization": 0.8, "resetsAt": 1794222500, "status": "rejected", "observed": 1794221500}
+  }
+}
+EOF
+set_usage W11/legacy
+get W11-AC-3 /v1/throttle throttle
+chk W11-AC-3 'a current legacy reading has null observation and no invented projection' \
+	"d['five_hour']['utilization'] == 0.1 and d['five_hour']['observed_at'] is None and d['projected_5h'] is None"
+chk W11-AC-3 'an expired weekly reading also keeps just its observation and reset' \
+	"d['seven_day'] == {'utilization': None, 'resets_at': 1794222500, 'status': None, 'observed_at': 1794221500}"
+printf '%s\n' 1794222000 >"$w11/now"
+
 set_usage open
 err P01-AC-6 POST /v1/throttle 405
 

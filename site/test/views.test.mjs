@@ -35,6 +35,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadFixture } from './helper.mjs';
+import { all, by, parse } from './dom.mjs';
 
 const MIN = 60000;
 const text = (html) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
@@ -187,6 +188,83 @@ test('W03-AC-5 the throttle view shows both windows with utilization and reset t
   const hm = (s) => new Date(s * 1000).toISOString().slice(11, 16);
   assert.ok(labels.some((l) => l.includes(hm(thr.history[0].t))), 'the axis labels the first time');
   assert.ok(labels.some((l) => l.includes(hm(thr.history.at(-1).t))), 'the axis labels the last time');
+});
+
+// ---- W11-AC-4: re-render the same throttle snapshot across the five-hour reset.
+const w11Reset = 1700005000;
+
+async function w11Throttle() {
+  const { views, data, ctx } = await setup();
+  data.files['throttle.json'] = {
+    held: false,
+    windows: [
+      { name: 'five_hour', utilization: 0.62, status: 'rejected', resets_at: w11Reset, observed_at: 1700000400 },
+      { name: 'seven_day', utilization: 0.31, status: 'allowed_warning', resets_at: 1700400000, observed_at: 1700004600 },
+    ],
+    history: [{ t: 1700000400, u: 0.58 }, { t: 1700004600, u: 0.62 }],
+  };
+  return { data, render: (now) => parse(views.renderThrottle(data, { ...ctx, now })) };
+}
+
+function w11Window(root, name) {
+  const windows = by(root, 'data-window', name);
+  assert.equal(windows.length, 1, `one window for ${name}`);
+  return windows[0];
+}
+const w11Meters = (el) => all(el, (e) => e.tag === 'meter' || e.attrs.role === 'meter');
+
+test('W11-AC-4 a current five-hour window shows its reading and observation', async () => {
+  const { render } = await w11Throttle();
+  const win = w11Window(render(w11Reset * 1000 - MIN), 'five_hour');
+  assert.match(win.text, /62%/);
+  assert.equal(w11Meters(win).length, 1);
+  assert.match(win.text, /2023-11-14 23:36 UTC/);
+  assert.match(win.text, /resets in 1 min/);
+  assert.match(win.text, /\brejected\b/);
+  assert.match(win.text, /2023-11-14 22:20 UTC/, 'time of the five-hour observation');
+});
+
+for (const snapshot of ['cached', 'already expired']) {
+  test(`W11-AC-4 the ${snapshot} five-hour window shows Unknown and its observation at reset`, async () => {
+    const { data, render } = await w11Throttle();
+    if (snapshot === 'already expired') {
+      Object.assign(data.files['throttle.json'].windows[0], { utilization: null, status: null });
+      data.files['throttle.json'].history = [];
+    } else {
+      assert.match(w11Window(render(w11Reset * 1000 - 1), 'five_hour').text, /62%/);
+    }
+    const win = w11Window(render(w11Reset * 1000), 'five_hour');
+    assert.match(win.text, /\bUnknown\b/);
+    assert.match(win.text, /2023-11-14 22:20 UTC/);
+    assert.equal(w11Meters(win).length, 0);
+    assert.doesNotMatch(win.text, /%|\brejected\b|resets in/);
+  });
+}
+
+test('W11-AC-4 the cached current history chart clears exactly at reset', async () => {
+  const { render } = await w11Throttle();
+  assert.equal(all(render(w11Reset * 1000 - 1), (e) => e.tag === 'polyline').length, 1);
+  assert.equal(all(render(w11Reset * 1000), (e) => e.tag === 'polyline' || e.tag === 'polygon').length, 0);
+});
+
+test('W11-AC-4 the weekly window stays current when the five-hour window resets', async () => {
+  const { render } = await w11Throttle();
+  const win = w11Window(render(w11Reset * 1000), 'seven_day');
+  assert.match(win.text, /31%/);
+  assert.equal(w11Meters(win).length, 1);
+  assert.match(win.text, /2023-11-19 13:20 UTC/);
+  assert.match(win.text, /resets in/);
+  assert.match(win.text, /\ballowed_warning\b/);
+  assert.match(win.text, /2023-11-14 23:30 UTC/, 'time of the weekly observation');
+});
+
+test('W11-AC-4 the weekly window also expires at its own reset', async () => {
+  const { render } = await w11Throttle();
+  const win = w11Window(render(1700400000 * 1000), 'seven_day');
+  assert.match(win.text, /\bUnknown\b/);
+  assert.match(win.text, /2023-11-14 23:30 UTC/);
+  assert.equal(w11Meters(win).length, 0);
+  assert.doesNotMatch(win.text, /%|\ballowed_warning\b|resets in/);
 });
 
 test('W03-AC-5 the throttle view says open, without a hold reason, when the throttle does not hold', async () => {
