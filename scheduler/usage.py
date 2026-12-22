@@ -396,6 +396,8 @@ def refresh_codex_quota(root, now):
     fd = codex_quota_lock(root)
     try:
         cached = read_codex_quota(root)
+        if now is None:   # Measure real attempts after waiting for the previous reader.
+            now = time.time()
         attempted = cached["attempted"]
         if attempted is not None and now - attempted <= CODEX_QUOTA_REFRESH:
             return cached

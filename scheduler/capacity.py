@@ -281,13 +281,15 @@ def values(en):
     claims = en.get("claims", {})
     if not isinstance(claims, dict):
         raise ValueError("claims")
-    for cl in claims.values():
+    for key, cl in claims.items():
         if not isinstance(cl, dict) or number(cl.get("time")) is None or number(cl.get("reserve")) is None \
                 or cl["reserve"] < 0:
             raise ValueError("claim")
         h = cl.get("holder")
         if h is not None and not (isinstance(h, dict) and isinstance(h.get("pid"), int) and isinstance(h.get("start"), int)):
             raise ValueError("holder")
+        if h is not None and "launch" in h and h["launch"] != os.path.join(key, "session.pid.%d" % h["pid"]):
+            raise ValueError("launch")
     ended = en.get("ended", [])
     if not isinstance(ended, list) or any(not isinstance(e, dict) or number(e.get("reserve")) is None
                                           or e["reserve"] < 0 or number(e.get("time")) is None for e in ended):
@@ -481,6 +483,17 @@ def accounting(state, fd):
            "lost": "is missing after its initialization marker was written", "bad": "is unreadable or corrupt"}.get(st)
     if st == "ok" and fd is None:
         why = "cannot be written (its state folder cannot be locked)"
+    if st == "ok" and fd is not None:
+        # A dead loop with its PID file still staged never handed the claim to
+        # a session. Release that reservation, including metered exposure.
+        # A published or paused session keeps its claim for settlement.
+        for en in led["profiles"].values():
+            claims = en.get("claims", {})
+            for key, cl in list(claims.items()):
+                h = cl.get("holder") or {}
+                if "launch" in h and proc_start(h["pid"]) != h["start"] and os.path.isfile(h["launch"]) \
+                        and not os.path.lexists(os.path.join(key, "session.pid")):
+                    del claims[key]
     return led, st == "ok" and fd is not None, why
 
 
@@ -509,11 +522,10 @@ def proc_start(pid):
 
 
 def held(cl):
-    """True while the claim's holder runs: the process select named with --holder (a loop that runs a probe or a pickup
-    run in the foreground, T06-AC-14), the same pid with the same start time."""
+    """A foreground holder runs until release. A replacement's loop holds only until it publishes session.pid."""
     h = cl.get("holder")
     return isinstance(h, dict) and isinstance(h.get("pid"), int) and isinstance(h.get("start"), int) \
-        and proc_start(h["pid"]) == h["start"]
+        and proc_start(h["pid"]) == h["start"] and ("launch" not in h or os.path.exists(h["launch"]))
 
 
 def profile_of(d):
@@ -577,8 +589,9 @@ def live_count(state, name, claims, key=None, candidate=None):
             d = folder(os.path.dirname(pidf))
             if d != skip and profile_of(d) == name and live_pid(pidf) and not unfinished_role(d):
                 found.add(d)
+    # Test the holder first: session.pid may appear between the two checks.
     found.update(folder(k) for k, cl in claims.items()
-                 if folder(k) != skip and (live_pid(os.path.join(k, "session.pid")) or held(cl))
+                 if folder(k) != skip and (held(cl) or live_pid(os.path.join(k, "session.pid")))
                  and not unfinished_role(folder(k)))
     if candidate:
         # Only this selection gets the slot. Pending claims and all spending still count.
@@ -800,7 +813,16 @@ def select(a, c, writable, state):
     if usage is None and names:   # said once for the selection, naming every profile it tries (T06-AC-4)
         say("capacity: %s: no usage window is read (usage.py: %s)" % (",".join(names), USAGE_ERR))
     refused, chosen, budget_refused = [], None, []
-    candidate = os.environ.get("NOODLEBOT_REPLACE") if writable and a.priority and a.holder is None else None
+    candidate = os.environ.get("NOODLEBOT_REPLACE") if a.priority and a.holder is None else None
+    launcher = None
+    if candidate:
+        # Both direct and routed starts name the loop, not the short-lived selector or router.
+        owner, _, candidate = candidate.partition(" ")
+        start = proc_start(int(owner)) if owner.isdigit() else None
+        staged = os.path.join(a.claim, "session.pid." + owner)
+        if not writable or start is None or not os.path.isfile(staged):
+            return "none: cannot reserve the replacement slot"
+        launcher = {"pid": int(owner), "start": start, "launch": staged}
     for name in names:
         fields, why, reserve = view(name, c, a.claim, a.priority, candidate)
         quota = fields["quota_reading"]
@@ -832,6 +854,8 @@ def select(a, c, writable, state):
             start = proc_start(a.holder) if a.holder is not None else None
             if start is not None:   # counts as running while its holder runs (T06-AC-14)
                 cl["holder"] = {"pid": a.holder, "start": start}
+            elif launcher:
+                cl["holder"] = launcher
             claims = c.led["profiles"].setdefault(name, {}).setdefault("claims", {})
             previous = claims.get(a.claim)
             claims[a.claim] = cl
@@ -983,7 +1007,7 @@ def run(a, now, state, fixed_now=None):
     if codex_profiles and usage is not None:
         if a.command == "select":
             try:
-                usage.refresh_codex_quota(state, now)
+                usage.refresh_codex_quota(state, fixed_now)
             except Exception:
                 say("capacity: Codex quota refresh or cache failed; no usable five-hour headroom")
     # A selecting process takes the per-login quota lock before the shared ledger lock.
