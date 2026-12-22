@@ -309,6 +309,50 @@ dt=$dt_main
 q "C04-AC-4 fractional UTC timestamp: the attempt counts on local March 10" fractional "$W" "$IMP" "$H" attempts.1 '{"green":0,"total":1,"rate":0}'
 q "C04-AC-4 fractional UTC timestamp: the attempt is absent on local March 9" fractional_previous "$W" "$IMP" "$H" attempts.1.total absent
 
+# C03 keeps the outcome and attempt number when no dispatch matches, with all dispatch figures null.
+history_dt=$tmp/history
+mkdir -p "$history_dt/state/widgets" || exit 1
+cat >"$history_dt/state/widgets/role-runs.jsonl" <<'JSONL'
+{"kind":"run","node":"X1","slice":1,"role":"implementer","attempt":1,"review":null,"label":"X1 s1 implementer a1","model_asked":"claude-haiku-5-5","effort_asked":null,"outcome":"gate_failed","findings":null,"repo":"acme/widgets","session":"history","dispatch":null,"matched":false,"model":null,"models":null,"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"cost_usd":null,"started":null,"wall_s":null}
+{"kind":"run","node":"X1","slice":1,"role":"implementer","attempt":2,"outcome":"green","matched":true,"model":"claude-sonnet-5-5","cost_usd":0.25,"started":"2026-03-11T12:00:00Z"}
+{"kind":"slice","node":"X1","slice":1,"outcome":"passed","passed_at":2,"repo":"acme/widgets","session":"history","cost_usd":null,"runs_unknown":1}
+{"kind":"run","node":"X1","slice":2,"role":"implementer","attempt":1,"outcome":"gate_failed","matched":true,"model":"claude-haiku-5-5","cost_usd":0.25,"started":"2026-03-10T12:00:00Z"}
+{"kind":"run","node":"X1","slice":2,"role":"implementer","attempt":3,"outcome":"gate_failed","matched":true,"model":"claude-opus-5-5","cost_usd":0.25,"started":"2026-03-11T12:00:00Z"}
+{"kind":"run","node":"X1","slice":2,"role":"implementer","attempt":4,"review":null,"label":"X1 s2 implementer a4","model_asked":"claude-opus-5-5","effort_asked":null,"outcome":"gate_failed","findings":null,"repo":"acme/widgets","session":"history","dispatch":null,"matched":false,"model":null,"models":null,"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"cost_usd":null,"started":null,"wall_s":null}
+{"kind":"slice","node":"X1","slice":2,"outcome":"stopped","passed_at":null,"repo":"acme/widgets","session":"history","cost_usd":null,"runs_unknown":1}
+JSONL
+dt_main=$dt; dt=$history_dt
+run history --repo "$W" --since 2026-03-11 --until 2026-03-11 --json
+run history_previous --repo "$W" --since 2026-03-10 --until 2026-03-10 --json
+dt=$dt_main
+q "C04-AC-2 C04-AC-4 the passed slice belongs to unknown after an unmatched first attempt" history "$W" "$IMP" unknown cost.passed 1
+q "C04-AC-2 C04-AC-4 Sonnet gets the dated pass but no slice with an unmatched first attempt" history "$W" "$IMP" "$S" slices.count 0
+q "C04-AC-2 C04-AC-4 the last dated run's day includes the stopped Haiku slice as having reached attempt 4" \
+	history "$W" "$IMP" "$H" slices '{"count":1,"reached_4":{"count":1,"rate":1},"stopped":{"count":1,"rate":1}}'
+q "C04-AC-4 the stopped slice is absent on its first dated run's day" history_previous "$W" "$IMP" all slices.count 0
+q "C04-AC-1 C04-AC-4 the dated Sonnet second attempt is green" history "$W" "$IMP" "$S" attempts.2 '{"green":1,"total":1,"rate":1}'
+q "C04-AC-1 C04-AC-4 the unmatched first attempt is excluded from attempt counts" history "$W" "$IMP" all attempts.1.total 0
+q "C04-AC-1 C04-AC-4 the unmatched fourth attempt is excluded from attempt counts" history "$W" "$IMP" all attempts.4.total 0
+q "C04-AC-2 C04-AC-4 only dated attempts contribute to outcomes" history "$W" "$IMP" all outcomes '{"gate_failed":1,"green":1}'
+q "C04-AC-5 both unmatched timestamps are counted as skipped lines" history - - - skipped.lines 2
+
+# The middle record has valid JSON syntax with a byte that cannot appear in UTF-8 inside its model string.
+bytes_dt=$tmp/invalid-utf8
+mkdir -p "$bytes_dt/state/widgets" || exit 1
+{
+	printf '%s\n' '{"kind":"run","node":"X2","slice":1,"role":"implementer","attempt":1,"outcome":"green","model":"claude-haiku-5-5","started":"2026-03-11T12:00:00Z"}'
+	printf '%s\377%s\n' '{"kind":"run","node":"X2","slice":2,"role":"implementer","attempt":1,"outcome":"green","model":"claude-' '","started":"2026-03-11T12:01:00Z"}'
+	printf '%s\n' '{"kind":"run","node":"X2","slice":3,"role":"implementer","attempt":1,"outcome":"gate_failed","model":"claude-sonnet-5-5","started":"2026-03-11T12:02:00Z"}'
+} >"$bytes_dt/state/widgets/role-runs.jsonl"
+dt_main=$dt; dt=$bytes_dt
+run invalid_utf8 --repo "$W" --since 2026-03-11 --until 2026-03-11 --json
+dt=$dt_main
+ck "C04-AC-5 an invalid UTF-8 record does not stop the command" rc_is invalid_utf8 0
+q "C04-AC-5 the invalid UTF-8 record alone is skipped" invalid_utf8 - - - skipped '{"ledgers":[],"lines":1}'
+q "C04-AC-5 the valid run before the invalid UTF-8 record survives" invalid_utf8 "$W" "$IMP" "$H" attempts.1.total 1
+q "C04-AC-5 the valid run after the invalid UTF-8 record survives" invalid_utf8 "$W" "$IMP" "$S" attempts.1.total 1
+q "C04-AC-5 only the two valid runs enter the figures" invalid_utf8 "$W" "$IMP" all attempts.1 '{"green":1,"total":2,"rate":0.5}'
+
 # -- AC-5: skips, the exit 2s, the default range --
 q "C04-AC-5 a directory at a ledger's path: the repository is in skipped.ledgers" main - - - skipped.ledgers '["acme/gadgets"]'
 q "C04-AC-5 a malformed line and a line with no start time are counted in skipped.lines" main - - - skipped.lines 2
