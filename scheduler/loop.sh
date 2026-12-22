@@ -405,7 +405,7 @@ fi
 implicit_codex=0
 if [ "${#sp_list[@]}" -gt 0 ]; then cap_order=$(IFS=,; echo "${sp_list[*]}"); else
 	cap_order=${SCHED_PROFILE:-}
-	if [ -z "$cap_order" ] && [ "${SCHED_HARNESS:-}" = codex ] && [ -f "$here/capacity.py" ]; then cap_order=codex implicit_codex=1; fi
+	if [ -z "$cap_order" ] && [ "${SCHED_HARNESS:-}" = codex ] && { [ -f "$here/capacity.py" ] || [ "${SCHED_THROTTLE:-1}" = 1 ]; }; then cap_order=codex implicit_codex=1; fi
 fi
 # The selected inference profile (S18, S26): harness.py profile prints it (SCHED_PROFILE; codex when SCHED_HARNESS=codex alone selects it; else
 # the built-in anthropic). With SCHED_PROFILE alone the preflight above refused an unknown or credential-less one (exit 2). With SCHED_PROFILES and
@@ -683,7 +683,7 @@ roles_ok=$roles_on roles_why=''   # S28: roles_check's answer for each tick (1 u
 # roles_lack (S28): 1 when a profile of the order has a harness without roles (SCHED_PROFILE=<it> harness.py roles, asked once here, as
 # harness.py's selection resolves it): only then does roles_check make its selections, so a loop of profiles that all have roles is unchanged.
 roles_lack=0
-if [ "$roles_on" = 1 ] && [ -n "$cap_order" ]; then
+if [ "$roles_on" = 1 ] && [ -n "$cap_order" ] && [ "$implicit_codex" != 1 ]; then
 	for p in ${cap_order//,/ }; do SCHED_PROFILE=$p python3 -I -B "$nb/scheduler/harness.py" roles >/dev/null 2>&1 || roles_lack=1; done
 fi
 [ "$roles_on" = 1 ] || say "harness $hname lacks roles: node builds, updates and feedback off"
@@ -1083,6 +1083,18 @@ cap_sel_in() {
 }
 # cap_release <claim key> <profile>: the claim and its reservation are dropped (nothing started).
 cap_release() { capacity release --profile "$2" --claim "$1"; }
+# quota_context_record <unit dir> <profile>: keep a hashed login marker beside each Codex session attempt so usage readings
+# from a shared session log can be attributed to the login that produced them. A failed marker write is logged and survived.
+quota_context_record() {
+	local d=$1 p=$2 backend context
+	[ -n "$p" ] || return 0
+	backend=$(SCHED_PROFILE=$p python3 -I -B "$here/harness.py" name 2>/dev/null) || return 0
+	[ "$backend" = codex ] || return 0
+	context=$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import usage; print(usage.codex_quota_context())' "$here" 2>/dev/null) || context=''
+	[[ $context =~ ^[a-f0-9]{64}$ ]] || return 0
+	printf '%s %s\n' "$(date +%s)" "$context" >>"$d/codex-quota-contexts" 2>/dev/null ||
+		say "could not record Codex quota context for $(task_name "$d")"
+}
 # pol_held <unit dir> <profile> <role> <text>: S7 (S23-AC-7, T06-AC-14): a unit's start or resume under <profile> is held while the owner's policy
 # file is not valid under it. One status line per change: pol_unit_said[<dir>] keeps the profile and the tier the line said last, and the line is
 # said again only when either changes (unset when the unit's check passes or its claim is not made). The line names the profile and the role's
@@ -1952,6 +1964,7 @@ resume_idle() {
 		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")   # S23: the session keeps its role
 		rsp=(); if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
 		role_env "$d" "$(route_kind "$d")"   # S33: and keeps the role words its start gives (role_env)
+		quota_context_record "$d" "$sp"
 		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
@@ -2033,6 +2046,7 @@ resume_paused() {
 		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")
 		rsp=(); if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
 		role_env "$d" "$(route_kind "$d")"   # S33: and keeps the role words its start gives (role_env)
+		quota_context_record "$d" "$sp"
 		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
@@ -2295,6 +2309,7 @@ launch() {
 	# 9>&-: the session must not hold the loop's lock.
 	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (role_env; rk is set only under route_on)
 	role_env "$2" "$rk"
+	quota_context_record "$2" "$lprof"
 	env ${lprof:+SCHED_PROFILE=$lprof} "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
 	pid=$! node=${3##* }
 	echo "$pid" >"$2/session.pid"
@@ -2389,7 +2404,7 @@ print("\t".join(str(r[k]) for k in ("id", "role", "rung", "guard")))' "$q/reques
 	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] && [[ $guard =~ ^(tester|implementer|reviewer)$ ]] ||
 		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role, rung and guard role"; return 1; }
 	pol=$d/models.json; [ -f "$pol" ] || pol=$HOME/.config/noodlebot/models.json
-	[ -z "$cap_order" ] || pa=(--pools "$cap_order")
+	[ -z "$cap_order" ] || [ "$implicit_codex" = 1 ] || pa=(--pools "$cap_order")
 	{ while read -r rr nm; do [ "$rr" = $((rung - 1)) ] && ex+=(--exclude-model "$nm"); done <"$q/refused"; } 2>/dev/null
 	while IFS= read -r nm; do [ -n "$nm" ] && ex+=(--exclude-model "$nm"); done < <(held_models)   # S33-AC-5: the models held by a refusal
 	router_call pick --policy "$pol" --catalog "$HOME/.config/noodlebot/catalog.json" --role "$role" --rung $((rung - 1)) \
@@ -2428,6 +2443,7 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 	unset "role_said[$q]"
 	rm -f "$q/session.rc"
 	role_put "$q/status" running
+	quota_context_record "$q" "$pool"
 	env SCHED_PROFILE=$pool SCHED_MODEL_ROLE= SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$q" "$(cat "$q/prompt.md" 2>/dev/null)" </dev/null 9>&- >"$q/session.jsonl" 2>"$q/session.stderr" &
 	echo "$!" >"$q/session.pid"
 	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n (role $role, rung $rung) started as $name ($model) on pool $pool"
@@ -2683,7 +2699,7 @@ role_tick() {
 			continue
 		fi
 		[ "$live" = 1 ] || { role_stop "$q" "$wt"; continue; }
-		[ "$route_on" = 1 ] && [ "$starthold" = 0 ] || continue
+		[ "$route_on" = 1 ] && { [ "$starthold" = 0 ] || { [ "$implicit_codex" = 1 ] && [ "$throttled" = 1 ] && [ "$dhold" = 0 ]; }; } || continue
 		case ${d%/*} in
 		*/node) role_serve "$q" "$d" "node/$id" "$wt" ;;
 		*/pr) role_serve "$q" "$d" "pr/$id" "$wt" ;;
@@ -4306,7 +4322,7 @@ catalog_check() {
 }
 
 tick_run() {
-	local f dout dline drc throttle_note=''
+	local f dout dline drc
 	fb_ok=0 nt_paused=0   # T09: one pause a tick
 	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
 	policy_check   # S23: before any start of this tick
@@ -4440,8 +4456,7 @@ tick_run() {
 		site_usage=$usage
 		if [[ $usage == hold:* ]]; then
 			if [ "$throttled" != 1 ]; then
-				if [ "$implicit_codex" = 1 ]; then throttle_note="$saw; throttle engaged, no new sessions: ${usage#hold: }"
-				else say "$saw; throttle engaged, no new sessions: ${usage#hold: }"; fi
+				say "$saw; throttle engaged, no new sessions: ${usage#hold: }"
 			fi
 			throttled=1
 		elif [ "$throttled" = 1 ]; then
@@ -4459,7 +4474,7 @@ tick_run() {
 	local wlist=(); local -A wspec=() wdir=() fbnew=()   # the start queue's waiting units (want); PRs with new feedback
 	resume_idle "$saw"
 	# with the queue on, the start hold does not stop units waiting: it only stops the asking
-	full() { { [ "$starthold" = 1 ] && [ "$ramp" != 1 ]; } || { [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; }; }
+	full() { { [ "$starthold" = 1 ] && [ "$ramp" != 1 ] && { [ "$implicit_codex" != 1 ] || [ "$route_on" != 1 ] || [ "$dhold" = 1 ]; }; } || { [ "$cap" -gt 0 ] && [ "${#live[@]}" -ge "$cap" ]; }; }
 
 	# Issues the owner labelled `noodlebot`: one triage at a time, alongside the nodes.
 	local n inext_failed=0
@@ -4478,7 +4493,6 @@ tick_run() {
 			else start_triage "$n" "$saw" && live+=("$pid $n") && triaging=$n; fi
 		else inext_failed=1; fi
 	fi
-	[ -z "$throttle_note" ] || say "$throttle_note"   # implicit Codex's first hold follows the current issue list
 	# A bot's spec PR that needs an update: one session at a time, sharing the triage's slot. A bot's node PR
 	# that needs one does not take the slot: it counts toward SCHED_MAX like a node session.
 	local un ub um uh ui ulist

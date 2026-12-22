@@ -77,7 +77,33 @@ def observation(t, mtime):
     return mtime
 
 
-def readings(root, now):
+def quota_context_marks(d):
+    """The dated, non-reversible Codex login contexts recorded for a session's attempts."""
+    out = []
+    try:
+        with open(os.path.join(d, "codex-quota-contexts"), encoding="utf-8") as stream:
+            for line in stream:
+                fields = line.split()
+                if len(fields) == 2:
+                    when, context = _quota_number(fields[0]), fields[1]
+                    if when is not None and len(context) == 64 and all(c in "0123456789abcdef" for c in context):
+                        out.append((when, context))
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def context_at(marks, observed):
+    """The last recorded Codex login context at or before one normalized event observation."""
+    context = None
+    for when, value in marks:
+        if when > observed:
+            break
+        context = value
+    return context
+
+
+def readings(root, now, quota_context=None):
     """{profile: {window: {"resetsAt", "utilization", "status", "observed"}}} from the sessions' usage events. Each
     reading is attributed to the attempt whose `start` event is the latest at or before it in its log (the event's
     profile), else to the session's profile file, else anthropic (S18-AC-10)."""
@@ -91,13 +117,20 @@ def readings(root, now):
             evs = harness.events(d, write=False, types={"usage", "start"})
         except Exception:
             continue
+        try:
+            codex_log = harness.state_backend(d).NAME == "codex"
+        except Exception:
+            continue
+        marks = quota_context_marks(d) if quota_context is not None and codex_log else []
         prof, seen = profile_file(d), {}
         for e in evs:
             if e.get("type") == "start":
                 prof = e.get("profile") or prof   # this attempt's profile, as the backend recorded it
             elif e.get("type") == "usage" and not e.get("info_bad"):
-                wins = seen.setdefault(e.get("profile") or prof, {})
                 obs = observation(e.get("t"), m)
+                if quota_context is not None and codex_log and context_at(marks, obs) != quota_context:
+                    continue
+                wins = seen.setdefault(e.get("profile") or prof, {})
                 for name, w in (e.get("windows") or {}).items():
                     r = reading_of(w, obs)
                     if r is not None:
@@ -215,7 +248,7 @@ def holds(win, samples, now, lim5, margin7, pace7):
         u = five["utilization"]
         proj = projection(five, samples, now)
         why.append("5-hour %.0f%%, projected %.0f%% at its reset" % (u * 100, proj * 100))
-        if proj >= lim5:
+        if proj > lim5:
             soft.append("5-hour window projected to reach %.0f%% before it resets (limit %.0f%%)" % (proj * 100, lim5 * 100))
     seven = win.get("seven_day")
     if seven and seven["resetsAt"] > now:

@@ -854,6 +854,9 @@ def profile_reasons(r, t):
         retained = [x for x in refuse if isinstance(x, str) and not x.startswith("cooldown until ")
                     and not x.startswith("Codex quota reading ")
                     and not x.startswith("Codex five-hour quota ")]
+        if r.get("quota_applies"):
+            retained = [x for x in retained if not x.startswith("5-hour window projected to reach ")
+                        and not x.startswith("7-day window ")]
         for x in retained + soft:
             if x not in why:
                 why.append(x)
@@ -912,7 +915,38 @@ def profile_text(r, t):
     return "; ".join(parts)
 
 
-def profile_list(state, t):
+def profile_context(r, context):
+    """A Codex profile row as retained for this reporting loop's login context."""
+    if not r.get("quota_applies") or context is None or r.get("quota_context") == context:
+        return r
+    row = dict(r)
+    contexts = r.get("quota_contexts")
+    history = contexts.get(context) if isinstance(contexts, dict) else None
+    if not isinstance(history, dict):
+        row.update(windows={}, samples5h=[], quota_reading={}, soft=[], hard=True, available=False)
+        return row
+    for key in ("windows", "samples5h", "quota_reading", "soft", "hard", "available"):
+        if key in history:
+            row[key] = history[key]
+        elif key in ("windows", "samples5h", "quota_reading", "soft"):
+            row[key] = {} if key in ("windows", "quota_reading") else []
+    row["quota_context"] = context
+    return row
+
+
+def report_quota_context():
+    """The hashed Codex login context of the loop that is rendering this status."""
+    try:
+        import usage
+        return usage.codex_quota_context()
+    except Exception:
+        return None
+
+
+_AUTO_QUOTA_CONTEXT = object()
+
+
+def profile_list(state, t, context=_AUTO_QUOTA_CONTEXT):
     """(name, text, reasons) for each profile of the capacity record beside usage.json, in name order: profile_text's text
     and profile_reasons' reasons (none: eligible). Nothing when the record is missing, unreadable or names no profile: the
     Usage section is then as it was (T06-AC-8). An entry that cannot be read is ineligible."""
@@ -921,8 +955,11 @@ def profile_list(state, t):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
     out = []
+    if context is _AUTO_QUOTA_CONTEXT:
+        context = report_quota_context()
     for n, r in items:
         try:
+            r = profile_context(r, context)
             out.append((n, profile_text(r, t), profile_reasons(r, t)))
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
             out.append((n, "unreadable record", ["unreadable record"]))
@@ -931,8 +968,9 @@ def profile_list(state, t):
 
 def profile_states(state, t=None):
     """(name, text) for each profile of the capacity record beside usage.json, in name order (T06-AC-8; see profile_list)."""
+    context = _AUTO_QUOTA_CONTEXT if t is None else None
     t = now().timestamp() if t is None else t
-    return [(n, text) for n, text, _ in profile_list(state, t)]
+    return [(n, text) for n, text, _ in profile_list(state, t, context)]
 
 
 def usd(x):

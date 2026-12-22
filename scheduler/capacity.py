@@ -303,12 +303,30 @@ def values(en):
     samples = en.get("samples5h", [])
     if not isinstance(samples, list):
         raise ValueError("samples5h")
+    quota_context = en.get("quota_context")
+    if quota_context is not None and not isinstance(quota_context, str):
+        raise ValueError("quota_context")
+    quota_contexts = en.get("quota_contexts", {})
+    if not isinstance(quota_contexts, dict):
+        raise ValueError("quota_contexts")
+    for context, history in quota_contexts.items():
+        if not isinstance(context, str) or not isinstance(history, dict):
+            raise ValueError("quota_contexts")
+        history_windows = history.get("windows", {})
+        history_samples = history.get("samples5h", [])
+        if not isinstance(history_windows, dict) or not isinstance(history_samples, list):
+            raise ValueError("quota_contexts")
+        for w in history_windows.values():
+            if not isinstance(w, dict) or number(w.get("resetsAt")) is None \
+                    or number(w.get("utilization")) is None:
+                raise ValueError("quota_contexts")
     return {"settled_usd": amt("settled_usd", 0.0), "unknown_usd": amt("unknown_usd", 0.0),
             "cooldown_until": amt("cooldown_until"), "provider_cap_usd": amt("provider_cap_usd"),
             "balance_usd": amt("balance_usd"), "balance_hold": hold, "windows": wins, "claims": claims,
             "ended": ended, "months": months,
             "samples": [s for s in samples if isinstance(s, list) and len(s) >= 3
-                        and all(number(x) is not None for x in s[:3])]}
+                        and all(number(x) is not None for x in s[:3])],
+            "quota_context": quota_context, "quota_contexts": quota_contexts}
 
 
 def month_of(now):
@@ -592,23 +610,35 @@ def view(name, c, key=None, priority=False):
         s, perr = settings(name), None
     except Bad as e:
         s, perr = None, str(e)
+    codex = codex_harness(name)
     wins = {w: dict(r) for w, r in v["windows"].items()}   # the stored windows stand when usage.py is unusable (T06-AC-4)
     samples, hard, soft = v["samples"], [], []   # kept as stored when usage.py is unusable; a rejected one still holds
-    context_changed = codex_harness(name) and v.get("quota_context") != c.quota_context
+    quota_contexts = dict(v["quota_contexts"])
+    context_changed = codex and v["quota_context"] != c.quota_context
     if context_changed:
-        wins, samples = {}, []
+        old_context = v["quota_context"]
+        if old_context:
+            previous = dict(quota_contexts.get(old_context, {}))
+            previous.update(windows=wins, samples5h=samples)
+            quota_contexts[old_context] = previous
+        saved = quota_contexts.get(c.quota_context, {}) if c.quota_context else {}
+        saved_windows = saved.get("windows") if isinstance(saved, dict) else None
+        saved_samples = saved.get("samples5h") if isinstance(saved, dict) else None
+        wins = {w: dict(r) for w, r in saved_windows.items()} if isinstance(saved_windows, dict) else {}
+        samples = ([s for s in saved_samples if isinstance(s, list) and len(s) >= 3
+                    and all(number(x) is not None for x in s[:3])] if isinstance(saved_samples, list) else [])
     if usage is not None:   # the readings merged into the stored windows, and the holds usage.py makes of them
-        readings = {} if context_changed else (c.readings.get(name) or {})
+        readings = c.readings.get(name) or {}
         for w, r in readings.items():
             # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
             if number(r["resetsAt"]) is not None and number(r["utilization"]) is not None:
                 usage.merge(wins, w, r)
-        quota_windows = c.quota.get("windows", {}) if codex_harness(name) and isinstance(c.quota, dict) else {}
+        quota_windows = c.quota.get("windows", {}) if codex and isinstance(c.quota, dict) else {}
         for w, r in quota_windows.items():
             if w in ("five_hour", "seven_day") and number(r.get("resetsAt")) is not None \
                     and number(r.get("utilization")) is not None:
                 usage.merge(wins, w, r)
-        samples = usage.window_samples(wins, v["samples"], c.now)
+        samples = usage.window_samples(wins, samples, c.now)
         hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
     else:   # no usable usage.py: no reading; a stored window rejected and not yet reset still holds (T06 Q4)
         # resetsAt is a finite number here: values() checks every stored window
@@ -620,7 +650,7 @@ def view(name, c, key=None, priority=False):
     if until is not None and until > c.now:
         hard.append("usage limit until %d" % until)
     quota = quota_facts(c, name)
-    if codex_harness(name) and c.quota_gate:
+    if codex and c.quota_gate:
         if quota["status"] == "missing":
             hard.append("Codex quota reading missing; no usable five-hour headroom")
         elif quota["status"] == "expired":
@@ -676,9 +706,16 @@ def view(name, c, key=None, priority=False):
               "reserved_usd": reserved, "unknown_usd": v["unknown_usd"], "exposure_usd": expo,
               "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
               "quota_reading": {k: value for k, value in quota.items() if k != "window"},
-              "quota_applies": codex_harness(name), "quota_gate": c.quota_gate, "quota_limit": c.lim5,
-              "quota_context": c.quota_context if codex_harness(name) else None,
+              "quota_applies": codex, "quota_gate": c.quota_gate, "quota_limit": c.lim5,
+              "quota_context": c.quota_context if codex else None,
               "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
+    if codex:
+        quota_contexts[c.quota_context] = {
+            "windows": {w: dict(r) for w, r in wins.items()}, "samples5h": list(samples),
+            "quota_reading": fields["quota_reading"], "soft": list(soft), "hard": bool(hard),
+            "available": cred and not hard and not cool_on,
+        } if c.quota_context else quota_contexts
+        fields["quota_contexts"] = quota_contexts
     return fields, refuse, (s["reserve"] if metered else 0.0)
 
 
@@ -713,6 +750,12 @@ def select(a, c, writable, state):
         if why:
             refused.append("%s: %s" % (name, "; ".join(why)))
             continue
+        if codex_harness(name):
+            revalidate(c)
+            fields, why, reserve = view(name, c, a.claim, a.priority)
+            if why:
+                refused.append("%s: %s" % (name, "; ".join(why)))
+                continue
         if not writable:   # a non-metered profile proceeds without the record
             chosen = name
             break
@@ -746,6 +789,20 @@ def select(a, c, writable, state):
     if chosen is not None:
         return chosen
     return "none: " + ("; ".join(refused) if refused else "no profile given")
+
+
+def revalidate(c):
+    """Refresh admission facts immediately before a Codex claim while the quota and ledger locks are held in that order."""
+    c.now = c.fixed_now if c.fixed_now is not None else time.time()
+    c.readings = usage.readings(c.state, c.now, c.quota_context) if usage is not None else {}
+    c.codex = codex_holds(c.state, c.now)
+    if c.quota_locked:
+        try:
+            c.quota = usage.read_codex_quota(c.state)
+        except Exception:
+            c.quota = None
+            say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
+    c.led, c.writable, c.acct = accounting(c.state, c.ledger_fd)
 
 
 def cooldown_of(name):
@@ -841,21 +898,36 @@ def run(a, now, state, fixed_now=None):
         [a.profile] if codex_harness(a.profile) else [])
     quota_gate = os.environ.get("SCHED_THROTTLE", "1") == "1"
     quota = None
+    quota_fd = None
+    quota_locked = False
     if codex_profiles and usage is not None:
         if a.command == "select":
             try:
                 usage.refresh_codex_quota(state, now)
             except Exception:
                 say("capacity: Codex quota refresh or cache failed; no usable five-hour headroom")
+    # A selecting process takes the per-login quota lock before the shared ledger lock.
+    # Refresh has finished above, outside the ledger lock; holding both here prevents a
+    # quota publication from crossing the final claim. Other ledger commands never take
+    # the quota lock, so the order cannot cycle.
+    if a.command == "select" and codex_profiles and quota_gate and usage is not None:
+        try:
+            quota_fd = usage.codex_quota_lock(state)
+            quota_locked = True
+        except Exception:
+            say("capacity: Codex quota lock failed; no usable five-hour headroom")
     fd = lock(state)
     try:
         # Re-read the clock and S27 events after waiting for the ledger lock. The quota app-server
         # refresh above is outside this lock, so the final admission uses the facts current now.
         decision_now = fixed_now if fixed_now is not None else time.time()
-        readings = usage.readings(state, decision_now) if usage is not None else {}
+        quota_context = usage.codex_quota_context() if usage is not None else None
+        readings = usage.readings(state, decision_now, quota_context) if usage is not None else {}
         codex = codex_holds(state, decision_now)
         if codex_profiles and usage is not None:
             try:
+                if a.command == "select" and quota_gate and not quota_locked:
+                    raise OSError("quota lock unavailable")
                 quota = usage.read_codex_quota(state)   # atomic committed cache read; never waits for the app server
             except Exception:
                 say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
@@ -866,13 +938,16 @@ def run(a, now, state, fixed_now=None):
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
             pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err,
             quota=quota, quota_gate=quota_gate,
-            quota_context=usage.codex_quota_context() if usage is not None else None)
+            quota_context=quota_context, quota_locked=quota_locked, fixed_now=fixed_now,
+            ledger_fd=fd)
         if a.command == "select":
             return select(a, c, writable, state), 0
         return None, change(a, c, writable, state)
     finally:
         if fd is not None:
             os.close(fd)
+        if quota_fd is not None:
+            os.close(quota_fd)
 
 
 def finite_arg(s):
