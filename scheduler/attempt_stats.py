@@ -94,57 +94,92 @@ def ledger_path(root, repo):
     return os.path.join(root, "state", repo.split("/", 1)[1], "role-runs.jsonl")
 
 
-def ledger_entry(path):
-    """Identify the directory entry after resolving only its parent directories.
+def file_key(info):
+    """Identify an opened file version, including when a rename changes its link count."""
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
-    A final-component symlink is itself an entry C03 can replace atomically. Keep
-    that entry distinct from its target; aliases through directory symlinks still
-    converge on the same parent and basename. Do not normalize a path whose
-    original traversal fails (notably a broken symlink followed by ``..``).
-    """
+
+def ledger_location(path):
+    """Sample the file and its resolved entry, validating the exact input traversal."""
     try:
-        os.stat(path)
-        parent, name = os.path.split(path)
-        return os.path.join(os.path.realpath(parent or ".", strict=True), name)
+        key = file_key(os.stat(path))
+    except OSError:
+        return None, None
+    try:
+        target = os.path.realpath(path, strict=True)
+        if target == path or file_key(os.stat(target)) == key:
+            return target, key
     except OSError:
         pass
-    return path
+    return None, key
+
+
+def read_snapshot(path, target, key, snapshots):
+    """Get the opened version and its bytes, retrying once if the path changed targets."""
+    for retry in (True, False):
+        try:
+            ledger = open(path, "rb")
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        with ledger:
+            opened = file_key(os.fstat(ledger.fileno()))
+            after_target, after_key = ledger_location(path)
+            if after_key != opened and target != after_target and after_target is not None and retry:
+                # The first open raced with a symlink replacement. Sample the
+                # new destination separately from the old target.
+                target, key = after_target, after_key
+                continue
+            if after_key != opened and (target != after_target or key != opened):
+                after_target = None
+            raw = ledger.read() if opened not in snapshots else None
+        return opened, after_target, raw
 
 
 def open_ledgers(paths_by_repo, selected):
     """Read selected snapshots with one descriptor at a time; stat other ledgers."""
-    entries = {path: ledger_entry(path) for path in dict.fromkeys(paths_by_repo.values())}
-    by_entry = {}
+    by_path = {}
     for repo, path in paths_by_repo.items():
-        by_entry.setdefault(entries[path], []).append(repo)
+        by_path.setdefault(path, set()).add(repo)
 
     snapshots, owners, unreadable = {}, {}, set()
-    for aliases in by_entry.values():
-        requested = [repo for repo in aliases if repo in selected]
-        path = paths_by_repo[(requested or aliases)[0]]
-        try:
-            if requested:
-                # Open each distinct directory entry separately: a final-component
-                # symlink may have changed since ledger_entry() inspected it. fstat
-                # then joins stable symlinks and hard links by the snapshot actually
-                # opened, while the context bounds descriptors to one.
-                with open(path, "rb") as ledger:
-                    info = os.fstat(ledger.fileno())
-                    key = (info.st_dev, info.st_ino)
-                    owners.setdefault(key, set()).update(aliases)
-                    if key not in snapshots:
-                        snapshots[key] = parse_ledger(ledger.read().splitlines())
-            else:
-                info = os.stat(path)
-                key = (info.st_dev, info.st_ino)
-        except (FileNotFoundError, NotADirectoryError):
+    by_target = {}
+    # stats() places the requested repositories first, so stat-only aliases
+    # can be checked against the snapshots that were actually read.
+    for path, aliases in by_path.items():
+        requested = selected & aliases
+        target, key = ledger_location(path)
+        if target in by_target:
+            previous, source = by_target[target]
+            # A C03 rename can change the inode at the shared target, or replace
+            # a final symlink and change where either spelling leads. Verify
+            # both spellings still reach the entry before sharing its snapshot.
+            if ledger_location(source)[0] == ledger_location(path)[0] == target:
+                owners[previous].update(aliases)
+                continue
+            target, key = ledger_location(path)
+        if not requested:
+            if key in snapshots:
+                owners[key].update(aliases)
             continue
+
+        try:
+            snapshot = read_snapshot(path, target, key, snapshots)
         except OSError:
             unreadable.update(requested)
             continue
-        if not requested:
-            owners.setdefault(key, set()).update(aliases)
+        if snapshot is None:
+            continue
+        opened, after_target, raw = snapshot
+        if raw is not None:
+            snapshots[opened] = parse_ledger(raw.split(b"\n"))
+        owners.setdefault(opened, set()).update(aliases)
+        if after_target is not None:
+            by_target[after_target] = opened, path
     return snapshots, owners, unreadable
+
+
+def positive_integer(value):
+    return type(value) is int and value > 0
 
 
 def valid_record(obj):
@@ -152,12 +187,14 @@ def valid_record(obj):
     kind, outcome = obj.get("kind"), obj.get("outcome")
     if not isinstance(outcome, str) or not outcome:
         return False
+    node = obj.get("node")
+    has_node = isinstance(node, str) and bool(node)
     if kind == "node":
-        return isinstance(obj.get("node"), str) and bool(obj["node"])
+        return has_node and (outcome in ("passed", "stopped")
+                             or (outcome == "pr_opened" and positive_integer(obj.get("pr"))))
     if kind == "slice":
-        return (isinstance(obj.get("node"), str) and bool(obj["node"])
-                and type(obj.get("slice")) is int and obj["slice"] > 0
-                and outcome in ("passed", "stopped"))
+        return (has_node and positive_integer(obj.get("slice"))
+                and (outcome == "stopped" or (outcome == "passed" and positive_integer(obj.get("passed_at")))))
     if kind != "run":
         return False
     role = obj.get("role")
@@ -175,17 +212,14 @@ def valid_record(obj):
                 and isinstance(obj.get("dispatch"), str) and bool(obj["dispatch"])
                 and "label" in obj and (obj["label"] is None or isinstance(obj["label"], str))):
             return True
-    if not isinstance(obj.get("node"), str) or not obj["node"] or role not in ("tester", "implementer", "reviewer"):
-        return False
-    if role == "reviewer":
-        review = obj.get("review")
-        if review in ("fresh", "resolution"):
-            return ("slice" in obj and obj["slice"] is None
-                    and "attempt" in obj and obj["attempt"] is None)
-        return (review == "slice" and type(obj.get("slice")) is int and obj["slice"] > 0
-                and type(obj.get("attempt")) is int and obj["attempt"] > 0)
-    return (type(obj.get("slice")) is int and obj["slice"] > 0
-            and type(obj.get("attempt")) is int and obj["attempt"] > 0)
+    review = obj.get("review")
+    if role == "reviewer" and review in ("fresh", "resolution"):
+        return ("slice" in obj and obj["slice"] is None
+                and "attempt" in obj and obj["attempt"] is None
+                and (has_node or (review == "resolution" and "node" in obj and node is None
+                                  and positive_integer(obj.get("pr")))))
+    return (has_node and (role in ("tester", "implementer") or (role == "reviewer" and review == "slice"))
+            and positive_integer(obj.get("slice")) and positive_integer(obj.get("attempt")))
 
 
 def parse_ledger(lines):
