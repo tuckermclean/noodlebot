@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S23, S30 | S32, S35 | M |
+| now | S23, S30 | S32, S35, S47 | M |
 
 **Owns:** in `scheduler/models.py`, the version 2 format (role ladders over catalog tiers), its check against the
 catalog (`--catalog`) and the `rung` command; `scheduler/router.py` (new: `pick`, the candidates, their order, the claim
