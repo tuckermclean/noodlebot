@@ -21,6 +21,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 
 VERSION = 1
@@ -29,6 +30,11 @@ UNKNOWN = "unknown"
 UNRECORDED = "unrecorded"
 ATTEMPTS = (1, 2, 3, 4)
 FAIL_REASONS = ("gate_failed", "review_rejected", "abandoned")
+JUDGED_OUTCOMES = {
+    "tester": ("red_ok", "red_invalid"),
+    "implementer": ("green", "gate_failed", "review_rejected"),
+    "reviewer": ("approve", "request_changes", "test_spec_conflict"),
+}
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z")
 REPO = re.compile(r"[^/\s]+/[^/\s]+")  # The owner/name format accepted by role_runs.py.
@@ -100,48 +106,48 @@ def file_key(info):
 
 
 def ledger_location(path):
-    """Sample the final directory entry, its resolved destination and the file version."""
+    """Sample every replaceable ledger entry on the way to the file version."""
     for _ in range(2):
         try:
             # Verify the exact traversal first, even for paths containing "..".
             key = file_key(os.stat(path))
         except OSError:
-            return None, None, None
-        entry = None
+            return (), None
+        entries = []
+        current = path
         try:
-            parent, name = os.path.split(path)
-            directory = os.stat(parent or ".")
-            entry = directory.st_dev, directory.st_ino, name
-            target = os.path.realpath(path, strict=True)
-            if file_key(os.stat(target)) == key:
-                return entry, target, key
+            # Resolve only the parent at each hop. A relative link starts
+            # there, and C03 can rename over any link in this chain.
+            for _ in range(41):  # Linux follows up to 40 links.
+                parent, name = os.path.split(current)
+                parent = os.path.realpath(parent or ".", strict=True)
+                directory = os.stat(parent)
+                entries.append((directory.st_dev, directory.st_ino, name))
+                current = os.path.join(parent, name)
+                if not stat.S_ISLNK(os.lstat(current).st_mode):
+                    if file_key(os.stat(current)) == key == file_key(os.stat(path)):
+                        return tuple(entries), key
+                    break
+                current = os.path.join(parent, os.readlink(current))
         except OSError:
             pass
-        # A rename may land between the two stats without changing the
-        # target entry that the spelling reaches. Sample both again.
-    return entry, None, key
+        # A rename may have landed between the two samples.
+    return (), key
 
 
-def cached_snapshot(path, by_entry, by_target):
-    """Check for a shared entry before falling back to file identity."""
-    for _ in range(2):
-        entry, target, key = ledger_location(path)
-        # Directory aliases still share one entry when C03 renames over
-        # the final symlink itself, changing both destination and inode.
-        if entry in by_entry:
-            return by_entry[entry], target, key
-        if target not in by_target:
-            break
-        # Distinct entries may diverge. Verify that both still reach the
-        # same destination, even if the file at that destination changed.
-        previous, source = by_target[target]
-        if ledger_location(source)[1] == ledger_location(path)[1] == target:
-            by_entry[entry] = previous
-            return previous, target, key
-    return None, target, key
+def cached_snapshot(path, by_entry):
+    """Reuse a snapshot if both paths still go through a shared entry, even after a rename there."""
+    entries, key = ledger_location(path)
+    for entry in entries:
+        for previous, source in by_entry.get(entry, ()):
+            source_entries, _ = ledger_location(source)
+            entries, key = ledger_location(path)
+            if entry in source_entries and entry in entries:
+                return previous, entries, key
+    return None, entries, key
 
 
-def read_snapshot(path, target, snapshots):
+def read_snapshot(path, entries, snapshots):
     """Get the opened version and its bytes, retrying once if the path changed targets."""
     for retry in (True, False):
         try:
@@ -150,16 +156,16 @@ def read_snapshot(path, target, snapshots):
             return None
         with ledger:
             opened = file_key(os.fstat(ledger.fileno()))
-            entry, after_target, after_key = ledger_location(path)
-            if after_key != opened and target != after_target:
-                if after_target is not None and retry:
+            after_entries, after_key = ledger_location(path)
+            if after_key != opened and entries != after_entries:
+                if after_entries and retry:
                     # The first open raced with a symlink replacement. Sample
                     # the new destination separately from the old target.
-                    target = after_target
+                    entries = after_entries
                     continue
-                after_target = None
+                after_entries = ()
             raw = ledger.read() if opened not in snapshots else None
-        return opened, entry, after_target, raw
+        return opened, after_entries, raw
 
 
 def open_ledgers(paths_by_repo, selected):
@@ -169,37 +175,33 @@ def open_ledgers(paths_by_repo, selected):
         by_path.setdefault(path, set()).add(repo)
 
     snapshots, owners, unreadable = {}, {}, set()
-    by_entry, by_target, stat_only = {}, {}, {}
+    by_entry, stat_only = {}, {}
     for path, aliases in by_path.items():
         requested = selected & aliases
         if not requested:
             stat_only[path] = aliases
             continue
-        previous, target, _ = cached_snapshot(path, by_entry, by_target)
-        if previous is not None:
-            owners[previous].update(aliases)
-            continue
-        try:
-            snapshot = read_snapshot(path, target, snapshots)
-        except OSError:
-            unreadable.update(requested)
-            stat_only[path] = aliases
-            continue
-        if snapshot is None:
-            continue
-        opened, entry, after_target, raw = snapshot
-        if raw is not None:
-            snapshots[opened] = parse_ledger(raw.split(b"\n"))
+        opened, entries, _ = cached_snapshot(path, by_entry)
+        if opened is None:
+            try:
+                snapshot = read_snapshot(path, entries, snapshots)
+            except OSError:
+                unreadable.update(requested)
+                stat_only[path] = aliases
+                continue
+            if snapshot is None:
+                continue
+            opened, entries, raw = snapshot
+            if raw is not None:
+                snapshots[opened] = parse_ledger(raw.split(b"\n"))
         owners.setdefault(opened, set()).update(aliases)
-        if entry is not None:
-            by_entry[entry] = opened
-        if after_target is not None:
-            by_target[after_target] = opened, path
+        for entry in entries:
+            by_entry.setdefault(entry, []).append((opened, path))
 
     # A failed open or read can still identify an owner of a readable
     # snapshot. Recheck it like an unselected path in case it diverged.
     for path, aliases in stat_only.items():
-        previous, _, key = cached_snapshot(path, by_entry, by_target)
+        previous, _, key = cached_snapshot(path, by_entry)
         shared = previous if previous is not None else key
         if shared in snapshots:
             owners[shared].update(aliases)
@@ -240,13 +242,19 @@ def valid_record(obj):
                 and isinstance(obj.get("dispatch"), str) and bool(obj["dispatch"])
                 and "label" in obj and (obj["label"] is None or isinstance(obj["label"], str))):
             return True
+    if not isinstance(role, str) or role not in JUDGED_OUTCOMES:
+        return False
+    # An unjudged handoff can be abandoned in any role. Legacy runs
+    # can also have an ordinary slice key with an unrecorded outcome.
+    if outcome not in (UNRECORDED, "abandoned") and outcome not in JUDGED_OUTCOMES[role]:
+        return False
     review = obj.get("review")
     if role == "reviewer" and review in ("fresh", "resolution"):
         return ("slice" in obj and obj["slice"] is None
                 and "attempt" in obj and obj["attempt"] is None
                 and (has_node or (review == "resolution" and "node" in obj and node is None
                                   and positive_integer(obj.get("pr")))))
-    return (has_node and (role in ("tester", "implementer") or (role == "reviewer" and review == "slice"))
+    return (has_node and (review == "slice" if role == "reviewer" else review is None)
             and positive_integer(obj.get("slice")) and positive_integer(obj.get("attempt")))
 
 
