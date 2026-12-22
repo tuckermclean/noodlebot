@@ -405,7 +405,7 @@ fi
 implicit_codex=0
 if [ "${#sp_list[@]}" -gt 0 ]; then cap_order=$(IFS=,; echo "${sp_list[*]}"); else
 	cap_order=${SCHED_PROFILE:-}
-	if [ -z "$cap_order" ] && [ "${SCHED_HARNESS:-}" = codex ]; then cap_order=codex implicit_codex=1; fi
+	if [ -z "$cap_order" ] && [ "${SCHED_HARNESS:-}" = codex ] && [ -f "$here/capacity.py" ]; then cap_order=codex implicit_codex=1; fi
 fi
 # The selected inference profile (S18, S26): harness.py profile prints it (SCHED_PROFILE; codex when SCHED_HARNESS=codex alone selects it; else
 # the built-in anthropic). With SCHED_PROFILE alone the preflight above refused an unknown or credential-less one (exit 2). With SCHED_PROFILES and
