@@ -29,8 +29,7 @@
    "required": [
     "utilization",
     "resets_at",
-    "status",
-    "observed_at"
+    "status"
    ],
    "properties": {
     "utilization": {
@@ -61,8 +60,7 @@
    "required": [
     "utilization",
     "resets_at",
-    "status",
-    "observed_at"
+    "status"
    ],
    "properties": {
     "utilization": {
