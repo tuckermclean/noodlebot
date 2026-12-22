@@ -272,7 +272,7 @@ g = json.load(open(sys.argv[1])).get("guard")
 print(g if g in ("tester", "implementer", "reviewer") else "")' "$dir/request.json" 2>/dev/null)
 	chk= chkrc=1
 	if [ -n "$guard" ]; then
-		chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$dir/snapshot" --role "$guard" --guard "$plugin/hooks/guard.py" 2>&1 >/dev/null)
+		chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$dir/snapshot" --role "$guard" --guard "$plugin/hooks/guard.py" --notes "$dir/orchestrator-notes" 2>&1 >/dev/null)
 		chkrc=$?
 	fi
 	if [ "$chkrc" != 0 ]; then
@@ -281,7 +281,7 @@ print(g if g in ("tester", "implementer", "reviewer") else "")' "$dir/request.js
 		[ "$chkrc" = 2 ] && [ -n "$reason" ] || reason='the result check could not run'
 		printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation" ||
 			echo "run-session.sh: the violation of this role session cannot be recorded in $dir" >&2
-		python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$dir/snapshot" >/dev/null ||
+		python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$dir/snapshot" --notes "$dir/orchestrator-notes" >/dev/null ||
 			{ reason="$reason; the worktree could not be restored"; printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation"; }
 	fi
 fi

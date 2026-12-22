@@ -16,7 +16,7 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   of each in SNAP and a digest of each (config and config.worktree by their entries, without
                                   the branch.* ones). `complete` is written last. A SNAP that already holds `complete` is kept
                                   as it is, so a sideways restart is checked against the first snapshot; exit 0.
-  role_check.py check --worktree WT --dir SNAP --role ROLE [--guard FILE]
+  role_check.py check --worktree WT --dir SNAP --role ROLE [--guard FILE] [--notes DIR]
                                   ROLE is tester, implementer or reviewer. The git configuration, hooks, commondir and gitdir
                                   are compared before any git command runs, in the snapshot's git directories (no git command
                                   names them first): a change is a violation (the reviewer's own reason for the reviewer).
@@ -29,9 +29,10 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   a changed branch or a changed index. Exit 0 passes; exit 2 fails with the reason on stderr,
                                   one line, for the first offending path, or with "the result check could not run" when the
                                   commits cannot be compared. --guard defaults to plugin/hooks/guard.py beside this folder's
-                                  parent. The guard is read only when there is a change to judge: with none (for the reviewer,
+                                  parent. With --notes, a staged note is removed from the changed paths only while its bytes
+                                  and published file identity match the trusted copy outside the worktree. The guard is read only when there is a change to judge: with none (for the reviewer,
                                   HEAD, the branch and the index as they were too) the check passes without it.
-  role_check.py restore --worktree WT --dir SNAP
+  role_check.py restore --worktree WT --dir SNAP [--notes DIR]
                                   puts back the git configuration, hooks, commondir and gitdir that changed, from the copies
                                   and before any git command (a configuration file keeps the branch.* entries it holds now:
                                   S36 F1, another unit's tracking config; a file git cannot read keeps none, and its copy goes
@@ -40,7 +41,8 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   (ignored ones too), the nested repositories and the symbolic links it made are removed, with
                                   the folders they leave empty; a path that cannot be removed does not stop the rest. A changed
                                   untracked ignored file that existed is not restored (only its size and mtime are kept). Exit 0,
-                                  or 1 with every failure named on stderr.
+                                  or 1 with every failure named on stderr. With --notes, staged note bytes are published only
+                                  after attempting the snapshot restoration.
 
 A linked worktree's `.git` file (its pointer to its own git directory) is saved by snapshot, compared by check before any
 other git command, and put back by restore before any other git command. Every git command ignores replace objects
@@ -73,6 +75,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 COMPLETE = "complete"
 RECORD = "record.json"
@@ -506,7 +509,107 @@ def reviewer_refusal(guard, root, changed):
     raise Failure("the role guard did not refuse the reviewer's change")
 
 
-def check(wt, d, role, guard_file):
+def staged_notes(path):
+    """{logical worktree path: (trusted bytes, published file signature)} from orchestrator-owned state."""
+    if not path or not os.path.lexists(path):
+        return {}
+    root_stat = os.lstat(path)
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise Failure("the staged notes path is not a directory")
+    found = {}
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=unlisted):
+        for name in dirs:
+            if stat.S_ISLNK(os.lstat(os.path.join(root, name)).st_mode):
+                raise Failure("a staged notes folder is a symbolic link")
+        for name in files:
+            if name.endswith(".tmp"):
+                continue
+            full = os.path.join(root, name)
+            st = os.lstat(full)
+            if not stat.S_ISREG(st.st_mode):
+                raise Failure("a staged note is not a regular file")
+            with open(full, "rb") as stream:
+                data = stream.read()
+            rel = os.path.relpath(full, path).replace(os.sep, "/")
+            if rel == "index.json":
+                try:
+                    index = json.loads(data.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError, RecursionError) as e:
+                    raise Failure(f"the staged notes index is not JSON: {e}")
+                if not isinstance(index, dict):
+                    raise Failure("the staged notes index is not an object")
+                continue
+            parts = safe_parts(rel)
+            if len(parts) < 4 or parts[:2] != ["out", "node"]:
+                raise Failure("a staged note is outside out/node/<ID>/")
+            found[rel] = data
+    index_path = os.path.join(path, "index.json")
+    index_missing = False
+    try:
+        with open(index_path, "rb") as stream:
+            index = json.loads(stream.read().decode("utf-8"))
+    except FileNotFoundError:
+        index = {}
+        index_missing = True
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
+        raise Failure(f"the staged notes index could not be read: {e}")
+    if not isinstance(index, dict):
+        raise Failure("the staged notes index is not an object")
+    if not index_missing and not set(index).issubset(found):
+        raise Failure("the staged notes index does not match its note files")
+    for rel, signature in index.items():
+        safe_parts(rel)
+        if len(rel.split("/")) < 4 or not rel.startswith("out/node/") or any(x.endswith(".tmp") for x in rel.split("/")):
+            raise Failure("a staged note is outside out/node/<ID>/")
+        if not (isinstance(signature, list) and len(signature) == 6 and all(type(v) is int for v in signature)):
+            raise Failure(f"the staged notes index has an invalid signature for {rel}")
+    return {rel: (data, index.get(rel, [0, 0, 0, 0, 0, 0])) for rel, data in found.items()}
+
+
+def file_signature(st):
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, stat.S_IMODE(st.st_mode)]
+
+
+def worktree_file(wt, rel):
+    """Read a regular worktree file without following a symlink in any path component."""
+    parts = safe_parts(rel)
+    fd = os.open(wt, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            try:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError:
+                return None, None
+            os.close(fd)
+            fd = child
+        try:
+            leaf_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError:
+            return None, None
+        try:
+            st = os.fstat(leaf_fd)
+            if not stat.S_ISREG(st.st_mode):
+                return None, None
+            with os.fdopen(leaf_fd, "rb") as stream:
+                leaf_fd = -1
+                return stream.read(), file_signature(st)
+        finally:
+            if leaf_fd >= 0:
+                os.close(leaf_fd)
+    finally:
+        os.close(fd)
+
+
+def note_matches(wt, notes):
+    matched = set()
+    for rel, (data, expected) in notes.items():
+        current, signature = worktree_file(wt, rel)
+        if current == data and signature == expected:
+            matched.add(rel)
+    return matched
+
+
+def check(wt, d, role, guard_file, notes_path=None):
     """None when the session's changes are the role's to make, else the reason for the first path it may not write. The .git
     file, then the git configuration, hooks, commondir and gitdir, are compared first, before any other git command: a change
     is the reason (the reviewer's own reason for the reviewer). The git directories are the snapshot's (rec["gitdirs"]), not
@@ -514,6 +617,7 @@ def check(wt, d, role, guard_file):
     that did not change since the snapshot passes without it (for the reviewer, HEAD, the branch and the index as they were
     too), so a guard that cannot be loaded fails only a check with a change."""
     rec = load(d)
+    notes = staged_notes(notes_path)
     if dotgit_entry(wt) != rec["dotgit"]:  # first: git would read another repository through a changed pointer
         cfg = [os.path.join(wt, ".git")]
     else:
@@ -533,7 +637,8 @@ def check(wt, d, role, guard_file):
                     raise
             else:
                 try:
-                    changed = sorted(changed_paths(wt, rec, now))
+                    matched_notes = note_matches(wt, notes)
+                    changed = sorted((changed_paths(wt, rec, now) - matched_notes) | (set(notes) - matched_notes))
                 except Failure:
                     return "the result check could not run"
                 moved = any(now[k] != rec[k] for k in ("head", "branch", "index"))
@@ -623,7 +728,7 @@ def remove_nested(wt, rec):
     return failed
 
 
-def restore(wt, d):
+def restore_worktree(wt, d):
     """Puts the worktree back to the snapshot in d: the .git file first, then the git configuration and hooks, the nested .git
     entries the session made, then HEAD and the branch, the working files and the index. A .git that cannot be put back runs
     no git command: the failure is named, exit 1. A path that cannot be removed does not stop the rest: the failures are named,
@@ -659,6 +764,77 @@ def restore(wt, d):
         raise Failure("could not restore " + "; ".join(failed))
 
 
+def publish_staged_notes(wt, notes_path):
+    """Publish trusted note bytes only after the worktree restoration has been attempted."""
+    notes = staged_notes(notes_path)
+    for rel, (data, _signature) in notes.items():
+        parts = safe_parts(rel)
+        fd = os.open(wt, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        tmp = None
+        try:
+            for part in parts[:-1]:
+                try:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except FileNotFoundError:
+                    try:
+                        os.mkdir(part, 0o755, dir_fd=fd)
+                    except FileExistsError:
+                        pass
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            leaf = parts[-1]
+            try:
+                current = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                current = None
+            if current is not None and not stat.S_ISREG(current.st_mode):
+                raise Failure(f"unsafe note destination after restore: {rel}")
+            for attempt in range(20):
+                candidate = f".{leaf}.restore.{os.getpid()}.{time.time_ns()}.{attempt}.tmp"
+                try:
+                    out = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                  0o666, dir_fd=fd)
+                    tmp = candidate
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise Failure(f"cannot allocate a restored note file for {rel}")
+            with os.fdopen(out, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+            tmp = None
+            os.fsync(fd)
+        except OSError as e:
+            raise Failure(f"cannot restore note {rel}: {e.strerror or e}")
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp, dir_fd=fd)
+                except OSError:
+                    pass
+            os.close(fd)
+
+
+def restore(wt, d, notes_path=None):
+    """Restore the snapshot first, then publish trusted orchestrator notes over any role writes."""
+    failed = []
+    try:
+        restore_worktree(wt, d)
+    except (Failure, OSError) as e:
+        failed.append(str(e))
+    if notes_path:
+        try:
+            publish_staged_notes(wt, notes_path)
+        except (Failure, OSError) as e:
+            failed.append(str(e))
+    if failed:
+        raise Failure("could not restore " + "; ".join(failed))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="role_check.py", description="The result check of a role session (S36).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -666,6 +842,8 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("--worktree", required=True)
         p.add_argument("--dir", required=True)
+        if name in ("check", "restore"):
+            p.add_argument("--notes", help="trusted orchestrator note storage for this role request")
         if name == "check":
             p.add_argument("--role", required=True, choices=ROLES)
             p.add_argument("--guard", default=GUARD)
@@ -674,9 +852,9 @@ def main(argv=None):
         if a.cmd == "snapshot":
             snapshot(a.worktree, a.dir)
         elif a.cmd == "restore":
-            restore(a.worktree, a.dir)
+            restore(a.worktree, a.dir, a.notes)
         else:
-            reason = check(a.worktree, a.dir, a.role, a.guard)
+            reason = check(a.worktree, a.dir, a.role, a.guard, a.notes)
             if reason is not None:
                 print(reason.replace("\r", " ").replace("\n", " "), file=sys.stderr)
                 return 2

@@ -2499,7 +2499,7 @@ role_recheck() {
 g = json.load(open(sys.argv[1])).get("guard")
 print(g if g in ("tester", "implementer", "reviewer") else "")' "$q/request.json" 2>/dev/null)
 	if [ -n "$guard" ]; then
-		chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$q/snapshot" --role "$guard" --guard "$here/../plugin/hooks/guard.py" 2>&1 >/dev/null)
+		chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$q/snapshot" --role "$guard" --guard "$here/../plugin/hooks/guard.py" --notes "$q/orchestrator-notes" 2>&1 >/dev/null)
 		chkrc=$?
 	fi
 	[ "$chkrc" != 0 ] || return 0
@@ -2508,7 +2508,7 @@ print(g if g in ("tester", "implementer", "reviewer") else "")' "$q/request.json
 	[ "$chkrc" = 2 ] && [ -n "$reason" ] || reason='the result check could not run'
 	role_put "$q/violation" "$reason" ||
 		say "${saw:+$saw; }$(task_name "${q%/roles/*}"): role request ${q##*/}: the violation of its role session cannot be recorded"
-	python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$q/snapshot" >/dev/null ||
+	python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$q/snapshot" --notes "$q/orchestrator-notes" >/dev/null ||
 		role_put "$q/violation" "$reason; the worktree could not be restored"
 }
 # role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
