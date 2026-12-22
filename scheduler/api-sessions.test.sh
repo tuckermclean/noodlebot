@@ -206,6 +206,18 @@ chk W11-AC-3 'a current legacy reading has null observation and no invented proj
 	"d['five_hour']['utilization'] == 0.1 and d['five_hour']['observed_at'] is None and d['projected_5h'] is None"
 chk W11-AC-3 'an expired weekly reading also keeps just its observation and reset' \
 	"d['seven_day'] == {'utilization': None, 'resets_at': 1794222500, 'status': None, 'observed_at': 1794221500}"
+cat >"$w11/overflow.json" <<'EOF'
+{
+  "windows": {
+    "five_hour": {"utilization": 0.12, "resetsAt": 1794236400, "status": "allowed", "observed": 1e309}
+  }
+}
+EOF
+set_usage W11/overflow
+get W11-AC-3 /v1/throttle throttle &&
+	chk W11-AC-3 'an overflowing observation is null and the current reading keeps its value, status and reset' \
+		"d['five_hour'] == {'utilization': 0.12, 'resets_at': 1794236400, 'status': 'allowed', 'observed_at': None}"
+
 printf '%s\n' 1794222000 >"$w11/now"
 
 set_usage open
