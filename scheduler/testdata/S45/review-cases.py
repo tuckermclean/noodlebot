@@ -253,7 +253,8 @@ exec {shlex.quote(sys.executable)} -I -B {shlex.quote(str(wrapper))} "$@"
     for age, freshness in ((90, "stale"), (110, "expired")):
         clock.write_text(str(NOW + age))
         when = datetime.fromtimestamp(NOW + age, timezone.utc).isoformat()
-        with patch.dict(os.environ, {"HOME": str(world.home), "NOODLEBOT_NOW": when}):
+        with patch.dict(os.environ, {"HOME": str(world.home), "CODEX_HOME": world.env["CODEX_HOME"],
+                                     "NOODLEBOT_NOW": when}):
             issue = report.usage_lines(str(repo))
         cli = world.run(["bash", str(src / "status.sh"), "offline/repo"], {**env, "NOODLEBOT_NOW": when})
         screens = (

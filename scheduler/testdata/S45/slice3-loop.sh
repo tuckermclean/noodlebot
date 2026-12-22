@@ -106,11 +106,10 @@ fi
 s23stop "$s23pid"
 
 slice3_top_decided() {
-	{ [ -s "$top/route.json" ] && [ -s "$top/session.pid" ]; } || grep -Eqi 'throttle engaged|#7: not started' "$(s23log routed)" 2>/dev/null
+	[ -s "$top/route.json" ] && [ -s "$top/session.pid" ]
 }
 slice3_role_decided() {
-	{ [ -s "$role/route.json" ] && [ -s "$role/session.pid" ]; } || grep -q '^waiting:' "$role/status" 2>/dev/null ||
-		grep -qi 'throttle engaged' "$(s23log routed)" 2>/dev/null
+	[ -s "$role/route.json" ] && [ -s "$role/session.pid" ]
 }
 top=$(s23state routed)/issue/7
 role=$(s33rdir routed 1)
