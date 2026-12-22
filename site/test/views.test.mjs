@@ -241,6 +241,29 @@ for (const snapshot of ['cached', 'already expired']) {
   });
 }
 
+test('W11-AC-4 the five-hour window renders across reset without an unformattable observation', async () => {
+  const { data, render } = await w11Throttle();
+  data.files['throttle.json'].windows[0].observed_at = 8640000000001;
+
+  let current;
+  assert.doesNotThrow(() => { current = render(w11Reset * 1000 - MIN); }, 'the throttle page renders before reset');
+  const currentWindow = w11Window(current, 'five_hour');
+  assert.match(currentWindow.text, /62%/);
+  assert.equal(w11Meters(currentWindow).length, 1);
+  assert.match(currentWindow.text, /2023-11-14 23:36 UTC/);
+  assert.match(currentWindow.text, /resets in 1 min/);
+  assert.match(currentWindow.text, /\brejected\b/);
+  assert.doesNotMatch(currentWindow.text, /\bobserved\b/i, 'the current window omits the unavailable timestamp');
+
+  let expired;
+  assert.doesNotThrow(() => { expired = render(w11Reset * 1000); }, 'the throttle page renders at reset');
+  const expiredWindow = w11Window(expired, 'five_hour');
+  assert.match(expiredWindow.text, /\bUnknown\b/);
+  assert.equal(w11Meters(expiredWindow).length, 0);
+  assert.doesNotMatch(expiredWindow.text, /%|\brejected\b|resets in/);
+  assert.doesNotMatch(expiredWindow.text, /\bobserved\b/i, 'the expired window omits the unavailable timestamp');
+});
+
 test('W11-AC-4 the cached current history chart clears exactly at reset', async () => {
   const { render } = await w11Throttle();
   assert.equal(all(render(w11Reset * 1000 - 1), (e) => e.tag === 'polyline').length, 1);
