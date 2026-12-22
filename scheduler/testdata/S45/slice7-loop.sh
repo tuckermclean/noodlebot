@@ -133,7 +133,7 @@ s45_idle_resumed() {
 	reset=$(($(date +%s) - 300))
 	printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":%s}}\n' \
 		"$reset" >"$world/reject.tmp" && mv "$world/reject.tmp" "$world/reject"
-	wait_until 9 s45_idle_decided && s45_resume_arg idle-resume 2 sid-s23-1 &&
+	wait_until 9 s45_idle_decided && s45_resume_arg idle-resume 2 sid-s33-1 &&
 		[ "$(cat "$top/starts")" = 1 ] && s45_pool_claim
 }
 s23ok idle-resume "S45-AC-3 limit-idle routed fallback resumes and claims its original pool" s45_idle_resumed
