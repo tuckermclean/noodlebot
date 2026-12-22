@@ -227,6 +227,10 @@ def valid_record(obj):
                 and (outcome == "stopped" or (outcome == "passed" and positive_integer(obj.get("passed_at")))))
     if kind != "run":
         return False
+    # C03 can only supply a start time from a dispatch. Legacy and
+    # dispatch-only runs can omit the match flag.
+    if obj.get("matched") is False and obj.get("started") is not None:
+        return False
     role = obj.get("role")
     if outcome == UNRECORDED and "role" in obj:
         # Older ledgers wrote the ordinary run key with null slice fields for
