@@ -129,9 +129,47 @@ This statement combines S29's recorded run and its rerun after the sandbox fix (
 
 ### Python bytecode and isolated verification (S47)
 
-Python's `-I` isolated mode ignores `PYTHONDONTWRITEBYTECODE` because it ignores Python environment variables. A direct `python3 -I scheduler/models.py check FILE --catalog CATALOG` remains supported; `models.py` disables bytecode before loading `catalog.py` by path, so catalog-backed checks do not leave `scheduler/__pycache__` in a guarded worktree. `sh scheduler/models-s47.test.sh` checks this command from a clean disposable checkout, including ignored files, and `sh scheduler/run-session-s47.test.sh` checks it through the guarded session runner. The runner test also confirms restoration removes newly created ignored bytecode and preserves a pre-existing cache entry.
+Python's `-I` isolated mode ignores `PYTHONDONTWRITEBYTECODE` because it ignores Python environment variables. A caller that owns a direct guarded invocation can pass `-B`, for example `python3 -I -B scheduler/models.py check FILE --catalog CATALOG`. The supported direct command without `-B` also remains safe: `models.py` disables bytecode before loading `catalog.py` by path. `sh scheduler/models-s47.test.sh` checks that command from a clean disposable checkout, including ignored files, and `sh scheduler/run-session-s47.test.sh` checks it through the guarded session runner. The runner test also confirms restoration removes newly created ignored bytecode and preserves a pre-existing cache entry.
 
-The audit found no other isolated scheduler verification path that writes bytecode into its checkout. `catalog.py check` and `check-ci-workflow.py` use no repository-local imports. `harness.py` sets `sys.dont_write_bytecode` before loading a backend or `models.py`; `router.py` sets it before loading `models.py`, `catalog.py` and `harness.py`; `role_check.py` sets it while loading the role guard. The other scheduler sibling-module entry points (`api.py`, `capacity.py`, `feedback.py`, `forge.py`, `issues.py`, `labels.py`, `nbctl.py`, `pickup.py`, `priority.py`, `report.py`, `reviewer.py`, `scope.py`, `site.py`, `spec_update.py` and `usage.py`) set it before local imports. Inline isolated imports in `loop.sh` and `status.sh` use the same flag or `-B`. The audit's scratch-checkout probes for catalog checking, workflow checking, `harness.py capabilities`, `router.py --help` and the role-check snapshot/check left no `.pyc` files; the models regression is the only path needing this change.
+The audit separates these execution paths:
+
+- **Direct scheduler CLIs:** the supported direct `models.py` catalog command is covered above. `catalog.py check` and `check-ci-workflow.py` use no repository-local imports. `harness.py`, `router.py`, `role_check.py`, and the sibling-module scheduler CLIs set `sys.dont_write_bytecode` before their local imports when they are executed as scripts. That assignment does not protect an import of the CLI module itself: Python may cache the module before its body runs. Use `-B` on direct isolated invocations when the caller owns the command.
+- **Inline scheduler imports:** frozen `scheduler/harness.test.sh`, `scheduler/harness-c02.test.sh`, `scheduler/harness-s25.test.sh`, `scheduler/harness-s29.test.sh`, and `scheduler/report.test.sh` import checkout modules from isolated Python commands. The imports of `harness`, `claude_code`, `codex`, and `report` can write under `scheduler/` or `scheduler/harnesses/` before those modules can disable later writes.
+- **Scheduler inline imports from scratch drivers:** frozen `scheduler/reviewer-threads.test.sh`, `scheduler/reviewer-post.test.sh`, `scheduler/forge-g11.test.sh`, and `scheduler/forge.test.sh` import `forge.py` while it is still in the input checkout, and can write under `scheduler/`.
+- **Fixture imports:** the reviewer tests and forge emulator import `scheduler/testdata/forge/world.py`, which can write under that fixture directory. `scheduler/loop-g04-args.test.sh` copies most of the scheduler internally, but its fake-`gh` wrapper runs from the input checkout's forge fixture, so it can write there too.
+- **Internal scratch copies:** `scheduler/status-t06.test.sh`, `scheduler/reviewer-checks.test.sh`, `scheduler/api-s08.test.sh`, and `scheduler/models-s47.test.sh` left their input checkouts bytecode-free in the audit. Their relevant commands use a separate scratch copy or explicit suppression. These are clean controls, not evidence that the inline-import cases are safe.
+- **Adjacent plugin checkers:** the separately audited `plugin/skills/node/check-coverage.test.sh` and `check-regime.test.sh` passed but wrote `owns.py` and `check-spec-diff.py` caches under `plugin/skills/node/` in their input checkouts. These are adjacent deployed checker paths, distinct from scheduler entry points.
+
+At audit revision `9447c4a`, 16 existing script commands ran one at a time, each in a fresh detached local clone. All 16 shell tests exited 0; 12 left ignored bytecode in their own input checkout (the nine scheduler import tests, `scheduler/loop-g04-args.test.sh`, and the two adjacent plugin checker tests listed above), while the four internal-copy controls stayed clean. To repeat a frozen test without writing into the guarded checkout, use a full local Git clone so checks can inspect history, check out the committed revision, and run that exact script from the clone. For example:
+
+```sh
+set -eu
+source=$PWD
+rev=$(git rev-parse HEAD)
+scratch=$(mktemp -d) && [ -d "$scratch" ] || exit 1
+trap 'rm -rf "$scratch"' EXIT
+mkdir -p "$scratch/bin" "$scratch/home" "$scratch/tmp"
+for tool in gh claude curl wget ssh; do
+  printf '#!/bin/sh\nexit 99\n' >"$scratch/bin/$tool"
+  chmod +x "$scratch/bin/$tool"
+done
+test_path=scheduler/harness.test.sh
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
+git -c core.hooksPath=/dev/null clone --no-local --no-checkout "$source" "$scratch/repo"
+git -C "$scratch/repo" -c core.hooksPath=/dev/null checkout --detach "$rev"
+find "$scratch/repo" -path "$scratch/repo/.git" -prune -o \( -name __pycache__ -o -name '*.pyc' \) -print >"$scratch/before"
+test ! -s "$scratch/before"
+(
+  cd "$scratch/repo"
+  env -i PATH="$scratch/bin:/usr/bin:/bin" HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home" TMPDIR="$scratch/tmp" TZ=UTC \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 \
+    sh "$test_path"
+  find . -path './.git' -prune -o \( -name __pycache__ -o -name '*.pyc' \) -print
+  git status --short --ignored --untracked-files=all
+)
+```
+
+Run one command per fresh clone, replacing the example path with an affected script from the audit. The test's fakes take precedence; the fallback PATH blocks live clients, and Git is restricted to local file transport. Inspect the listed bytecode and ignored status inside the disposable clone, then discard that clone. The enclosing guarded checkout is not used as a test input.
 
 ### Codex role sessions
 
