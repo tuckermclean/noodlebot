@@ -101,20 +101,32 @@ def file_key(info):
 
 def ledger_location(path):
     """Sample the file and its resolved entry, validating the exact input traversal."""
-    try:
-        key = file_key(os.stat(path))
-    except OSError:
-        return None, None
-    try:
-        target = os.path.realpath(path, strict=True)
-        if target == path or file_key(os.stat(target)) == key:
-            return target, key
-    except OSError:
-        pass
+    for _ in range(2):
+        try:
+            key = file_key(os.stat(path))
+        except OSError:
+            return None, None
+        try:
+            target = os.path.realpath(path, strict=True)
+            if file_key(os.stat(target)) == key:
+                return target, key
+        except OSError:
+            pass
+        # A rename may land between the two stats without changing the
+        # target entry that the spelling reaches. Sample both again.
     return None, key
 
 
-def read_snapshot(path, target, key, snapshots):
+def cached_snapshot(path, target, by_target):
+    """Reuse an entry's snapshot while both spellings still reach that entry."""
+    if target in by_target:
+        previous, source = by_target[target]
+        if ledger_location(source)[0] == ledger_location(path)[0] == target:
+            return previous
+    return None
+
+
+def read_snapshot(path, target, snapshots):
     """Get the opened version and its bytes, retrying once if the path changed targets."""
     for retry in (True, False):
         try:
@@ -124,15 +136,19 @@ def read_snapshot(path, target, key, snapshots):
         with ledger:
             opened = file_key(os.fstat(ledger.fileno()))
             after_target, after_key = ledger_location(path)
-            if after_key != opened and target != after_target and after_target is not None and retry:
-                # The first open raced with a symlink replacement. Sample the
-                # new destination separately from the old target.
-                target, key = after_target, after_key
-                continue
-            if after_key != opened and (target != after_target or key != opened):
+            if after_key != opened and target != after_target:
+                if after_target is not None and retry:
+                    # The first open raced with a symlink replacement. Sample
+                    # the new destination separately from the old target.
+                    target = after_target
+                    continue
                 after_target = None
-            raw = ledger.read() if opened not in snapshots else None
-        return opened, after_target, raw
+            try:
+                raw = ledger.read() if opened not in snapshots else None
+            except OSError:
+                # Even without the bytes, fstat verified this spelling's owner.
+                return opened, after_target, None, True
+        return opened, after_target, raw, False
 
 
 def open_ledgers(paths_by_repo, selected):
@@ -142,39 +158,52 @@ def open_ledgers(paths_by_repo, selected):
         by_path.setdefault(path, set()).add(repo)
 
     snapshots, owners, unreadable = {}, {}, set()
-    by_target = {}
+    by_target, failed_reads = {}, []
     # stats() places the requested repositories first, so stat-only aliases
     # can be checked against the snapshots that were actually read.
     for path, aliases in by_path.items():
         requested = selected & aliases
         target, key = ledger_location(path)
         if target in by_target:
-            previous, source = by_target[target]
             # A C03 rename can change the inode at the shared target, or replace
             # a final symlink and change where either spelling leads. Verify
             # both spellings still reach the entry before sharing its snapshot.
-            if ledger_location(source)[0] == ledger_location(path)[0] == target:
+            previous = cached_snapshot(path, target, by_target)
+            if previous is None:
+                target, key = ledger_location(path)
+                previous = cached_snapshot(path, target, by_target)
+            if previous is not None:
                 owners[previous].update(aliases)
                 continue
-            target, key = ledger_location(path)
         if not requested:
             if key in snapshots:
                 owners[key].update(aliases)
             continue
 
         try:
-            snapshot = read_snapshot(path, target, key, snapshots)
+            snapshot = read_snapshot(path, target, snapshots)
         except OSError:
             unreadable.update(requested)
             continue
         if snapshot is None:
             continue
-        opened, after_target, raw = snapshot
+        opened, after_target, raw, failed = snapshot
+        if failed:
+            unreadable.update(requested)
+            failed_reads.append((path, after_target, opened, aliases))
+            continue
         if raw is not None:
             snapshots[opened] = parse_ledger(raw.split(b"\n"))
         owners.setdefault(opened, set()).update(aliases)
         if after_target is not None:
             by_target[after_target] = opened, path
+
+    for path, target, opened, aliases in failed_reads:
+        # Another selected spelling may have supplied the bytes. The read
+        # failure still applies to the failed path and its owners.
+        shared = opened if opened in snapshots else cached_snapshot(path, target, by_target)
+        if shared is not None:
+            owners[shared].update(aliases)
     return snapshots, owners, unreadable
 
 
@@ -198,7 +227,7 @@ def valid_record(obj):
     if kind != "run":
         return False
     role = obj.get("role")
-    if outcome == UNRECORDED:
+    if outcome == UNRECORDED and "role" in obj:
         # Older ledgers wrote the ordinary run key with null slice fields for
         # dispatches that had no recognized role; keep those fixture/legacy rows.
         if ("node" in obj and "slice" in obj and "attempt" in obj and role is None
@@ -207,7 +236,7 @@ def valid_record(obj):
         # C03's dispatch-only line has no node, slice or attempt. Its session,
         # dispatch, role and label identify a real producer row; fill metadata
         # such as cost, tokens and started is deliberately not required.
-        if ("role" in obj and role in (None, "tester", "implementer", "reviewer")
+        if (role in (None, "tester", "implementer", "reviewer")
                 and isinstance(obj.get("session"), str) and bool(obj["session"])
                 and isinstance(obj.get("dispatch"), str) and bool(obj["dispatch"])
                 and "label" in obj and (obj["label"] is None or isinstance(obj["label"], str))):
@@ -492,7 +521,7 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
     snapshots, owners, unreadable = open_ledgers(paths_by_repo, selected)
     for key, snapshot in snapshots.items():
         items, skipped = snapshot
-        requested = selected & owners[key]
+        requested = (selected & owners[key]) - unreadable
         owned, ambiguous = group_owned(items, owners[key])
         lines += skipped + ambiguous
         for repo in requested:
