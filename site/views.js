@@ -22,8 +22,8 @@ export function isStale({ seen, lastSuccess, now }) {
 }
 
 const utc = (s) => {
-  const i = new Date(s * 1000).toISOString();
-  return `${i.slice(0, 10)} ${i.slice(11, 16)} UTC`;
+  const [date, time] = new Date(s * 1000).toISOString().split('T');
+  return `${date} ${time.slice(0, 5)} UTC`;
 };
 const hm = (s) => new Date(s * 1000).toISOString().slice(11, 16);
 
