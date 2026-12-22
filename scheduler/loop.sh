@@ -402,9 +402,10 @@ else
 fi
 # cap_order: the profiles capacity.py chooses among (T06): the listed order (SCHED_PROFILES, each name once), else SCHED_PROFILE alone,
 # else implicit codex when SCHED_HARNESS selects it, otherwise empty and usage.py's hold. The order is written for report.py once the loop holds its lock.
+implicit_codex=0
 if [ "${#sp_list[@]}" -gt 0 ]; then cap_order=$(IFS=,; echo "${sp_list[*]}"); else
 	cap_order=${SCHED_PROFILE:-}
-	[ -n "$cap_order" ] || [ "${SCHED_HARNESS:-}" != codex ] || cap_order=codex
+	if [ -z "$cap_order" ] && [ "${SCHED_HARNESS:-}" = codex ]; then cap_order=codex implicit_codex=1; fi
 fi
 # The selected inference profile (S18, S26): harness.py profile prints it (SCHED_PROFILE; codex when SCHED_HARNESS=codex alone selects it; else
 # the built-in anthropic). With SCHED_PROFILE alone the preflight above refused an unknown or credential-less one (exit 2). With SCHED_PROFILES and
@@ -4305,7 +4306,7 @@ catalog_check() {
 }
 
 tick_run() {
-	local f dout dline drc
+	local f dout dline drc throttle_note=''
 	fb_ok=0 nt_paused=0   # T09: one pause a tick
 	date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"
 	policy_check   # S23: before any start of this tick
@@ -4438,7 +4439,10 @@ tick_run() {
 		fi
 		site_usage=$usage
 		if [[ $usage == hold:* ]]; then
-			[ "$throttled" = 1 ] || say "$saw; throttle engaged, no new sessions: ${usage#hold: }"
+			if [ "$throttled" != 1 ]; then
+				if [ "$implicit_codex" = 1 ]; then throttle_note="$saw; throttle engaged, no new sessions: ${usage#hold: }"
+				else say "$saw; throttle engaged, no new sessions: ${usage#hold: }"; fi
+			fi
 			throttled=1
 		elif [ "$throttled" = 1 ]; then
 			say "$saw; throttle released: ${usage#open: }"; throttled=0
@@ -4474,6 +4478,7 @@ tick_run() {
 			else start_triage "$n" "$saw" && live+=("$pid $n") && triaging=$n; fi
 		else inext_failed=1; fi
 	fi
+	[ -z "$throttle_note" ] || say "$throttle_note"   # implicit Codex's first hold follows the current issue list
 	# A bot's spec PR that needs an update: one session at a time, sharing the triage's slot. A bot's node PR
 	# that needs one does not take the slot: it counts toward SCHED_MAX like a node session.
 	local un ub um uh ui ulist
