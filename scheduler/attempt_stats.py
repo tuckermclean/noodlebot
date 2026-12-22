@@ -88,9 +88,9 @@ def ledger_path(root, repo):
 
 
 def read_ledger(path):
-    """The lines of a ledger: [] when there is no ledger, None when it exists but cannot be read."""
+    """The byte lines of a ledger: [] when missing, None when it exists but cannot be read."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, "rb") as f:
             return f.readlines()
     except (FileNotFoundError, NotADirectoryError):
         return []
@@ -99,12 +99,16 @@ def read_ledger(path):
 
 
 def parse_ledger(lines):
-    """The run and slice lines of a ledger, a run with its UTC instant "_utc" and its local date "_date", and the number
-    of lines skipped: a line that is no JSON object, and a run whose "started" is no UTC timestamp. Node lines and blank
-    lines are not counted."""
+    """The run and slice lines, with dated runs marked by their UTC instant and local date. Malformed records count once;
+    undated runs remain for slice and reviewer attribution even though their date is counted as skipped."""
     items, skipped = [], 0
     for raw in lines:
-        text = raw.strip()
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        except UnicodeDecodeError:
+            skipped += 1
+            continue
+        text = text.strip()
         if not text:
             continue
         try:
@@ -117,10 +121,9 @@ def parse_ledger(lines):
         if obj.get("kind") == "run":
             when = started(obj.get("started"))
             local = local_date(when) if when is not None else None
+            obj["_utc"], obj["_date"] = when, local
             if local is None:
                 skipped += 1
-                continue
-            obj["_utc"], obj["_date"] = when, local
         elif obj.get("kind") != "slice":
             continue
         items.append(obj)
@@ -255,7 +258,7 @@ def count_repo(groups, repo, items, since, until):
         else:
             slices[slice_key(obj)] = obj  # of several slice lines for one slice, the last in the file wins
     for obj in items:
-        if obj.get("kind") != "run" or not since <= obj["_date"] <= until:
+        if obj.get("kind") != "run" or obj["_date"] is None or not since <= obj["_date"] <= until:
             continue
         role, model, outcome = obj.get("role"), model_of(obj), outcome_of(obj)
         if role == "implementer":
@@ -270,9 +273,10 @@ def count_repo(groups, repo, items, since, until):
                 f.add_review(outcome)
     for key, slice_obj in slices.items():
         runs = by_key.get(key, [])
-        if not runs:
+        dated = [o for o in runs if o["_date"] is not None]
+        if not dated:
             continue  # no dated run: the slice is left out
-        last = max(runs, key=lambda o: o["_utc"])
+        last = max(dated, key=lambda o: o["_utc"])
         if not since <= last["_date"] <= until:
             continue
         impls = [o for o in runs if o.get("role") == "implementer"]
