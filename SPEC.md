@@ -97,21 +97,25 @@ way.
 ### Inference targets
 
 The inference market uses the owner's numbered ladder for the qualification and escalation described in §1.
+Subscriptions are the primary deployment. OpenAI and Anthropic (Claude) are active, and OpenCode Go
+is the next planned subscription integration. Metered targets use the same selection and guard rules.
 The owner alone maintains `~/.config/noodlebot/inference.json`. The scheduler validates it as a
 whole before a new start and uses one immutable snapshot for selection, dispatch and accounting. JSON
 object keys are unique. Names are stable identifiers. The file has one schema version and these types.
 
 | Type | Fields |
 |---|---|
-| Provider | Named endpoint or adapter-native service, with an external credential reference when needed. Credentials are obtained by the adapter at execution time. |
-| Pool | Named provider/account allowance or spending boundary with concurrency, admission reservation, spend cap and optional quota policy overrides as applicable. Multiple targets may share a pool. Targets that share a provider allowance share its pool. |
+| Subscription | Named service account and its allowance, with quota source and external credential reference when needed, supported windows and applicable model limits. One subscription can serve several models, harnesses and API formats through several provider routes. |
+| Provider | Named endpoint and API format or adapter-native service, with an external credential reference and request-header requirements as needed. The harness obtains transport credentials at execution time. |
+| Pool | Named admission boundary with concurrency and reservation settings. A subscription pool references one subscription and may set quota policy overrides. All targets drawing from the same subscription use its single pool. Metered pools may specify a spend cap. |
 | Target | Named tuple of harness, provider, exact provider model ID, exact effort and pool. Billing is either subscription or metered with decimal USD rates per million tokens for input, output and applicable cache buckets. A target's billing mode agrees with its pool's admission policy. |
 | Ladder | One ordered list of rungs, numbered consecutively from 1. Each rung contains a nonempty ordered list of distinct target names. A target may appear in several rungs. |
 | Role binding | Exactly one fixed target or one starting rung of that ladder, for orchestrator, pickup, triage, tester, implementer, slice reviewer, final reviewer and difficult. The eligible suffix supplies the ladder attempt budget. A fixed binding supplies one work attempt. |
 
-A provider, pool or target reference must resolve. The selected adapter validates the specific
-endpoint/model/effort combination and exposes the supported role and session capabilities. A mismatch
-or unsupported model or effort yields an explicit validation error. A known but temporarily unavailable
+Every subscription, provider, pool and target reference must resolve. The selected adapter validates the
+specific endpoint, API format, model, effort and required headers and exposes the supported role and
+session capabilities. A subscription target uses a provider route configured for the referenced account.
+A mismatch or unsupported model or effort yields an explicit validation error. A known but temporarily unavailable
 target can be configured and remains ineligible until its required checks pass. The deployed schema
 uses no profile aliases or ordinal model tiers. The operator converts old owner files once, validates
 the candidate before activation and can roll back using the paired prior release and configuration.
@@ -131,11 +135,14 @@ limits and the monthly budget gate every admitted metered start.
 
 The harness registry is the only dispatch surface. Each adapter implements target validation and
 capability discovery, guarded start and resume, event normalization and replay, normalized results
-and tokens, and quota observation or an explicit unsupported status. Backend-specific credential
-handling, endpoint setup, process invocation and guard registration stay in the adapter.
+and tokens. Backend-specific credential handling, endpoint setup, process invocation and guard
+registration stay in the adapter. The adapter supplies required provider headers using its native
+transport or a supported mapping. When a provider requires a session header, its value stays stable
+for the conversation across requests and resume. A fresh conversation has its own identity.
 Start receives the resolved target, worktree, prompt, session kind and guard identity. Resume also
-receives the pinned conversation identity and requires the same harness, provider, model, effort and
-pool. A different target identity may start a fresh conversation using the durable work and evidence.
+receives the pinned conversation identity and requires the same harness, provider route, model, effort and
+pool, including its subscription identity where applicable. A different target identity may start a fresh
+conversation using the durable work and evidence.
 Capabilities identify supported session kinds, roles and operations. A guarded kind requires verified
 enforcement before launch and independent result checks before handoff, including evidence of effective
 confinement when hook failure could otherwise allow the action.
@@ -143,12 +150,19 @@ confinement when hook failure could otherwise allow the action.
 A normalized result carries terminal outcome, final text, execution identity and observed token
 counts with missing counts identified. Metered runs use the rate card pinned at admission, applied to
 normalized disjoint billable token buckets. Unknown spend remains explicit and conservatively reserved.
-Subscriptions show window use, reset and observation age from the pool. A shared window reading supplies
-only the usage information the provider observed. The authoritative operational quota store is shared
-by admission, ranking and status. It keeps per-pool supported windows, latest applicable observations
-and provider status. Missing, stale, expired or unsupported required quota holds the pool unless the
-owner explicitly opts out. Probe and refresh operations are bounded. Existing sessions keep their
-claims, guard rules and result checks as the next selection changes.
+A subscription owns its quota source and refresh policy. A subscription source may read provider usage
+directly or consume evidence produced by a client, such as Claude Code logs or Codex's read-only
+refresh. Admission, ranking and status use the same store, keyed by subscription, window and scope.
+Subscriptions show utilization, reset and observation age from that store. Supported windows can
+include rolling, weekly and monthly limits, with provider-supplied reset times. A model-scoped
+observation applies only to that model across the subscription’s routes. Routes using different spellings
+of the same model resolve to the same subscription model identity for quota. A provider can also publish a model-specific monthly dollar
+equivalent for consuming the shared allowance. Go publishes these equivalents and reports account-wide
+rolling, weekly and monthly usage through [its usage API](https://opencode.ai/docs/go/#usage).
+The store distinguishes published limits from observed utilization and keeps missing readings explicit.
+Missing, stale, expired or unsupported required quota holds the affected pool or model unless the owner
+explicitly opts out. Probe and refresh operations are bounded. Existing sessions keep their claims,
+guard rules and result checks as the next selection changes.
 
 ## 3. Node spec template
 

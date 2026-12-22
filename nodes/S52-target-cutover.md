@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S51, C06, S45 | C05, S46, S53, S55 | M |
+| now | S51, C06, S45 | C05, S46, S55 | M |
 
 **Owns:** target activation in `scheduler/loop.sh`, `scheduler/run-session.sh`, `scheduler/harness.py`, the harness backends, capacity, pickup and reporting consumers, legacy runtime readers `scheduler/models.py` and `scheduler/catalog.py`, the role-dispatch skills and templates, and the cutover tests, fixtures and operator documentation.
 **Resolves:** #440
@@ -29,7 +29,7 @@ The loop builds itself using one validated target configuration. Every new sessi
 
 1. Activate the new schema at one release boundary after the owner has prepared and validated the candidate and arranged for old processes and claims to drain or settle. Keep a rollback pair of release and configuration. Read a single validated configuration snapshot per session and use it for every start kind, including pickup, review, feedback, follow-up and role requests. A missing or invalid new file gives an actionable hold. *S52-AC-1.*
 2. Remove live version 1 and version 2 policy loading, catalog ranges, profile model aliases, adapter effort substitution, the legacy Agent dispatch branch and the hard-coded price table. Keep the one-shot offline converter and historical record readers. Role request templates keep fresh sessions, original guard identities, same-rung waits, the retry budget and one `difficult` request before stop. *S52-AC-2.*
-3. Leave active-claim and spend identities intact at activation. Resume only with established execution identity, otherwise restart fresh from the existing worktree and durable evidence when admitted. Keep S45 admission behavior up to the unified quota stages, using adapter capability and quota data for backend-specific behavior. Core dispatches through the registry for each target. *S52-AC-3.*
+3. Leave active-claim and spend identities intact at activation. Resume only with established execution identity, otherwise restart fresh from the existing worktree and durable evidence when admitted. Keep S45 admission behavior up to the unified quota stages, using the existing S45 read path for the converted OpenAI subscription. Core dispatches through the registry for each target. *S52-AC-3.*
 
 ## Gate
 

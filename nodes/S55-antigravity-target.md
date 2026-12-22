@@ -13,7 +13,7 @@ A Gemini target through Antigravity CLI exercises the same target contract as Cl
 
 ## Tests
 
-- Extend the conformance matrix with fake start, resume, guard denial and guard unavailability, event and token replay, quota observations or explicit unavailable quota, and result rejection.
+- Extend the conformance matrix with fake start, resume, guard denial and guard unavailability, event and token replay and result rejection. Exercise available and unavailable quota through the configured subscription source.
 - Exercise a bounded unattended scratch run for the proposed capability, using the S54 version and controls. The shared hold and spend tests stay as they are. No existing frozen assertion or fixture needs replacement.
 
 ## Changes
@@ -23,7 +23,7 @@ A Gemini target through Antigravity CLI exercises the same target contract as Cl
 
 ## Gate
 
-- **S55-AC-1** — The shared harness and quota conformance suite handles the Gemini target and reports the correct execution identity, result, normalized usage and quota availability without a harness-specific branch in core. *Verify:* adapter and fake quota conformance.
+- **S55-AC-1** — The shared harness and quota conformance suite handles the Gemini target and reports the correct execution identity, result, normalized usage and subscription quota availability without a harness-specific branch in core. *Verify:* adapter and fake quota conformance.
 - **S55-AC-2** — Any advertised guarded kind or role has an unattended proof of blocking an unauthorized scratch write with active result validation. When startup, registration or guard evidence is missing or a hook fails, the independent boundary denies the write or the capability is disabled. *Verify:* fake denial fixtures and recorded qualification or disabled-capability evidence.
 
 ## Risks
