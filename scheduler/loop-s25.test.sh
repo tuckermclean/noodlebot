@@ -13,6 +13,7 @@ unset USAGE_7D_MARGIN
 fx=$src/testdata/harness/codex
 
 qsetup S25 "A02:S" ""
+cp "$src/capacity.py" "$src/usage.py" "$qnb/scheduler/" || exit 1
 mkdir -p "$q/codexhome" "$q/codexlog" "$qnb/plugin/skills/triage" "$qnb/plugin/skills/node"
 echo chatgpt >"$q/codexhome/fake-login"
 echo '# triage' >"$qnb/plugin/skills/triage/SKILL.md"; echo '# node' >"$qnb/plugin/skills/node/SKILL.md"
@@ -53,5 +54,8 @@ qok "S25-AC-6: the roles-gated node keeps its waiting record with the same value
 qok "S25-AC-6: the roles-gated node's RELEASE marker is not consumed (it stays in place, as an out-of-scope node's does)" \
 	test -e "$qd/state/qa/node/A02/RELEASE"
 qstop
+
+. "$src/testdata/S45/slice3-loop.sh"
+echo "== S45 slice 3 loop checks complete"
 
 loop_end

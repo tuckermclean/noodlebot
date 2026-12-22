@@ -24,7 +24,10 @@ FAKE
 chmod +x "$S23/bin/gh" "$S23/bin/codex.tmp" && mv -f "$S23/bin/codex.tmp" "$S23/bin/codex"
 
 s45_issue_decided() {
-	[ -s "$1" ] || grep -qiE "$2" "$3" 2>/dev/null
+	[ -s "$1" ] || {
+		grep -qiE "$2" "$3" 2>/dev/null &&
+			grep -q '"number"[[:space:]]*:[[:space:]]*7' "$4" 2>/dev/null
+	}
 }
 
 s45_issue_held() {
@@ -70,7 +73,7 @@ PY
 		"S45_RESPONSE=$world/reply" "S45_REQUESTS=$world/methods" "S45_EXECS=$world/execs" \
 		"FAKE_CODEX_OUTPUT=$src/testdata/harness/codex/normal.jsonl" "$@"
 	local loop_pid=$s23pid
-	if wait_until 7 s45_issue_decided "$world/execs" "$reason" "$log" &&
+	if wait_until 7 s45_issue_decided "$world/execs" "$reason" "$log" "$(s23state "$tag")/issues.json" &&
 		s45_issue_held "$tag" "$reason" "$pool"; then
 		pass "S45-AC-3 $tag refuses the labelled issue before a claim or Codex exec"
 	else
