@@ -146,3 +146,6 @@ def report_provider_reset():
 pending_at_publication()
 report_provider_reset()
 print("== S45 slice 9 capacity checks complete", flush=True)
+
+
+runpy.run_path(str(Path(__file__).with_name("slice10-capacity.py")), init_globals=globals())
