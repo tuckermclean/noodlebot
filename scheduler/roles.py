@@ -24,9 +24,9 @@ result.json (the loop's, once the role session has ended).
   roles.py ladder --role ROLE
                                   prints the number of rungs of ROLE's ladder in NOODLEBOT_STATE/models.json, the
                                   session's copy of a version 2 policy; exit 0.
-  roles.py note --id N --path out/node/<ID>/<name> [--append]
-                                  reads stdin as exact note bytes, keeps a trusted request-state copy and publishes
-                                  the note at the worktree path; --append uses the last trusted copy when present.
+  roles.py note --id N --path out/node/<ID>/<name> [--append | --read]
+                                  stages exact stdin bytes for publication at handoff. --append starts with the
+                                  staged or pre-role bytes. --read prints those bytes without changing the note.
 
 A refusal exits 2 with a line on stderr and changes nothing: a bad argument, an unknown role or rung, a prompt file
 that cannot be read, NOODLEBOT_STATE unset, empty or not a folder, an unknown request id, or a policy copy that cannot
@@ -34,11 +34,10 @@ be read or has no ladder for the role. A file operation that fails exits 1, also
 library only.
 """
 import argparse
-import fcntl
 import json
 import math
 import os
-import stat
+import subprocess
 import sys
 import time
 
@@ -102,7 +101,9 @@ def parser():
     nt = sub.add_parser("note", allow_abbrev=False, help="write or append an orchestrator note during a role request")
     nt.add_argument("--id", required=True, type=id_arg, help="the request's id, as start printed it")
     nt.add_argument("--path", required=True, help="the node evidence path under out/node/<ID>/")
-    nt.add_argument("--append", action="store_true", help="append stdin to the note")
+    mode = nt.add_mutually_exclusive_group()
+    mode.add_argument("--append", action="store_true", help="append stdin to the note")
+    mode.add_argument("--read", action="store_true", help="read the staged note or its pre-role baseline")
     return ap
 
 
@@ -281,171 +282,18 @@ def ladder(a):
     return 0
 
 
-def note_parts(path):
-    """A node evidence path, relative to the current worktree, with no path traversal or git metadata."""
-    parts = path.split("/")
-    if (path.startswith("/") or "\\" in path or "\0" in path or len(parts) < 4 or
-            parts[:2] != ["out", "node"] or
-            any(x in ("", ".", "..", ".git") or x.endswith(".tmp") for x in parts)):
-        raise Refused("--path must be a relative out/node/<ID>/<name> path")
-    return parts
-
-
-def open_root(root, create=False):
-    """Open a directory without following a link at its final component."""
-    if create:
-        try:
-            os.mkdir(root, 0o700)
-        except FileExistsError:
-            pass
-    try:
-        return os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError as e:
-        raise Failed("unsafe note directory %s: %s" % (root, e.strerror or e))
-
-
-def open_parent(root, parts, create=False):
-    """Open the leaf's parent by directory fd, never following a symlink in the path."""
-    fd = open_root(root, create=create)
-    try:
-        for part in parts[:-1]:
-            try:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            except FileNotFoundError:
-                if not create:
-                    os.close(fd)
-                    return None, parts[-1]
-                try:
-                    os.mkdir(part, 0o755, dir_fd=fd)
-                except FileExistsError:
-                    pass
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        return fd, parts[-1]
-    except OSError as e:
-        os.close(fd)
-        raise Failed("unsafe note path: %s" % (e.strerror or e))
-
-
-def read_relative(root, parts, with_signature=False):
-    """Read a regular file by path without following symlinks; missing paths return None."""
-    if not os.path.lexists(root):
-        return None
-    parent, leaf = open_parent(root, parts)
-    if parent is None:
-        return None
-    try:
-        try:
-            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
-        except FileNotFoundError:
-            return None
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise Failed("unsafe note destination: %s" % "/".join(parts))
-            with os.fdopen(fd, "rb") as stream:
-                fd = -1
-                data = stream.read()
-                st = os.fstat(stream.fileno())
-                signature = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
-                             stat.S_IMODE(st.st_mode)]
-                return (data, signature) if with_signature else data
-        finally:
-            if fd >= 0:
-                os.close(fd)
-    except OSError as e:
-        raise Failed("cannot read note destination %s: %s" % ("/".join(parts), e.strerror or e))
-    finally:
-        os.close(parent)
-
-
-def write_relative(root, parts, data, mode):
-    """Atomically write bytes below root, with directory fds preventing symlink traversal."""
-    parent, leaf = open_parent(root, parts, create=True)
-    tmp = None
-    try:
-        try:
-            existing = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            existing = None
-        if existing is not None and not stat.S_ISREG(existing.st_mode):
-            raise Failed("unsafe note destination: %s" % "/".join(parts))
-        for attempt in range(20):
-            candidate = ".%s.%d.%d.%d.tmp" % (leaf, os.getpid(), time.time_ns(), attempt)
-            try:
-                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=parent)
-                tmp = candidate
-                break
-            except FileExistsError:
-                continue
-        else:
-            raise Failed("cannot allocate a temporary note file for %s" % "/".join(parts))
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp, leaf, src_dir_fd=parent, dst_dir_fd=parent)
-        tmp = None
-        st = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
-        signature = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, stat.S_IMODE(st.st_mode)]
-        os.fsync(parent)
-        return signature
-    except OSError as e:
-        raise Failed("cannot write note %s: %s" % ("/".join(parts), e.strerror or e))
-    finally:
-        if tmp is not None:
-            try:
-                os.unlink(tmp, dir_fd=parent)
-            except OSError:
-                pass
-        os.close(parent)
-
-
 def note(a):
-    state = state_folder()
-    folder = request_folder(state, a.id)
-    parts = note_parts(a.path)
+    folder = request_folder(state_folder(), a.id)
+    cmd = [sys.executable, "-I", os.path.join(os.path.dirname(__file__), "role_check.py"),
+           "note", "--worktree", os.getcwd(), "--dir", folder, "--path", a.path]
+    if a.append:
+        cmd.append("--append")
+    if a.read:
+        cmd.append("--read")
     try:
-        data = sys.stdin.buffer.read()
+        return subprocess.run(cmd).returncode
     except OSError as e:
-        raise Failed("cannot read note bytes from stdin: %s" % (e.strerror or e))
-    lock_path = os.path.join(folder, "orchestrator-notes.lock")
-    try:
-        lock = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(lock, "wb") as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX)
-            root = os.path.join(folder, "orchestrator-notes")
-            saved = read_relative(root, ["index.json"])
-            try:
-                index = json.loads(saved.decode("utf-8")) if saved is not None else {}
-            except (UnicodeDecodeError, ValueError) as e:
-                raise Failed("cannot read orchestrator note index: %s" % e)
-            if not isinstance(index, dict):
-                raise Failed("orchestrator note index is not an object")
-            key = "/".join(parts)
-            previous = read_relative(root, parts)
-            previous_signature = index.get(key)
-            publish = previous is None
-            if previous is not None:
-                try:
-                    current, current_signature = read_relative(os.getcwd(), parts, with_signature=True)
-                    publish = current == previous and current_signature == previous_signature
-                except Failed:
-                    publish = False
-            if a.append:
-                if previous is None:
-                    previous = read_relative(os.getcwd(), parts) or b""
-                data = previous + data
-            write_relative(root, parts, data, 0o600)
-            if publish:
-                index[key] = write_relative(os.getcwd(), parts, data, 0o666)
-            else:
-                index[key] = previous_signature if (isinstance(previous_signature, list) and len(previous_signature) == 6 and
-                                                     all(type(v) is int for v in previous_signature)) else [0, 0, 0, 0, 0, 0]
-            write_relative(root, ["index.json"], (json.dumps(index, sort_keys=True) + "\n").encode("utf-8"), 0o600)
-    except OSError as e:
-        raise Failed("cannot lock orchestrator notes for request %d: %s" % (a.id, e.strerror or e))
-    return 0
+        raise Failed("cannot run the note command: %s" % (e.strerror or e))
 
 
 def main(argv):
