@@ -434,4 +434,50 @@ ck "C04-AC-5 default table: gears opus first attempt passed 0 of 1" \
 ck "C04-AC-5 default table: gears opus gate failed 1 of 1" \
 	table_figure "$G" "$O" 'gate_failed 1/1 (100.0%)'
 
+# Two configured repositories share the widgets ledger, with C03's repo field identifying each run.
+identity_home=$tmp/identity-home
+identity_data=$tmp/identity-data
+mkdir -p "$identity_home/.config/noodlebot" "$identity_data/state/widgets" || exit 1
+identity_list=$identity_home/.config/noodlebot/repos
+printf '%s\n' acme/widgets beta/widgets >"$identity_list"
+{
+	line acme/widgets "$H" green 3 1
+	line github:beta/widgets "$S" gate_failed 3 1
+} >"$identity_data/state/widgets/role-runs.jsonl"
+hm_main=$hm; hm=$identity_home; dt_main=$dt; dt=$identity_data
+run shared --json
+ck "C04-AC-4 shared ledger: the command exits 0" rc_is shared 0
+q "C04-AC-4 shared ledger: acme counts only its green run" shared acme/widgets "$IMP" all outcomes '{"green":1}'
+q "C04-AC-4 shared ledger: beta counts only its prefixed gate-failed run" shared beta/widgets "$IMP" all outcomes '{"gate_failed":1}'
+q "C04-AC-4 shared ledger: acme has its Haiku run" shared acme/widgets "$IMP" "$H" attempts.1.total 1
+q "C04-AC-4 shared ledger: beta has its Sonnet run" shared beta/widgets "$IMP" "$S" attempts.1.total 1
+q "C04-AC-4 shared ledger: acme has no beta model group" shared acme/widgets "$IMP" "$S" attempts.1.total absent
+q "C04-AC-4 shared ledger: beta has no acme model group" shared beta/widgets "$IMP" "$H" attempts.1.total absent
+q "C04-AC-4 shared ledger: aggregate counts each physical run once" shared all "$IMP" all outcomes '{"green":1,"gate_failed":1}'
+
+# The scheduler treats the list's github: prefix as an alias for the bare owner/name.
+line acme/widgets "$H" green 3 1 >"$identity_data/state/widgets/role-runs.jsonl"
+printf '%s\n' github:acme/widgets >"$identity_list"
+run prefixed --json
+run prefixed_selected --repo acme/widgets --json
+ck "C04-AC-5 prefixed list entry: the command exits 0" rc_is prefixed 0
+q "C04-AC-5 prefixed list entry: repos contains the canonical name" prefixed - - - repos '["acme/widgets"]'
+prefixed_selection() {
+	rc_is prefixed_selected 0 &&
+		python3 -I "$tmp/q.py" "$tmp/prefixed_selected.out" - - - repos '["acme/widgets"]' &&
+		python3 -I "$tmp/q.py" "$tmp/prefixed_selected.out" acme/widgets "$IMP" all outcomes '{"green":1}'
+}
+ck "C04-AC-4 C04-AC-5 prefixed-only list: --repo acme/widgets succeeds with its canonical repo and owned run" prefixed_selection
+
+printf '%s\n' github:acme/widgets acme/widgets >"$identity_list"
+run aliases --json
+run alias_selected --repo acme/widgets --json
+hm=$hm_main; dt=$dt_main
+ck "C04-AC-5 alias list: the command exits 0" rc_is aliases 0
+q "C04-AC-5 alias list: repos contains one canonical name" aliases - - - repos '["acme/widgets"]'
+q "C04-AC-4 alias list: aggregate counts the owned run once" aliases all "$IMP" all outcomes '{"green":1}'
+ck "C04-AC-4 alias list: --repo acme/widgets exits 0" rc_is alias_selected 0
+q "C04-AC-4 alias list: bare selection reports canonical repos" alias_selected - - - repos '["acme/widgets"]'
+q "C04-AC-4 alias list: bare selection reports the owned run once" alias_selected acme/widgets "$IMP" all outcomes '{"green":1}'
+
 [ "$fails" -eq 0 ]

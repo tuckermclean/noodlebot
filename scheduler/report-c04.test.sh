@@ -114,4 +114,15 @@ ok "C04-AC-6: with a directory at the ledger's path the overview is still posted
 ok "C04-AC-6: with a directory at the ledger's path the overview has no heading" sh -c "! grep -qF 'Models & attempts' '$tmp/dir' && ! grep -qF 'no role runs recorded' '$tmp/dir'"
 ok "C04-AC-6: with a directory at the ledger's path stderr has exactly one line, starting 'report.py: '" sh -c "[ \"\$(wc -l <'$tmp/cerr')\" = 1 ] && grep -q '^report\.py: ' '$tmp/cerr'"
 
+# Both rows are in the ledger read through --state, but the overview belongs to owner/empty.
+{
+	run empty N1 1 implementer 1 green "$H" 2026-04-01T09:00:00Z
+	run other N1 1 implementer 1 gate_failed "$X" 2026-04-01T10:00:00Z
+} >"$root/state/empty/role-runs.jsonl"
+crun empty 2026-04-06T09:00:00; cfirst 2026-04-06 "$tmp/mixed"
+ok "C04-AC-6: the Monday overview is posted with a mixed ledger" grep -qF 'Morning overview, 2026-04-06' "$tmp/mixed"
+ok "C04-AC-6: the mixed ledger overview has the weekly heading" grep -qxF '**Models & attempts, 2026-03-30 to 2026-04-05:**' "$tmp/mixed"
+ok "C04-AC-6: the mixed ledger overview counts the log repository's run" grep -Eq "^- $H: first attempt 100(\.0+)?% \(1/1\)" "$tmp/mixed"
+ok "C04-AC-6: the mixed ledger overview omits the foreign repository's model" sh -c "! grep -qF -- '- $X:' '$tmp/mixed'"
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
