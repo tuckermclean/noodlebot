@@ -22,7 +22,6 @@ import math
 import os
 import re
 import sys
-from contextlib import ExitStack
 
 VERSION = 1
 ALL = "all"
@@ -96,47 +95,97 @@ def ledger_path(root, repo):
 
 
 def ledger_entry(path):
-    """Resolve aliases only when the kernel can traverse the original path."""
+    """Identify the directory entry after resolving only its parent directories.
+
+    A final-component symlink is itself an entry C03 can replace atomically. Keep
+    that entry distinct from its target; aliases through directory symlinks still
+    converge on the same parent and basename. Do not normalize a path whose
+    original traversal fails (notably a broken symlink followed by ``..``).
+    """
     try:
-        # Even strict realpath can collapse a directory followed by .. without search permission.
-        if os.access(path, os.F_OK):
-            return os.path.realpath(path, strict=True)
+        os.stat(path)
+        parent, name = os.path.split(path)
+        return os.path.join(os.path.realpath(parent or ".", strict=True), name)
     except OSError:
         pass
     return path
 
 
-def open_ledgers(stack, paths_by_repo, selected):
-    """Pin each selected ledger until its owners are known. Other paths only need metadata."""
-    # C03 can replace the file at a shared directory entry between opens. Resolve
-    # each distinct spelling once and open only one snapshot of that entry.
+def open_ledgers(paths_by_repo, selected):
+    """Read selected snapshots with one descriptor at a time; stat other ledgers."""
     entries = {path: ledger_entry(path) for path in dict.fromkeys(paths_by_repo.values())}
     by_entry = {}
     for repo, path in paths_by_repo.items():
         by_entry.setdefault(entries[path], []).append(repo)
 
-    files, owners, unreadable = {}, {}, set()
+    snapshots, owners, unreadable = {}, {}, set()
     for aliases in by_entry.values():
         requested = [repo for repo in aliases if repo in selected]
         path = paths_by_repo[(requested or aliases)[0]]
         try:
             if requested:
-                # Preserve the original --state traversal. Hard links can diverge before
-                # open, so only the descriptor identifies the file we will actually read.
-                ledger = stack.enter_context(open(path, "rb"))
-                info = os.fstat(ledger.fileno())
+                # Open each distinct directory entry separately: a final-component
+                # symlink may have changed since ledger_entry() inspected it. fstat
+                # then joins stable symlinks and hard links by the snapshot actually
+                # opened, while the context bounds descriptors to one.
+                with open(path, "rb") as ledger:
+                    info = os.fstat(ledger.fileno())
+                    key = (info.st_dev, info.st_ino)
+                    owners.setdefault(key, set()).update(aliases)
+                    if key not in snapshots:
+                        snapshots[key] = parse_ledger(ledger.read().splitlines())
             else:
                 info = os.stat(path)
+                key = (info.st_dev, info.st_ino)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
             unreadable.update(requested)
             continue
-        key = (info.st_dev, info.st_ino)
-        owners.setdefault(key, set()).update(aliases)
-        if requested:
-            files.setdefault(key, ledger)
-    return files, owners, unreadable
+        if not requested:
+            owners.setdefault(key, set()).update(aliases)
+    return snapshots, owners, unreadable
+
+
+def valid_record(obj):
+    """Whether a row has the producer fields needed for its kind and ownership."""
+    kind, outcome = obj.get("kind"), obj.get("outcome")
+    if not isinstance(outcome, str) or not outcome:
+        return False
+    if kind == "node":
+        return isinstance(obj.get("node"), str) and bool(obj["node"])
+    if kind == "slice":
+        return (isinstance(obj.get("node"), str) and bool(obj["node"])
+                and type(obj.get("slice")) is int and obj["slice"] > 0
+                and outcome in ("passed", "stopped"))
+    if kind != "run":
+        return False
+    role = obj.get("role")
+    if outcome == UNRECORDED:
+        # Older ledgers wrote the ordinary run key with null slice fields for
+        # dispatches that had no recognized role; keep those fixture/legacy rows.
+        if ("node" in obj and "slice" in obj and "attempt" in obj and role is None
+                and obj["node"] is None and obj["slice"] is None and obj["attempt"] is None):
+            return True
+        # C03's dispatch-only line has no node, slice or attempt. Its session,
+        # dispatch, role and label identify a real producer row; fill metadata
+        # such as cost, tokens and started is deliberately not required.
+        if ("role" in obj and role in (None, "tester", "implementer", "reviewer")
+                and isinstance(obj.get("session"), str) and bool(obj["session"])
+                and isinstance(obj.get("dispatch"), str) and bool(obj["dispatch"])
+                and "label" in obj and (obj["label"] is None or isinstance(obj["label"], str))):
+            return True
+    if not isinstance(obj.get("node"), str) or not obj["node"] or role not in ("tester", "implementer", "reviewer"):
+        return False
+    if role == "reviewer":
+        review = obj.get("review")
+        if review in ("fresh", "resolution"):
+            return ("slice" in obj and obj["slice"] is None
+                    and "attempt" in obj and obj["attempt"] is None)
+        return (review == "slice" and type(obj.get("slice")) is int and obj["slice"] > 0
+                and type(obj.get("attempt")) is int and obj["attempt"] > 0)
+    return (type(obj.get("slice")) is int and obj["slice"] > 0
+            and type(obj.get("attempt")) is int and obj["attempt"] > 0)
 
 
 def parse_ledger(lines):
@@ -156,7 +205,7 @@ def parse_ledger(lines):
             obj = json.loads(text)
         except (ValueError, RecursionError):
             obj = None
-        if not isinstance(obj, dict) or obj.get("kind") not in ("run", "slice", "node"):
+        if not isinstance(obj, dict) or not valid_record(obj):
             skipped += 1
             continue
         label = obj.get("repo")
@@ -406,19 +455,14 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
     paths_by_repo = {repo: path_for(repo) for repo in population}
     selected = set(repos)
     groups, lines = {}, 0
-    with ExitStack() as stack:
-        files, owners, unreadable = open_ledgers(stack, paths_by_repo, selected)
-        for key, ledger in files.items():
-            requested = selected & owners[key]
-            try:
-                items, skipped = parse_ledger(ledger)
-            except OSError:
-                unreadable.update(requested)
-                continue
-            owned, ambiguous = group_owned(items, owners[key])
-            lines += skipped + ambiguous
-            for repo in requested:
-                count_repo(groups, repo, owned.get(repo, ()), since, until)
+    snapshots, owners, unreadable = open_ledgers(paths_by_repo, selected)
+    for key, snapshot in snapshots.items():
+        items, skipped = snapshot
+        requested = selected & owners[key]
+        owned, ambiguous = group_owned(items, owners[key])
+        lines += skipped + ambiguous
+        for repo in requested:
+            count_repo(groups, repo, owned.get(repo, ()), since, until)
     return {
         "version": VERSION,
         "since": since.isoformat(),
