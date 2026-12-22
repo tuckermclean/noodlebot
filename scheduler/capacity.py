@@ -409,13 +409,18 @@ def load(state):
         return empty, "bad"
 
 
-def write(state, led):
-    """The ledger replaced atomically from a temporary file in its folder (OSError when that cannot be done)."""
+def write(state, led, check=None):
+    """Publish the prepared ledger atomically unless the final admission check gives refusal reasons."""
     fd, tmp = tempfile.mkstemp(prefix="capacities.", suffix=".tmp", dir=state)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(led, f, indent=1, sort_keys=True)
+        if check is not None:
+            why = check()
+            if why:
+                return why
         os.replace(tmp, os.path.join(state, LEDGER))
+        return []
     finally:
         try:
             os.unlink(tmp)
@@ -723,8 +728,7 @@ def view(name, c, key=None, priority=False):
             fields["quota_reading"] = quota_contexts.get(quota_context, {}).get("quota_reading", fields["quota_reading"])
         if c.quota_context:
             quota_contexts[c.quota_context] = {k: fields[k] for k in (
-                "windows", "samples5h", "quota_reading", "soft", "hard", "available", "refuse",
-                "quota_gate", "quota_limit")}
+                "windows", "samples5h", "quota_reading", "soft", "quota_gate", "quota_limit")}
 
         fields["quota_contexts"] = quota_contexts
     return fields, refuse, (s["reserve"] if metered else 0.0)
@@ -734,6 +738,13 @@ def refresh(c, names):
     """Each named profile's record as of c's time, into the ledger in memory; the caller writes it."""
     for name in names:
         c.led["profiles"].setdefault(name, {}).update(view(name, c)[0])
+
+
+def publication_refusals(name, c):
+    """The quota lock excludes cache changes. Scan for new rejections, then check the clock just before publication."""
+    c.codex = codex_holds(c.state)
+    c.now = c.fixed_now if c.fixed_now is not None else time.time()
+    return codex_refusals(name, c, quota_facts(c))
 
 
 def select(a, c, writable, state):
@@ -768,6 +779,7 @@ def select(a, c, writable, state):
             if why:
                 refused.append("%s: %s" % (name, "; ".join(why)))
                 continue
+        check = (lambda: publication_refusals(name, c)) if codex else None
         if writable:
             cl = {"time": c.now, "reserve": reserve}
             start = proc_start(a.holder) if a.holder is not None else None
@@ -777,35 +789,25 @@ def select(a, c, writable, state):
             previous = claims.get(a.claim)
             claims[a.claim] = cl
             refresh(c, names)
-        if codex:
-            # Cache publication is excluded by the quota lock. Read new provider
-            # events after preparing the ledger, then sample time after the scan.
-            c.codex = codex_holds(state)
-            c.now = c.fixed_now if c.fixed_now is not None else time.time()
-            why = codex_refusals(name, c, quota_facts(c))
+            try:
+                why = write(state, c.led, check)
+            except OSError:
+                # Non-metered profiles may proceed without a record, still subject to admission.
+                why = check() if check else []
+                if fields["metered"]:
+                    say("capacity: %s: not eligible, capacities.json cannot be written; it starts nothing until it can be"
+                        % name)
+                    why.append("capacities.json cannot be written")
             if why:
-                if writable:
-                    if previous is None:
-                        claims.pop(a.claim)
-                    else:
-                        claims[a.claim] = previous
-                refused.append("%s: %s" % (name, "; ".join(why)))
-                continue
-            if writable:
-                cl["time"] = c.now
-        if not writable:   # a non-metered profile proceeds without the record
-            chosen = name
-            break
-        try:
-            write(state, c.led)
-        except OSError:
-            c.led["profiles"][name]["claims"].pop(a.claim, None)
-            if fields["metered"]:
-                refresh(c, names)
-                say("capacity: %s: not eligible, capacities.json cannot be written; it starts nothing until it can be"
-                    % name)
-                refused.append("%s: capacities.json cannot be written" % name)
-                continue
+                if previous is None:
+                    claims.pop(a.claim)
+                else:
+                    claims[a.claim] = previous
+        elif check:
+            why = check()
+        if why:
+            refused.append("%s: %s" % (name, "; ".join(why)))
+            continue
         chosen = name
         break
     if budget_refused:

@@ -924,9 +924,10 @@ def profile_context(r, context):
     history = contexts.get(context) if isinstance(contexts, dict) else None
     if not isinstance(history, dict):
         history = {}
-    row.update(windows={}, samples5h=[], quota_reading={}, soft=[], refuse=[], quota_context=context)
-    for key in ("windows", "samples5h", "quota_reading", "soft", "hard", "available",
-                "refuse", "quota_gate", "quota_limit"):
+    # Keep the live pool's refusals (caps, provider holds, credentials and spending).
+    # profile_reasons replaces the writer's quota and projection reasons at display time.
+    row.update(windows={}, samples5h=[], quota_reading={}, soft=[], quota_context=context)
+    for key in ("windows", "samples5h", "quota_reading", "soft", "quota_gate", "quota_limit"):
         if key in history:
             row[key] = history[key]
     return row

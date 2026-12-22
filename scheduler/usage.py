@@ -100,9 +100,8 @@ def quota_context_marks(d):
     return out
 
 
-def quota_attempts(d, events):
+def quota_attempts(marks, events):
     """Align old unnumbered markers when they account for every earlier start."""
-    marks = quota_context_marks(d)
     attempts = {i: (when, context) for i, when, context in marks if i is not None}
     legacy = [(when, context) for i, when, context in marks if i is None]
     starts = sum(e.get("type") == "start" for e in events)
@@ -119,18 +118,24 @@ def readings(root, now, quota_context=None):
     pats = [os.path.join(root, "*", k, "*") for k in ("node", "issue", "pr", "pickup", "adopt", "probe")]
     for d in [d for p in pats for d in glob.glob(p)]:
         try:
-            m = harness.log_stat(d).get("mtime")   # the raw log's age, not the events file's: the real clock
+            log = harness.log_stat(d)
+            m = log.get("mtime")   # the raw log's age, not the events file's: the real clock
             if m is None or m < time.time() - WEEK:
                 continue
+            attributed = quota_context is not None and harness.state_backend(d).NAME == "codex"
+            if attributed:
+                # Fresh starts replace the raw file before publishing index zero.
+                # Resumes append a marker and keep the same file and earlier indices.
+                generation = os.stat(log["path"])
             evs = harness.events(d, write=False, types={"usage", "start"})
+            if attributed:
+                marks = quota_context_marks(d)
+                if not os.path.samestat(generation, os.stat(log["path"])):
+                    continue
+                attempts, starts = quota_attempts(marks, evs)
+                m = generation.st_mtime
         except Exception:
             continue
-        try:
-            codex_log = harness.state_backend(d).NAME == "codex"
-        except Exception:
-            continue
-        attributed = quota_context is not None and codex_log
-        attempts, starts = quota_attempts(d, evs) if attributed else ({}, 0)
         index = -1
         prof, seen = profile_file(d), {}
         for e in evs:
