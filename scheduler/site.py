@@ -513,7 +513,10 @@ def throttle_file(root, line, now):
             reset = num(v.get("resetsAt"))
             expired = reset is not None and reset <= now
             st = None if expired else v.get("status")
-            observed = integ(v.get("observed"))
+            try:
+                observed = integ(v.get("observed"))
+            except OverflowError:
+                observed = None
             wins.append({"name": text(str(k)), "utilization": None if expired else num(v.get("utilization")),
                          "resets_at": integ(reset), "status": cut(text(st), 60) if isinstance(st, str) else None,
                          "observed_at": observed})

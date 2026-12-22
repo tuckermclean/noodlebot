@@ -37,6 +37,7 @@ import glob
 import http.server
 import importlib.util
 import json
+import math
 import os
 import re
 import signal
@@ -676,10 +677,14 @@ def r_throttle(m, req):
         reset = num(x.get("resetsAt"))
         expired = reset is not None and reset <= now
         observed = num(x.get("observed"))
+        try:
+            observed_at = int(observed) if observed is not None and math.isfinite(observed) else None
+        except OverflowError:
+            observed_at = None
         return {"utilization": None if expired else num(x.get("utilization")),
                 "resets_at": int(reset) if reset is not None else 0,
                 "status": None if expired else str(x.get("status") or ""),
-                "observed_at": int(observed) if observed is not None else None}
+                "observed_at": observed_at}
     five = w.get("five_hour") if isinstance(w.get("five_hour"), dict) else {}
     five_reset, five_utilization = num(five.get("resetsAt")), num(five.get("utilization"))
     projected = num(u.get("projected5h")) if five_reset is not None and five_reset > now and five_utilization is not None else None
