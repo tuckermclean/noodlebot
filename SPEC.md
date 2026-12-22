@@ -94,44 +94,61 @@ way.
   then turns auto-merge on and marks that head with the `noodlebot/auto-gate` commit status, which the base branch's
   rules require from the bot's App; it does nothing while they do not. Only the loop marks a PR: a session's forge CLI
   refuses both marks, and the gate undoes any mark it has no record of making. Spec and adoption PRs are never gated.
-- **Inference profiles** (nodes S18–S22). A session runs under a named inference profile: the built-in `anthropic`
-  profile is the OAuth token and settings of a plain deployment, and a configured profile
-  (`~/.config/noodlebot/profiles/<name>`) names an Anthropic-compatible endpoint, its credential and its model aliases
-  (the first is `deepseek`, and a local endpoint may follow). `SCHED_PROFILE` pins one profile; `SCHED_PROFILES` gives
-  the order automatic failover tries. Capacity is accounted per profile (usage windows and their observation age,
-  availability, cooldowns, concurrency, metered spend under a finite admission policy — a bound on which sessions
-  are admitted, not on what a running session may spend), a hard limit makes a profile
-  ineligible for new work while its worktree, commits and evidence stay, and a different profile restarts the work
-  without the previous conversation. Every session records its profile, and `SCHED_SCOPE_ISSUES` limits starts to an
-  allowlist of owner-approved issues; with S18 and S20 alone the owner can run restricted development of the
-  initiative on the DeepSeek profile, with the account bounded at the provider until T06's admission policy lands.
-  Credentials stay outside the repositories, in `~/.config/noodlebot/`. A local profile is infrastructure support
-  until a real test-first workload on it is recorded and accepted; only then is it qualified and the independence
-  baseline, and a missing qualification never stands in for the operational claim.
-- **Codex** (nodes S25–S29, S36). Codex is a second harness backend, and a profile names its harness: the built-in `codex`
-  profile runs Codex with GPT on the owner's own ChatGPT login, which Codex reads from its usual place and the scheduler
-  never reads or copies; it runs under the same model policy, its profile mapping the policy's tiers to GPT models; no
-  session of one harness sees another's credential, and a conversation is never resumed across harnesses. A harness
-  without role-agent dispatch (`roles`) runs no node build, update or feedback session, so the roles' rules are never
-  weakened to fit it; which roles and session kinds run under Codex is decided by a recorded real run, not assumed. A
-  role session runs under Codex only for a role that run qualified, held to its role by Codex's sandbox and by the
-  scheduler's check of every role session's result, which fails a session that broke its role's rule and never hands it
-  back. Its capacity is its own profile's, held by its usage limits and never metered.
-- **Inference market** (nodes S30–S35, T08, C05). The owner's catalog (`~/.config/noodlebot/catalog.json`) lists each
-  model the machine may run: its pool (an inference profile, whose capacity record is the pool's and whose harness is
-  the model's), its model id there, the efforts it supports, its provisional tier 0–6 and its marginal cost
-  (subscription or a price). A version 2 model policy gives every role a ladder of rungs, each a tier range and an
-  effort, and the role `difficult` one rung for a problem a ladder did not resolve. The router picks, for a role's rung,
-  the best-value qualified model whose pool has capacity now (subscription allowance first, then the cheapest metered
-  price; once a model has enough recent runs of the role, its measured effective cost per verified slice orders it
-  within the rung, a subscription's runs costed by the allowance they displace), claims the pool through the capacity selection and records why. The loop starts each session on its role's
-  pick; inside a node build, each tester, implementer and reviewer run is a role request the loop serves as its own
-  role session on any pool, held to its role by the role guard, while the orchestrator keeps the brief, every handoff
-  check, the frozen-test lines, fresh reviewers and the retry budget. A unit or a role run climbs a rung only on its
-  own failure; a limit, provider error or refused model moves it sideways within the rung. One monthly budget bounds
-  admissions across every metered pool, and the routing figures (throughput, first-pass success, rework, effective
-  cost) inform the owner, who alone changes tiers, ladders, prices and budgets. Version 1 policies and a machine with
-  no catalog work as before.
+### Inference targets
+
+The inference market uses the owner's numbered ladder for the qualification and escalation described in §1.
+The owner alone maintains `~/.config/noodlebot/inference.json`. The scheduler validates it as a
+whole before a new start and uses one immutable snapshot for selection, dispatch and accounting. JSON
+object keys are unique. Names are stable identifiers. The file has one schema version and these types.
+
+| Type | Fields |
+|---|---|
+| Provider | Named endpoint or adapter-native service, with an external credential reference when needed. Credentials are obtained by the adapter at execution time. |
+| Pool | Named provider/account allowance or spending boundary with concurrency, admission reservation, spend cap and optional quota policy overrides as applicable. Multiple targets may share a pool. Targets that share a provider allowance share its pool. |
+| Target | Named tuple of harness, provider, exact provider model ID, exact effort and pool. Billing is either subscription or metered with decimal USD rates per million tokens for input, output and applicable cache buckets. A target's billing mode agrees with its pool's admission policy. |
+| Ladder | One ordered list of rungs, numbered consecutively from 1. Each rung contains a nonempty ordered list of distinct target names. A target may appear in several rungs. |
+| Role binding | Exactly one fixed target or one starting rung of that ladder, for orchestrator, pickup, triage, tester, implementer, slice reviewer, final reviewer and difficult. The eligible suffix supplies the ladder attempt budget. A fixed binding supplies one work attempt. |
+
+A provider, pool or target reference must resolve. The selected adapter validates the specific
+endpoint/model/effort combination and exposes the supported role and session capabilities. A mismatch
+or unsupported model or effort yields an explicit validation error. A known but temporarily unavailable
+target can be configured and remains ineligible until its required checks pass. The deployed schema
+uses no profile aliases or ordinal model tiers. The operator converts old owner files once, validates
+the candidate before activation and can roll back using the paired prior release and configuration.
+Runtime records from earlier releases remain readable. The shared monthly budget remains in
+`~/.config/noodlebot/budget` and uses UTC months.
+
+For a fixed binding, capacity unavailability waits on that target. For a ladder binding, selection
+is confined to the current rung. Among candidates admitted by capability, freshness, capacity and spend,
+the router prefers subscriptions with usable allowance, least used first, then metered targets by
+the owner's blended price. Declaration order breaks ties. A scoped provider refusal tries other
+eligible candidates in the same rung. When none qualify, the role waits with the same attempt count.
+Only an actual failure of that role moves it up a rung. A review verdict requesting changes goes
+back to implementation. After the last work attempt fails, the existing single `difficult` request
+uses its binding with the prior evidence and the same guard, then the workflow stops for the owner
+if it fails. Each decision records the candidate reasons and the target claimed. Claims, pool spend
+limits and the monthly budget gate every admitted metered start.
+
+The harness registry is the only dispatch surface. Each adapter implements target validation and
+capability discovery, guarded start and resume, event normalization and replay, normalized results
+and tokens, and quota observation or an explicit unsupported status. Backend-specific credential
+handling, endpoint setup, process invocation and guard registration stay in the adapter.
+Start receives the resolved target, worktree, prompt, session kind and guard identity. Resume also
+receives the pinned conversation identity and requires the same harness, provider, model, effort and
+pool. A different target identity may start a fresh conversation using the durable work and evidence.
+Capabilities identify supported session kinds, roles and operations. A guarded kind requires verified
+enforcement before launch and independent result checks before handoff, including evidence of effective
+confinement when hook failure could otherwise allow the action.
+
+A normalized result carries terminal outcome, final text, execution identity and observed token
+counts with missing counts identified. Metered runs use the rate card pinned at admission, applied to
+normalized disjoint billable token buckets. Unknown spend remains explicit and conservatively reserved.
+Subscriptions show window use, reset and observation age from the pool. A shared window reading supplies
+only the usage information the provider observed. The authoritative operational quota store is shared
+by admission, ranking and status. It keeps per-pool supported windows, latest applicable observations
+and provider status. Missing, stale, expired or unsupported required quota holds the pool unless the
+owner explicitly opts out. Probe and refresh operations are bounded. Existing sessions keep their
+claims, guard rules and result checks as the next selection changes.
 
 ## 3. Node spec template
 

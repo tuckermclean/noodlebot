@@ -5,7 +5,7 @@
 | now | T10, M01 | none | S |
 
 **Owns:** the read-only quota output in `scheduler/capacity.py`, its rendering in `scheduler/loops.sh status`, the CLI usage in `README.md`, and focused offline status tests and fixtures with their Makefile entries.
-**Resolves:** #426
+**Resolves:** #426, #440
 
 ## Purpose
 
@@ -13,18 +13,19 @@ The capacity CLI and `loops.sh status` show the persisted quota and admission ho
 
 ## Tests
 
-- A capacity CLI test uses a fixture with the default single pool, a multi-pool configuration, a pool reachable through the router with no ledger entry, and metered, stale and unknown pools.
+- A capacity CLI test uses a fixture with the converted single pool, a multi-pool configuration, a pool in the effective configuration with no ledger entry, and metered, stale and unknown pools.
 - A `loops.sh status` command test exercises the rendering of fixture capacity output with no live loop or provider. It checks that pool rows and existing loop status both appear.
+- Add coverage in new focused status test files and fixtures. Existing frozen status and spend tests keep their current assertions.
 
 ## Changes
 
-1. Provide read-only quota output through `capacity.py` for every pool in the effective configuration, including built-in defaults, configured metered pools and routeable catalog pools. For each window show utilization, reset and observation age where recorded. Identify missing, stale, expired and unsupported quota and give each pool's current hold reason, if any, using the same policy as admission. Preserve the metered spend reporting. Document the CLI and keep the quota query free of provider calls, model turns, claims and state writes. *T11-AC-1.*
+1. Provide read-only quota output through `capacity.py` for every pool in the effective configuration, including configured subscription and metered pools and pools without observations. For each window show utilization, reset and observation age where recorded. Identify missing, stale, expired and unsupported quota and give each pool's current hold reason, if any, using the same policy as admission. Preserve the metered spend reporting. Document the CLI and keep the quota query free of provider calls, model turns, claims and state writes. *T11-AC-1.*
 2. Use the capacity output in `loops.sh status` so the same pool, window, age and hold information is readable from the operator's status command alongside the loop summaries. Show unavailable values explicitly even when a pool has no ledger entry. *T11-AC-2.*
 
 ## Gate
 
 - **T11-AC-1** — Capacity status includes every effective pool and prints each window's utilization, reset and age where available, with the same hold reason as the admission evaluator. A pool with missing data is still listed. Metered information remains available. The command makes no provider call and changes no ledger or claims. *Verify:* fixture-driven capacity CLI test with a controlled clock.
-- **T11-AC-2** — `loops.sh status` renders the pool and window details, reading age and hold reason for multi-pool and default single-pool installations alongside the existing loop summaries. *Verify:* command test with fixture capacity output.
+- **T11-AC-2** — `loops.sh status` renders the pool and window details, reading age and hold reason for multi-pool and converted single-pool installations alongside the existing loop summaries. *Verify:* command test with fixture capacity output.
 
 ## Risks
 

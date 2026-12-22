@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | C02, R01 | C04 | M |
+| now | C02, R01 | C04, C06 | M |
 
 **Owns:** `scheduler/role_runs.py` (new), `scheduler/role_runs.test.sh` (new), `scheduler/run-session-c03.test.sh` (new) and their lines in the `Makefile`'s `TESTS`, the fixtures `scheduler/testdata/role-runs/` (new); in `plugin/skills/node/SKILL.md`, the role-run record (a new paragraph of step 1 or a section of its own, and the sentences that point to it from the RED, GREEN, review, fresh review, resolution review and feedback steps); in `plugin/skills/triage/SKILL.md`, the role-run record of §4's resolution review; in `scheduler/run-session.sh`, the fill of the record after the record stage has ended and its line in the header comment.
 **Resolves:** #296
