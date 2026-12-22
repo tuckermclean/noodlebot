@@ -2529,21 +2529,19 @@ role_publish_notes() {
 	python3 -I "$here/role_check.py" publish-notes --worktree "$2" --dir "$1" ||
 		{ say "${saw:+$saw; }$(task_name "${1%/roles/*}"): role request ${1##*/}: orchestrator notes could not be published"; return 1; }
 }
-# role_handoff <request dir> <worktree> [<outcome> <route outcome> <reason>]: publish once, then write the terminal result.
-# If a result write fails, keep the outcome in the loop so the next tick retries the write without judging the published notes.
+# role_handoff <request dir> <worktree> [<outcome> <route outcome> <reason>]: publish, then write the terminal result.
+# Keep the checked outcome before the first write. A failed publication or result write retries from the sealed
+# notes at the next tick, without judging a partial publication as role output.
 role_handoff() {
 	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g
 	local -a pending
 	if [ -n "$outcome" ]; then
-		if ! role_publish_notes "$q" "$wt"; then
-			[ "$outcome" = stopped ] || { outcome=failed; ro=failed; }
-			why="${why:+$why; }orchestrator notes could not be published"
-		fi
 		role_pending[$q]=$outcome$'\n'$ro$'\n'$why
 	else
 		mapfile -t pending <<<"${role_pending[$q]}"
 		outcome=${pending[0]} ro=${pending[1]} why=${pending[2]}
 	fi
+	role_publish_notes "$q" "$wt" || return 1
 	if ! role_finish "$q" "$outcome" "$ro" "$why"; then
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is tried again at the next tick"
 		return 1

@@ -8,7 +8,8 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   records WT in SNAP (made if absent): HEAD and the branch, the index's tree, the tree
                                   of the working files (tracked and untracked, the ignored tracked ones included: through
                                   a temporary index seeded from the index's tree: the session's index gets no working file),
-                                  the untracked ignored files with their sizes and mtimes, the folders, the nested .git
+                                  the untracked ignored files with sizes, mtimes and (for regular node notes) bytes,
+                                  the folders, the nested .git
                                   entries (every .git below the root, the root's own apart: a folder's mode, a file's or a
                                   link's content), a copy of .noodlebot/roles.yaml when there is one, and the git
                                   configuration and hooks (config, config.worktree, hooks, info, commondir and gitdir of the
@@ -39,7 +40,8 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   index. The nested .git entries the session made are removed first; the files it created
                                   (ignored ones too), the nested repositories and the symbolic links it made are removed, with
                                   the folders they leave empty; a path that cannot be removed does not stop the rest. A changed
-                                  untracked ignored file that existed is not restored (only its size and mtime are kept). Exit 0,
+                                  ignored node note is restored from its snapshot bytes. Other pre-existing ignored files
+                                  keep only their size and mtime in the snapshot and are not restored. Exit 0,
                                   or 1 with every failure named on stderr.
 
 A linked worktree's `.git` file (its pointer to its own git directory) is saved by snapshot, compared by check before any
@@ -455,7 +457,7 @@ def save_roles(wt, d):
     return False
 
 
-def snapshot(wt, d):
+def snapshot(wt, d, request=None):
     """Records the worktree in d, unless d is complete already."""
     os.makedirs(d, exist_ok=True)
     if os.path.isfile(os.path.join(d, COMPLETE)):
@@ -466,6 +468,12 @@ def snapshot(wt, d):
     gitcfg = git_manifest(gdirs)
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         rec = state(wt, tmp)
+    # The snapshot owns its own copy. Neither check nor restore reads the editable note store.
+    baseline = note_baseline(wt)
+    rec["ignored_notes"] = {path: [data, os.lstat(os.path.join(wt, path)).st_mode & 0o777]
+                            for path, data in baseline.items() if path in rec["ignored"]}
+    if request:
+        prepare_notes(request, baseline)
     rec["folders"] = folders(wt)
     rec["roles"] = save_roles(wt, d)
     rec["dotgit"] = dotgit
@@ -488,6 +496,14 @@ def load_guard(path):
     return module
 
 
+def note_matches(wt, path, data):
+    """A missing file or a link in place of a regular note is a change too."""
+    try:
+        return read_relative(wt, note_parts(path)) == data
+    except Failure:
+        return False
+
+
 def changed_paths(wt, rec, now):
     """Every path changed since the snapshot: in the commits since the snapshot's HEAD (both sides of a rename), in the working
     files and the index, among the ignored files, and the nested .git entries that are new or changed (as <dir>/.git)."""
@@ -497,6 +513,9 @@ def changed_paths(wt, rec, now):
             out.update(names(git(wt, "diff-tree", "-r", "--no-renames", "--name-only", "-z", rec[key], now[key])))
     out.update(p for p, sig in now["ignored"].items() if rec["ignored"].get(p) != sig)
     out.update(p for p in rec["ignored"] if p not in now["ignored"])
+    for path, (encoded, _) in rec.get("ignored_notes", {}).items():
+        if path not in out and not note_matches(wt, path, base64.b64decode(encoded, validate=True)):
+            out.add(path)
     out.update(differing(now["nested"], rec["nested"]))
     return out
 
@@ -658,6 +677,14 @@ def restore(wt, d):
                 failed.append(f"{rel}: {e}")
         git(wt, "read-tree", rec["tree"], index=index)
         git(wt, "checkout-index", "-a", "-f", index=index)
+        for path, (encoded, mode) in rec.get("ignored_notes", {}).items():
+            try:
+                data = base64.b64decode(encoded, validate=True)
+                mtime = rec["ignored"][path][1]
+                if not note_matches(wt, path, data) or os.lstat(os.path.join(wt, path)).st_mtime_ns != mtime:
+                    write_relative(wt, note_parts(path), data, mode, replace_link=True, mtime_ns=mtime)
+            except (Failure, OSError, ValueError) as e:
+                failed.append(f"{path}: {e}")
         git(wt, "read-tree", rec["index"])  # the index last
     if failed:
         raise Failure("could not restore " + "; ".join(failed))
@@ -732,7 +759,7 @@ def read_relative(root, parts):
         os.close(parent)
 
 
-def write_relative(root, parts, data, mode, replace_link=False):
+def write_relative(root, parts, data, mode, replace_link=False, mtime_ns=None):
     """Atomically write bytes below root, with directory fds preventing symlink traversal."""
     parent, leaf = open_parent(root, parts, create=True)
     tmp = None
@@ -757,6 +784,9 @@ def write_relative(root, parts, data, mode, replace_link=False):
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
+            if mtime_ns is not None:
+                os.fchmod(stream.fileno(), mode)
+                os.utime(stream.fileno(), ns=(mtime_ns, mtime_ns))
             os.fsync(stream.fileno())
         os.replace(tmp, leaf, src_dir_fd=parent, dst_dir_fd=parent)
         tmp = None
@@ -830,10 +860,10 @@ def note_baseline(wt):
     return baseline
 
 
-def prepare_notes(wt, request, snap):
+def prepare_notes(request, baseline):
     with note_store(request) as store:
-        if store["baseline"] is None and not os.path.isfile(os.path.join(snap, COMPLETE)):
-            store["baseline"] = note_baseline(wt)
+        if store["baseline"] is None:
+            store["baseline"] = baseline
             save_notes(request, store)
 
 
@@ -870,8 +900,7 @@ def publish_notes(wt, request):
         failures = []
         for path, encoded in store["notes"].items():
             try:
-                # Restore does not replace existing ignored files. A link left at a
-                # formerly regular note can be replaced without opening its target.
+                # Replace a link at a formerly regular note without opening its target.
                 write_relative(wt, note_parts(path), base64.b64decode(encoded, validate=True), 0o666,
                                replace_link=path in (store["baseline"] or {}))
             except (Failure, OSError, ValueError) as e:
@@ -900,11 +929,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "snapshot":
-            if a.request:
-                prepare_notes(a.worktree, a.request, a.dir)
-            snapshot(a.worktree, a.dir)
+            snapshot(a.worktree, a.dir, a.request)
         elif a.cmd == "prepare-notes":
-            prepare_notes(a.worktree, a.dir, os.path.join(a.dir, "snapshot"))
+            if not os.path.isfile(os.path.join(a.dir, "snapshot", COMPLETE)):
+                prepare_notes(a.dir, note_baseline(a.worktree))
         elif a.cmd == "note":
             note(a.worktree, a.dir, a.path, a.append, a.read)
         elif a.cmd == "publish-notes":
