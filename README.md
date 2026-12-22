@@ -297,9 +297,9 @@ names for the owner's GPT models:
     MODEL_OPUS=gpt-example-large
 
 Role-dispatching sessions do not run on Codex unless S42's guard hooks and routed role requests are configured; with both,
-guarded role-dispatching sessions run under Codex. With `SCHED_HARNESS=codex` alone, the loop uses Codex's login but has
-no profile-capacity selection; use `SCHED_PROFILE=codex` or include `codex` in `SCHED_PROFILES` to use the capacity gate
-and failover.
+guarded role-dispatching sessions run under Codex. With `SCHED_HARNESS=codex` alone, the loop uses the built-in `codex`
+profile for capacity checks, including S27 provider rejections and S45's quota hold, without adding a profile-order
+fallback. Use `SCHED_PROFILE=codex` or include `codex` in `SCHED_PROFILES` to configure the profile order and failover.
 
 With capacity selection and `SCHED_THROTTLE=1`, `capacity.py` reads `account/rateLimits/read` through Codex's app server,
 using the same inherited Codex login context as routed sessions and without starting a model turn. It holds new Codex

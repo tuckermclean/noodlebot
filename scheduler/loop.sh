@@ -400,9 +400,12 @@ if [ "${#sp_list[@]}" -gt 0 ]; then
 else
 	pf=$(python3 -I -B "$nb/scheduler/harness.py" preflight 2>&1) || { echo "loop.sh: $pf" >&2; exit 2; }
 fi
-# cap_order: the profiles capacity.py chooses among (T06): the listed order (SCHED_PROFILES, each name once), else SCHED_PROFILE alone, else
-# empty, and then the loop is today's (usage.py's hold, no capacity.py). The order is written for report.py once the loop holds its lock.
-if [ "${#sp_list[@]}" -gt 0 ]; then cap_order=$(IFS=,; echo "${sp_list[*]}"); else cap_order=${SCHED_PROFILE:-}; fi
+# cap_order: the profiles capacity.py chooses among (T06): the listed order (SCHED_PROFILES, each name once), else SCHED_PROFILE alone,
+# else implicit codex when SCHED_HARNESS selects it, otherwise empty and usage.py's hold. The order is written for report.py once the loop holds its lock.
+if [ "${#sp_list[@]}" -gt 0 ]; then cap_order=$(IFS=,; echo "${sp_list[*]}"); else
+	cap_order=${SCHED_PROFILE:-}
+	[ -n "$cap_order" ] || [ "${SCHED_HARNESS:-}" != codex ] || cap_order=codex
+fi
 # The selected inference profile (S18, S26): harness.py profile prints it (SCHED_PROFILE; codex when SCHED_HARNESS=codex alone selects it; else
 # the built-in anthropic). With SCHED_PROFILE alone the preflight above refused an unknown or credential-less one (exit 2). With SCHED_PROFILES and
 # no SCHED_PROFILE, sel_profile is that default (anthropic), which no check here covers (the per-name check covers the listed names only). Its
@@ -2144,7 +2147,7 @@ role_env() {
 # lines go to the status log as capacity()'s do (each line once, and again after $quiet_s seconds).
 router_call() {
 	local rc l now t
-	rt_out=$(NOODLEBOT_DATA=$root timeout 60 python3 -I "$here/router.py" "$@" 2>"$state/router.err")
+	rt_out=$(NOODLEBOT_DATA=$root USAGE_7D_PACE=${USAGE_7D_PACE:-1} timeout 60 python3 -I "$here/router.py" "$@" 2>"$state/router.err")
 	rc=$?
 	while IFS= read -r l; do
 		[ -n "$l" ] || continue

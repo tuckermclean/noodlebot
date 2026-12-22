@@ -34,6 +34,7 @@ Prints one line: "open: ..." or "hold: <reason>"; exits 0 either way (1 only on 
 import datetime
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import sys
@@ -46,7 +47,7 @@ import harness   # the one interface to the agent harness (S08)
 
 FIVE_H, WEEK = 5 * 3600, 7 * 86400
 ANTHROPIC = "anthropic"   # the built-in profile: today's one account, every reading merging as before (S18)
-CODEX_QUOTA, CODEX_QUOTA_LOCK = "codex-quota.json", "codex-quota.lock"
+CODEX_QUOTA, CODEX_QUOTA_LOCK = "codex-quota", "codex-quota.lock"
 CODEX_QUOTA_REFRESH = 60.0
 
 
@@ -254,10 +255,20 @@ def replace(path, state):
             pass
 
 
+def _codex_quota_paths(root):
+    """Cache and lock names scoped to the configured Codex login folder without publishing that folder."""
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("HOME", os.path.expanduser("~")), ".codex")
+    context = os.path.abspath(os.path.expanduser(home))
+    key = hashlib.sha256(os.fsencode(context)).hexdigest()
+    return (os.path.join(root, "%s-%s.json" % (CODEX_QUOTA, key)),
+            os.path.join(root, "%s-%s" % (CODEX_QUOTA_LOCK, key)))
+
+
 def codex_quota_lock(root):
-    """The cross-loop lock for Codex quota refresh and capacity selection, separate from the capacity ledger lock."""
+    """The cross-loop lock for one Codex login context, separate from the capacity ledger lock."""
     os.makedirs(root, exist_ok=True)
-    fd = os.open(os.path.join(root, CODEX_QUOTA_LOCK), os.O_RDWR | os.O_CREAT, 0o600)
+    _, lock_path = _codex_quota_paths(root)
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
     except OSError:
@@ -277,9 +288,10 @@ def _quota_number(value):
 
 
 def read_codex_quota(root):
-    """The sanitized quota observation. Call while holding codex_quota_lock; unknown fields are never retained."""
+    """The sanitized atomically committed observation for this login context; unknown fields are never retained."""
     try:
-        with open(os.path.join(root, CODEX_QUOTA), encoding="utf-8") as stream:
+        quota_path, _ = _codex_quota_paths(root)
+        with open(quota_path, encoding="utf-8") as stream:
             raw = json.load(stream)
     except (OSError, ValueError, TypeError):
         raw = {}
@@ -307,11 +319,12 @@ def read_codex_quota(root):
 
 
 def _write_codex_quota(root, state):
+    quota_path, _ = _codex_quota_paths(root)
     fd, tmp = tempfile.mkstemp(prefix="codex-quota.", suffix=".tmp", dir=root)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(state, stream, separators=(",", ":"))
-        os.replace(tmp, os.path.join(root, CODEX_QUOTA))
+        os.replace(tmp, quota_path)
     finally:
         try:
             os.unlink(tmp)

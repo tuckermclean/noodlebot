@@ -768,7 +768,7 @@ def _quota_response(proc, wanted, deadline, pending):
         if end >= 0:
             line, pending = pending[:end], pending[end + 1:]
             try:
-                message = json.loads(line.decode("utf-8"))
+                message = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_object)
             except (UnicodeError, ValueError):
                 return None, pending, "invalid-response"
             if isinstance(message, dict) and message.get("id") == wanted:
@@ -793,6 +793,16 @@ def _quota_response(proc, wanted, deadline, pending):
             return None, pending, "unavailable"
         pending += part
     return None, pending, "timeout"
+
+
+def _unique_object(pairs):
+    """Parse protocol objects without accepting a duplicate key whose later value hides the first."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
 
 
 def _quota_number(value):
@@ -823,7 +833,14 @@ def _quota_windows(result, now):
         return None
     if "rateLimitsByLimitId" in result:
         named = result.get("rateLimitsByLimitId")
-        snapshot = named.get("codex") if isinstance(named, dict) else None
+        if named is None:
+            snapshot = result.get("rateLimits")
+            if not isinstance(snapshot, dict) or snapshot.get("limitId") != "codex":
+                return None
+        elif isinstance(named, dict):
+            snapshot = named.get("codex")
+        else:
+            return None
     else:
         snapshot = result.get("rateLimits")
         if not isinstance(snapshot, dict) or snapshot.get("limitId") != "codex":
@@ -831,7 +848,7 @@ def _quota_windows(result, now):
     if not isinstance(snapshot, dict) or (snapshot.get("limitId") not in (None, "codex")):
         return None
     five, weekly = [], []
-    for value in snapshot.values():
+    for value in (snapshot.get("primary"), snapshot.get("secondary")):
         if not isinstance(value, dict):
             continue
         duration = _quota_number(value.get("windowDurationMins"))

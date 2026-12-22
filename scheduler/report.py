@@ -803,6 +803,39 @@ def read_ago(x, t):
     return ", read %s ago" % ("%dh" % (s // 3600) if s >= 3600 else "%dm" % (s // 60))
 
 
+def quota_status(r, t):
+    """The display-time freshness and hold reason for a retained Codex quota observation."""
+    if not r.get("quota_applies"):
+        return None
+    facts = r.get("quota_reading")
+    if not isinstance(facts, dict):
+        return "missing", None, "Codex quota reading missing; no usable five-hour headroom"
+    observed, reset, used = facts.get("observed"), facts.get("resetsAt"), facts.get("utilization")
+    numeric = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    if not numeric(observed) or not numeric(reset) or not numeric(used):
+        return "missing", None, "Codex quota reading missing; no usable five-hour headroom"
+    age = t - observed
+    if age < 0 or age > 120 or reset <= t:
+        detail = "reset passed" if reset <= t else "read is over 120 seconds old"
+        status = "expired"
+    elif age > 60:
+        status, detail = "stale", None
+    else:
+        status, detail = "current", None
+    limit = r.get("quota_limit", 0.90)
+    if not numeric(limit):
+        limit = 0.90
+    if status == "missing":
+        reason = "Codex quota reading missing; no usable five-hour headroom"
+    elif status == "expired":
+        reason = "Codex quota reading expired (%s)" % detail
+    elif used >= limit:
+        reason = "Codex five-hour quota %.0f%% used reaches reserve %.0f%%" % (used * 100, limit * 100)
+    else:
+        reason = None
+    return status, max(0, int(age)), reason
+
+
 def profile_reasons(r, t):
     """Why profile r of the capacity record cannot start a session at t: its reasons, [] when it is eligible (T06-AC-8).
     capacity.py writes into the record "refuse", the reasons a plain selection is refused for (the admission check and the
@@ -815,11 +848,17 @@ def profile_reasons(r, t):
     if not isinstance(soft, list):
         raise TypeError("soft")
     refuse = r.get("refuse")
+    quota = quota_status(r, t)
     if isinstance(refuse, list):
         why = ["cooldown until %s" % local(cool)] if in_cool else []
-        for x in [x for x in refuse if isinstance(x, str) and not x.startswith("cooldown until ")] + soft:
+        retained = [x for x in refuse if isinstance(x, str) and not x.startswith("cooldown until ")
+                    and not x.startswith("Codex quota reading ")
+                    and not x.startswith("Codex five-hour quota ")]
+        for x in retained + soft:
             if x not in why:
                 why.append(x)
+        if r.get("quota_gate") and quota is not None and quota[2] and quota[2] not in why:
+            why.append(quota[2])
         return why
     why = []
     if in_cool:
@@ -827,6 +866,8 @@ def profile_reasons(r, t):
     elif not r.get("available"):
         why.append("balance hold" if r.get("balance_hold") else "a hard hold, or an unreadable credential or profile")
     why += soft
+    if r.get("quota_gate") and quota is not None and quota[2]:
+        why.append(quota[2])
     lim, running = r.get("max_sessions"), r.get("running") or 0
     if lim is not None and running >= lim:
         why.append("MAX_SESSIONS %d reached" % lim)
@@ -852,6 +893,10 @@ def profile_text(r, t):
             parts.append("%s %.0f%% (%sresets %s%s)" % (lab, w["utilization"] * 100, how, local(w["resetsAt"]), read_ago(w, t)))
     if not parts:
         parts.append("no readings")
+    quota = quota_status(r, t)
+    if quota is not None:
+        status, age, _ = quota
+        parts.append("Codex quota %s%s" % (status, ", read %ds ago" % age if age is not None else ""))
     why = profile_reasons(r, t)
     parts.append("ineligible (%s)" % "; ".join(why) if why else "eligible")
     lim, running = r.get("max_sessions"), r.get("running") or 0

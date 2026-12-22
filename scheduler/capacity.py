@@ -672,6 +672,7 @@ def view(name, c, key=None, priority=False):
               "reserved_usd": reserved, "unknown_usd": v["unknown_usd"], "exposure_usd": expo,
               "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
               "quota_reading": {k: value for k, value in quota.items() if k != "window"},
+              "quota_applies": codex_harness(name), "quota_gate": c.quota_gate, "quota_limit": c.lim5,
               "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
     return fields, refuse, (s["reserve"] if metered else 0.0)
 
@@ -823,37 +824,39 @@ def change(a, c, writable, state):
     return 0
 
 
-def run(a, now, state):
+def run(a, now, state, fixed_now=None):
     """(the output line or None, the exit status) of one command, under the lock."""
     try:
         os.makedirs(state, exist_ok=True)
     except OSError:
         pass   # a state folder that cannot be made: nothing is locked or written, and a metered profile starts nothing
-    readings = usage.readings(state, now) if usage is not None else {}
-    codex = codex_holds(state, now)
     bud, bud_err = read_budget(budget_file())   # MONTHLY_USD, or why the file cannot be used (T08-AC-1)
     names = [n for n in a.profiles.split(",") if n] if a.command == "select" else []
-    codex_profiles = [n for n in names if codex_harness(n)]
+    codex_profiles = [n for n in names if codex_harness(n)] if a.command == "select" else (
+        [a.profile] if codex_harness(a.profile) else [])
     quota_gate = os.environ.get("SCHED_THROTTLE", "1") == "1"
-    quota, quota_fd = None, None
+    quota = None
     if codex_profiles and usage is not None:
-        try:
-            usage.refresh_codex_quota(state, now)
-        except Exception:
-            say("capacity: Codex quota refresh or cache failed; no usable five-hour headroom")
-        try:
-            quota_fd = usage.codex_quota_lock(state)
-            quota = usage.read_codex_quota(state)
-        except Exception:
-            if quota_fd is not None:
-                os.close(quota_fd)
-                quota_fd = None
-            say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
+        if a.command == "select":
+            try:
+                usage.refresh_codex_quota(state, now)
+            except Exception:
+                say("capacity: Codex quota refresh or cache failed; no usable five-hour headroom")
     fd = lock(state)
     try:
+        # Re-read the clock and S27 events after waiting for the ledger lock. The quota app-server
+        # refresh above is outside this lock, so the final admission uses the facts current now.
+        decision_now = fixed_now if fixed_now is not None else time.time()
+        readings = usage.readings(state, decision_now) if usage is not None else {}
+        codex = codex_holds(state, decision_now)
+        if codex_profiles and usage is not None:
+            try:
+                quota = usage.read_codex_quota(state)   # atomic committed cache read; never waits for the app server
+            except Exception:
+                say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
         led, writable, acct = accounting(state, fd)
         c = types.SimpleNamespace(
-            now=now, state=state, led=led, acct=acct, readings=readings, codex=codex, gap=start_gap(),
+            now=decision_now, state=state, led=led, acct=acct, readings=readings, codex=codex, gap=start_gap(),
             lim5=float(os.environ.get("USAGE_5H_LIMIT", "0.90")),
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
             pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err,
@@ -864,8 +867,6 @@ def run(a, now, state):
     finally:
         if fd is not None:
             os.close(fd)
-        if quota_fd is not None:
-            os.close(quota_fd)
 
 
 def finite_arg(s):
@@ -925,7 +926,7 @@ def main():
     now = a.now if a.now is not None else time.time()
     data = os.path.abspath(os.environ.get("NOODLEBOT_DATA") or os.path.join(os.path.expanduser("~"), ".local/share/noodlebot"))
     try:
-        out, rc = run(a, now, os.path.join(data, "state"))
+        out, rc = run(a, now, os.path.join(data, "state"), fixed_now=a.now)
     except Exception as e:   # the reason on stderr and exit 1: a crash starts nothing, as a refusal does
         print("capacity.py: %s" % e, file=sys.stderr)
         return 1

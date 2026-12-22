@@ -91,6 +91,7 @@ def _load(name):
 
 def codex_quota(now):
     """Read Codex's subscription quota through the Codex backend and configured login context."""
+    _scrub_env()
     return _load("codex").quota_read(now)
 
 
