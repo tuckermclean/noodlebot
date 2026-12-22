@@ -459,6 +459,7 @@ binary.chmod(0o755)
 if os.environ.get("S45_SLICE_3") == "1":
     runpy.run_path(str(Path(__file__).with_name("slice3-capacity.py")), init_globals=globals())
     runpy.run_path(str(Path(__file__).with_name("slice5-capacity.py")), init_globals=globals())
+    runpy.run_path(str(Path(__file__).with_name("slice7-capacity.py")), init_globals=globals())
     print("== S45 slice 3 capacity checks complete", flush=True)
     sys.exit(bool(failures))
 quota_cases()
