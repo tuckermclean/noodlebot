@@ -164,12 +164,18 @@
 # failure no kind names stays an ordinary failed start. A session or a probe that succeeds on a profile whose balance hold stands ends the hold
 # (capacity.py refresh). A node's FEEDBACK session is a unit like any other: its PR is its node's and always open, so that PR does not make its
 # end a PR's end (infra_why). A node session that ends with its PR and no Fresh review at its head is stranded (stranded_end), and so is one the
-# loop stopped (a start timeout or a hang): its start given back, its profile held, and it restarts on the next eligible profile or its PR waits
-# as one Waiting-on-you item. The liveness pass stops a unit session as infrastructure when it has no start event SCHED_START_TIMEOUT seconds after
-# its launch (default 120), or its raw log has been silent for SCHED_HANG seconds (default 900) with no live child under its agent (run-session.sh's
-# children other than its record stage, and their children) and is not idle by the limit: a start timeout or a hang, with its start given back and
-# its profile held. Its cost per tick is bash only (stuck_check): a session launched less than min(both) seconds ago is not looked at, the hang check
-# runs at most every max(5, SCHED_HANG / 20) seconds per session, and each session's launch and log path are read once per pid.
+# loop stopped: a start timeout, or a hang with a provider_error in its log, gives its start back, holds its profile and restarts on the next eligible
+# profile (or its PR waits as one Waiting-on-you item); a hang with no provider_error in its log is the unit's own failed start (S38-AC-2): its start
+# stays counted, no profile is held, and it restarts on the first eligible profile, a second hang in a row writing FAILED. The liveness pass stops a
+# unit session when it has no start event SCHED_START_TIMEOUT seconds after its launch (default 120), or its raw log has been silent for SCHED_HANG
+# seconds (default 900) with no live child under its agent (run-session.sh's children other than its record stage, and their children) and is not idle
+# by the limit, and whose process is not stopped (state T: a stopped process is no hang, nothing held, its silence window starting again when it runs,
+# S38-AC-4): a start timeout, with its start given back and its profile held; a hang with no provider_error in its log as the unit's own failed start
+# (S38-AC-2); a hang whose log holds one as infrastructure, its profile held (S19-AC-3). A session whose raw log already holds its final result and it
+# is not a limit (hev result, hev limit) is no hang: the loop stops
+# it and ends it as the exit-0 end of that session, with no profile held and no FAILED (S38-AC-1). Its cost per tick is bash only (stuck_check): a
+# session launched less than min(both) seconds ago is not looked at, the hang check runs at most every max(5, SCHED_HANG / 20) seconds per session,
+# and each session's launch and log path are read once per pid.
 # A stranded PR (S19, Change 6; with profiles): a node session (not a feedback session, whose end is its feedback's) that ends rc not 0 on a hard
 # limit or a provider error, with its PR still open and no QUESTION.md, WAITING-PR or FAILED, is stranded unless the PR has a `Fresh review (<verdict>) at <sha>` first line at its head (the
 # comments are read at such an end, once per end: <unit>/pr-review keeps the answer until the next end). Stranded: stopped holds the end reason ("usage limit" or
@@ -194,6 +200,15 @@
 # it keeps its place: its waiting record is left alone (by the queue's sweep and by the no-queue one: a node/ or pr/ record
 # stays for a loop that has roles) and its RELEASE marker is not consumed (it stays in place, as an out-of-scope node's does,
 # with one status line per node per streak). Triage and adoption sessions (scaffold, area, plan) start as usual.
+# Kinds and roles with profiles (S28): each selection (capacity.py select) is for a session kind (cap_kind: a start's node, followup, update,
+# feedback, triage or adopt; a resume's by its folder; pickup; probe; the throttle's none), so a profile whose harness lacks roles (codex) is
+# passed over for a role-dispatching kind (node, followup, update, feedback) and still takes triage, adoption, pickup and probe starts. The
+# loop's own harness having roles and a profile of the order lacking them (roles_lack, asked at start), roles_check asks once a tick whether any
+# profile of the order can run a node build (no routed start), by the selection launch makes for an open throttle (no explicit priority): when
+# none can while the throttle is open, roles_ok is 0 and every such unit (node, follow-up, PR update or feedback) waits as S25's units do, with
+# no turn, start or FAILED, its records and RELEASE marker kept, and one status line per streak names the reasons (roles_held: "<unit>: not
+# started, no eligible profile runs it: <reasons>"). An idle session is never held by roles_ok: resume_idle resumes it on its own profile when
+# that is selected for its kind, else moves it to a profile of its kind, else says why and waits. The throttle's own line stays when the throttle holds.
 # Work scope (S20): SCHED_SCOPE_ISSUES is a comma- or space-separated allowlist of positive issue numbers (each with
 # an optional '#'). Only an unset setting means no scope; one present but empty or whitespace-only, or malformed with
 # no valid number, holds every start (fail closed) with one status line naming it, and a malformed token beside a
@@ -255,6 +270,32 @@
 # pick reads no auth hold). The policy check and the resume check pass the
 # catalog (--catalog) when it exists; a version 2 file without one holds starts with S23's line. Without route_on nothing here applies:
 # no route.json, and the S19 and S23 starts as before. The pickup run's pick is copied by pickup.py into the run's folder (small-start reads it).
+# Role sessions (S33): under route_on a node, follow-up, update or feedback session gets NOODLEBOT_STATE (its unit folder) and NOODLEBOT_ROLES
+# (python3 -I <scheduler>/roles.py, the command roles.py start, wait and ladder run as) from launch and from its resumes (role_env). At each
+# tick (role_tick, in tick_run: after the running sessions are listed and their ends handled and the start hold is known, before prio_sync and
+# resume_idle) a request of a live unit (roles/<n>/request.json) that has no route.json and no result.json is the router's pick for its role and
+# rung: router.py pick --needs role_sessions --needs role_session:<guard role>, the unit as --unit, the models it was refused on at its
+# rung and the models held by a refusal (router.py pick does not exclude holds) excluded. Its claim is taken under the
+# unit's ID by the pick and moved to the request folder, the role session's own key (capacity.py counts it while its session.pid runs), then
+# route.json and profile are the pick and run-session.sh starts the role session in the unit's worktree as SCHED_PROFILE only: no start, no
+# queue turn, no SCHED_MAX slot. The status says running; one status line names the unit, the request, the model and the pool. No model can
+# take it (router.py exit 1): the status says "waiting: no model can take it: <reasons>" and one status line per change of the reasons.
+# A role session that is gone (session.pid not a live run-session.sh) gets its report (report.md, the last result's text), routes.json (the
+# route with its outcome: ended for rc 0, else failed) and result.json, which is written last of the files, and its claim is settled (cap_end).
+# A model refusal (rc not 0, the last result says so: refusal_end) is no end (role_refused): router.py refused holds the model for its pool's
+# COOLDOWN, the route goes into routes.json with outcome refused, its claim is settled, and the request, with no route, is served again at the next
+# tick on another model of its rung (its rung never changes; no result is written; no start of the unit is used; one status line names the request,
+# the model and the pool). A unit whose session has ended (no live session.pid in its folder, at any tick, under no hold) stops its requests
+# (role_stop): a running role session is stopped as a unit's session is (its process group), its route gets outcome stopped, and result.json says
+# stopped (a request that waits has no route in it). A usage limit or a provider error (rc not 0, with the route: limit_exit, hev perr) is no end
+# either (role_sideways): the route goes into routes.json with outcome limit or error, the model is excluded at its rung in the request's refused file
+# (router.py refused is not called: it is for a refusal only), a limit holds its pool until its reset as a unit's session does, and the request is
+# served again at the next tick on another model of its rung (its rung never changes; no result is written; no start of the unit is used).
+# S36-AC-5: a role session whose result check found a change its guard role forbids (run-session.sh's violation file) is no end to restart, whatever
+# its rc or route: the request ends failed with `role violation: <reason>` and no report (role_finish), and one status line names the unit, the request,
+# the guard role, the route and the reason. A role session that run-session.sh did not end by itself (run-session.sh was killed, or role_stop ended the
+# session's process group with its unit's session) leaves no session.rc, so the loop makes that check (role_recheck, from role_end and role_stop) once
+# the session is gone: role_end ends the request failed with the violation as above; role_stop keeps outcome stopped and says the violation in its line.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -378,9 +419,10 @@ start_s=${SCHED_START_TIMEOUT:-120} hang_s=${SCHED_HANG:-900}
 ahdir=$root/state/auth-hold
 declare -A start_ok=()
 # stuck_check (S19 Change 12) keeps, per session dir: sc_pid the pid its other entries belong to, sc_launch its session.pid's mtime (µs), sc_hang
-# the time of its last hang check (s), sc_log its raw log's path (log_stat's, read once per pid). stuck_min: a session launched less than that
+# the time of its last hang check (s), sc_log its raw log's path (log_stat's, read once per pid), and for a stopped process (S38-AC-4) sc_stop when
+# it was last seen stopped (µs) and sc_win the silence window's start (µs, set at the check that first finds it running). stuck_min: a session launched less than that
 # long ago is neither stuck nor hung; hang_gap: the seconds between two hang checks of one session (max(5, SCHED_HANG / 20)).
-declare -A sc_pid=() sc_launch=() sc_hang=() sc_log=()
+declare -A sc_pid=() sc_launch=() sc_hang=() sc_log=() sc_stop=() sc_win=()
 stuck_min=$start_s; [ "$hang_s" -lt "$stuck_min" ] && stuck_min=$hang_s
 hang_gap=$((hang_s / 20)); [ "$hang_gap" -ge 5 ] || hang_gap=5
 lim_dir='' lim_rc=''   # ended(): the session whose limit_exit answer is asked once for its end, and the answer (0: a limit end)
@@ -389,7 +431,7 @@ cred_st='' cred_what=''   # cred_stamp: the stamp of a profile's credential file
 # holds for soft holds only (a priority selection takes a profile), cap_soft_prof that profile; cap_said_t[line]: when each status line of
 # capacity.py was last said; cap_said[unit]: the reasons a unit's refused start said; lprof: the profile launch gave the session started last;
 # probe_on (without profiles; with them probe_small, S27): -1 not asked yet, else whether the probe can run (usage-probe.md and the harness's small start); probe_failed: the last probe failed.
-cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof=''
+cap_prof='' cap_why='' cap_out='' cap_soft=0 cap_soft_prof='' cap_kind=''   # cap_kind (S28): the session kind of the selection a call makes (a prefix assignment), '' for none
 lprof='' probe_on=-1 probe_failed=0
 probe_skipped=''   # S27: the profile whose skip line the current streak of probe_step said ('' when none)
 declare -A probe_small=()   # S27: per profile, whether its harness has the small-model start (1 or 0), asked once by probe_step
@@ -397,6 +439,8 @@ route_on=0   # S32: 1 under a valid version 2 policy with the catalog (tick_run)
 lnote=''   # launch: the start's status-line text (the profile, or the model and the pool of a routed start)
 rt_out=''   # router_call: the stdout of the last router.py call
 declare -A route_said=()   # S32: the wait line, and the router's failure, said last per unit dir (unset when the unit starts)
+declare -A role_said=()   # S33: the wait reason said last per request folder (role_wait; unset when the request starts)
+declare -A role_survived=()   # S33: the time a role session's group last survived SIGKILL (role_stop tries it again 30 s later)
 declare -A cap_said=()
 # cap_said_t holds one entry per distinct line: a small set per profile and reason, so it has no prune (an unset of a line's text would evaluate it as a subscript)
 declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
@@ -440,7 +484,8 @@ say "loop started for $spec, version $version"
 # function is consulted below and every path is today's. A setting present but empty, whitespace-only or with no valid
 # number holds every start (scope state hold); scope.py's one stderr line per such setting (and per ignored malformed
 # token beside a valid number) is one status line. shold keeps the units whose held line was said (one per streak);
-# sseen marks the units a tick consulted, so scope_tidy can forget the ones that are gone. scope.py owns the U01
+# sseen marks the units a tick sees in its lists (and each gate it consults), so scope_tidy can forget only those
+# that are gone. scope.py owns the U01
 # home-issue mapping: the loop only names the unit in its kinds and flags (triage, node, spec-pr, node-pr, feedback,
 # adopt, and a resume's dir), never the mapping itself.
 scope_set=0 scope_state=off scope_head='' scope_sigv=''
@@ -570,8 +615,8 @@ scope_hb() {
 	return 0
 }
 
-# scope_tidy: a unit the scope held that no gate consulted this tick is gone; forgetting it starts its streak anew if
-# it returns.
+# scope_tidy: a unit the scope held that no list reported and no gate consulted this tick is gone; forgetting it
+# starts its streak anew if it returns.
 scope_tidy() {
 	local k
 	[ "$scope_set" = 1 ] || return 0
@@ -630,6 +675,13 @@ has_cap bg-wait || say "harness $hname lacks bg-wait: cut-off check off"
 # The roles check (S25 D7): harness.py roles exits 1 for a harness whose sessions do not dispatch role agents; see the header.
 roles_on=1
 python3 -I -B "$nb/scheduler/harness.py" roles >/dev/null 2>&1 || roles_on=0
+roles_ok=$roles_on roles_why=''   # S28: roles_check's answer for each tick (1 unless no profile of the order can run a role-dispatching kind)
+# roles_lack (S28): 1 when a profile of the order has a harness without roles (SCHED_PROFILE=<it> harness.py roles, asked once here, as
+# harness.py's selection resolves it): only then does roles_check make its selections, so a loop of profiles that all have roles is unchanged.
+roles_lack=0
+if [ "$roles_on" = 1 ] && [ -n "$cap_order" ]; then
+	for p in ${cap_order//,/ }; do SCHED_PROFILE=$p python3 -I -B "$nb/scheduler/harness.py" roles >/dev/null 2>&1 || roles_lack=1; done
+fi
 [ "$roles_on" = 1 ] || say "harness $hname lacks roles: node builds, updates and feedback off"
 # The pickup step (S09): on unless PICKUP=0, the harness lacks the small-model start, or pickup.py is missing (then silently as before).
 pickup_on=0
@@ -871,6 +923,7 @@ alive() {
 #   result  exit 0 when the last attempt holds a result and no provider_error that ends it (a session that ended successfully)
 #   refusal exit 0 when the last attempt's last result holds the provider's refusal of the route's model (S32: "issue with the selected
 #           model" in the result's text; a tool's result or the assistant's text is no result of the session), else exit 1
+#   report  print the text of the last attempt's last result (S33: a role session's final report; nothing when it has none)
 hev() {
 	python3 -I -B -c '
 import os, sys
@@ -934,7 +987,14 @@ if mode == "refusal":   # S32: the last result of the last attempt holds the ref
     at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
     tail = evs[at[-1] + 1:] if at else evs
     rs = [e for e in tail if e.get("type") == "result"]
+    if rs and harness.state_backend(sys.argv[3]).NAME == "codex" and rs[-1].get("subtype") != "error":
+        sys.exit(1)
     sys.exit(0 if rs and "issue with the selected model" in str(rs[-1].get("text") or "") else 1)
+if mode == "report":   # S33: the text of the last result of the last start, the final report of a role session (empty when it has none)
+    at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
+    tail = evs[at[-1] + 1:] if at else evs
+    rs = [e for e in tail if e.get("type") == "result"]
+    print(str(rs[-1].get("text") or "") if rs else ""); sys.exit(0)
 if mode in ("perr", "result"):
     import math
     at = [i for i, e in enumerate(evs) if e.get("type") == "start"]
@@ -994,19 +1054,23 @@ capacity() {
 # SCHED_THROTTLE is not 1 (SCHED_THROTTLE=0 turns off the soft holds only; a hard-held profile is never selected). With held the loop is
 # the claim's holder (--holder): the claim counts as a running session until it is settled or released, for a run the loop makes in the
 # foreground (a probe, a pickup run) has no session.pid to count it by (T06-AC-14).
+# S28: a selection is for a session kind when cap_kind is set for that one call (a prefix assignment: `cap_kind=node cap_sel "$d"`): it
+# gives capacity.py select --kind, so a profile whose harness lacks roles is passed over for node, followup, update and feedback. Unset
+# (the throttle's selection), no --kind is given and the selection is as before.
 cap_sel() { cap_sel_in "$cap_order" "$@"; }
 # cap_sel_in <profiles> <claim key> [priority [held]]: cap_sel over that order (S19-AC-4: a session's own profile is selected alone first). A profile
 # whose auth hold stands is left out of the order it gives capacity.py (S19-AC-14): with none left, no selection is asked and the reason is said.
 cap_sel_in() {
-	local order=$1 pr=() ho=() p keep=''
+	local order=$1 pr=() ho=() kd=() p keep=''
 	shift
 	for p in ${order//,/ }; do auth_held "$p" || keep=${keep:+$keep,}$p; done
 	if [ -z "$keep" ]; then cap_prof='' cap_why='every profile of the order is held by an auth error until its credential file changes'; return 1; fi
 	order=$keep
 	{ [ "${2:-}" = priority ] || [ "${SCHED_THROTTLE:-1}" != 1 ]; } && pr=(--priority)
 	[ "${3:-}" != held ] || ho=(--holder "$$")
+	[ -z "${cap_kind:-}" ] || kd=(--kind "$cap_kind")   # S28: the session kind of this selection
 	cap_prof='' cap_why=''
-	capacity select --profiles "$order" --claim "$1" "${pr[@]}" "${ho[@]}" || { cap_why='capacity.py failed'; return 1; }
+	capacity select --profiles "$order" --claim "$1" "${pr[@]}" "${ho[@]}" "${kd[@]}" || { cap_why='capacity.py failed'; return 1; }
 	case $cap_out in
 	"none: "*) cap_why=${cap_out#none: }; return 1 ;;
 	esac
@@ -1069,9 +1133,10 @@ limit_exit() {
 # "<reset epoch> <session id of the last start, or ->". A log that moved on is not idle.
 idle_by_limit() { hev idle "$1"; }
 
-# limit_hold <dir> <saw>: a session that ended on the plan's usage limit holds its profile (S19-AC-2, with profiles): capacity.py
+# limit_hold <dir> <saw> [<name>]: a session that ended on the plan's usage limit holds its profile (S19-AC-2, with profiles): capacity.py
 # hold until the reset its log names (the last limited reading), or for COOLDOWN when no reset is known. A reset already past
-# holds nothing: the profile's own reading has passed it.
+# holds nothing: the profile's own reading has passed it. The name in its failure line is <name> (default: the task name of dir; a
+# role session's folder passes its unit's).
 limit_hold() {
 	local d=$1 saw=$2 p reset
 	p=$(hev profile "$d" 2>/dev/null) || p=''
@@ -1081,7 +1146,7 @@ limit_hold() {
 		capacity hold --profile "$p" --kind cooldown --until "$reset"
 	else
 		capacity hold --profile "$p" --kind cooldown
-	fi || say "${saw:+$saw; }$(task_name "$d"): capacity.py could not hold profile $p after the usage limit"
+	fi || say "${saw:+$saw; }${3:-$(task_name "$d")}: capacity.py could not hold profile $p after the usage limit"
 	return 0
 }
 
@@ -1167,15 +1232,18 @@ usec() {
 }
 # stuck_check <dir> <session pid> <saw>: a unit session that is stuck before its work is stopped as infrastructure (S19-AC-11, Change 12;
 # with profiles or a route (S32)): no start event SCHED_START_TIMEOUT seconds after its launch (start), or its raw log silent for SCHED_HANG seconds with
-# no live child and not idle by the usage limit (hang). Returns 0 when it stopped the session and ended it. Per tick it runs no python and
+# no live child and not idle by the usage limit (hang). A process in the stopped state (T, or t) is no hang (S38-AC-4): nothing is stopped, and its
+# silence window starts again at the check that first finds it running (sc_stop: when it was last seen stopped; sc_win: the window's start). A session
+# whose log already holds its final non-error result (finished_log) is not a hang: it
+# is stopped and ended as its exit-0 end (finished_stop, S38-AC-1). Returns 0 when it stopped the session and ended it. Per tick it runs no python and
 # forks only a stat, and only for a session old enough to be checked (stuck_min): a start event seen is kept (start_ok), the session's
 # launch and its raw log's path are read once per pid, and the hang check runs at most every hang_gap seconds for one session.
 stuck_check() {
-	local d=$1 p=$2 saw=$3 now mt why='' launch last m
+	local d=$1 p=$2 saw=$3 now mt why='' launch last m st=''
 	usec "$EPOCHREALTIME"; now=$usec_v
 	if [ "${sc_pid[$d]:-}" != "$p" ]; then   # a new pid: its launch time is read once
 		mt=$(stat -c %.6Y -- "$d/session.pid" 2>/dev/null) && usec "$mt" || return 1
-		sc_pid[$d]=$p sc_launch[$d]=$usec_v sc_hang[$d]='' sc_log[$d]=''
+		sc_pid[$d]=$p sc_launch[$d]=$usec_v sc_hang[$d]='' sc_log[$d]='' sc_stop[$d]='' sc_win[$d]=''
 	fi
 	launch=${sc_launch[$d]}
 	[ $((now - launch)) -ge $((stuck_min * 1000000)) ] || return 1   # launched less than stuck_min ago: neither stuck nor hung
@@ -1185,16 +1253,39 @@ stuck_check() {
 		last=${sc_hang[$d]:-}
 		if [ -z "$last" ] || [ $((now / 1000000 - last)) -ge "$hang_gap" ]; then
 			sc_hang[$d]=$((now / 1000000))
-			[ -n "${sc_log[$d]:-}" ] || sc_log[$d]=$(python3 -I -B -c 'import sys
+			{ read -r st <"/proc/$p/stat"; } 2>/dev/null && st=${st##*) } && st=${st:0:1}
+			case $st in
+			T|t) sc_stop[$d]=$now sc_win[$d]='' ;;   # a stopped process is no hang; when it runs its silence window starts again (S38-AC-4)
+			*)
+				[ -z "${sc_stop[$d]:-}" ] || { sc_win[$d]=$now sc_stop[$d]=''; }
+				[ -n "${sc_log[$d]:-}" ] || sc_log[$d]=$(python3 -I -B -c 'import sys
 sys.path.insert(0, sys.argv[1])
 import harness
 print(harness.log_stat(sys.argv[2]).get("path") or "")' "$here" "$d" 2>/dev/null)
-			m=$(stat -c %.6Y -- "${sc_log[$d]:-/nonexistent}" 2>/dev/null) && usec "$m" &&
-				[ $((now - usec_v)) -ge $((hang_s * 1000000)) ] && ! has_child "$p" && ! idle_by_limit "$d" >/dev/null && why=hang
+				if m=$(stat -c %.6Y -- "${sc_log[$d]:-/nonexistent}" 2>/dev/null) && usec "$m"; then
+					[ -z "${sc_win[$d]:-}" ] || [ "${sc_win[$d]}" -le "$usec_v" ] || usec_v=${sc_win[$d]}
+					[ $((now - usec_v)) -ge $((hang_s * 1000000)) ] && ! has_child "$p" && ! idle_by_limit "$d" >/dev/null && why=hang
+				fi ;;
+			esac
 		fi
 	fi
 	[ -n "$why" ] || return 1
+	if [ "$why" = hang ] && finished_log "$d"; then
+		finished_stop "$d" "$p" "$saw"
+		return
+	fi
 	infra_stop "$d" "$p" "$saw" "$why"
+}
+# finished_log <dir>: the session's raw log already holds its final result, and it is no error: hev result passes (a provider failure that ends
+# the attempt makes it fail) and hev limit finds no limit. Such a session has finished; its process outlived it (S38-AC-1).
+finished_log() { hev result "$1" >/dev/null 2>&1 && ! hev limit "$1" >/dev/null 2>&1; }
+# finished_stop <dir> <session pid> <saw>: the hang check found a session that had finished (finished_log): its group ends and its end is handled
+# as an exit-0 end. There is no session.rc (the process outlived its result), so the finished marker gives that end its rc 0 (ended_body).
+finished_stop() {
+	local d=$1 p=$2 saw=$3
+	: >"$d/finished" 2>/dev/null || return 1
+	stop_group "$p" || { note "$saw; session $(task_name "$d") (pid $p) survived SIGKILL"; return 1; }
+	ended "$d" "$saw"
 }
 # infra_stop <dir> <session pid> <saw> <why>: the loop stops a unit session as infrastructure (why: start or hang): its group ends, and ended()
 # gives its start back and holds its profile (the reason is in <dir>/infra until then). A group that survives SIGKILL is tried again next tick.
@@ -1205,16 +1296,22 @@ infra_stop() {
 	ended "$d" "$saw"
 }
 # infra_why <dir> <ID>: the infrastructure reason of a unit's end (S19-AC-3, -11, -12) with profiles or a route (S32): the loop's own stop
-# (start or hang, the infra file) or the provider error its last attempt holds ("<kind> <retry or ->"). None (exit 1) for an end with FAILED,
+# (start or hang, the infra file) or the provider error its last attempt holds ("<kind> <retry or ->"; a hang whose log holds a provider_error keeps
+# that kind's handling and names the provider, S38-AC-3). None (exit 1) for an end with FAILED,
 # a question, a PR (a node's: stranded_end's, the loop's stop included (slice E, S19 Change 6); a feedback session's PR is its node's and always
 # open, so it is not a PR's end, S19 Change 4), a limit end (slice C's), or with neither profiles nor a route.
 infra_why() {
-	local d=$1 id=$2 w
+	local d=$1 id=$2 w m
 	[ -n "$cap_order" ] || [ -e "$d/route.json" ] || return 1   # S32: a routed session's infrastructure ends are S19's too, on its pool
 	[ ! -e "$d/FAILED" ] && [ ! -e "$d/QUESTION.md" ] && [ ! -e "$d/WAITING-PR" ] && [ ! -e "$d/force-limit" ] || return 1
 	if [ "$(basename "$(dirname "$d")")" = node ] && [ "$(cat "$d/session.kind" 2>/dev/null)" != feedback ] && has_pr "$d" "$id"; then return 1; fi
 	w=$(cat "$d/infra" 2>/dev/null)
-	if [ -n "$w" ]; then echo "$w"; return 0; fi
+	if [ -n "$w" ]; then
+		# S38-AC-3: a hang whose log holds a provider_error keeps that kind's handling (hev perr, its recovered-error rule included): the evidence
+		# names the provider, the start is given back and the profile held as that kind has it.
+		if [ "$w" = hang ]; then m=$(hev perr "$d" 2>/dev/null) && [ -n "$m" ] && { echo "$m"; return 0; }; fi
+		echo "$w"; return 0
+	fi
 	limit_exit "$d" && return 1
 	w=$(hev perr "$d" 2>/dev/null) && [ -n "$w" ] || return 1
 	echo "$w"
@@ -1339,12 +1436,14 @@ sys.exit(0 if ok else 1)' "$head"
 
 # stranded_end <dir> <ID> <rc> <saw> [<stop>]: a node session that ended with its open PR on a hard limit, a provider error, or a stop of the loop's own
 # (stop: start or hang, the reason ended keeps past its rm; S19, Change 6 and Change 12; with profiles or a route) and has no Fresh review at that PR's head is
-# stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not hold for it), its start is given back (an
-# infrastructure end, a provider error or the loop's stop, through infra_end, which holds its profile as for any other unit; a limit's profile was
-# held by ended), and the stranded marker (the PR number) keeps it for the restart (stranded_ready). Returns 0 when it is stranded (said here), else
-# 1: the end is a PR's end as before, which the caller says.
+# stranded. Its end reason goes to stopped (S04's rule that a PR's end removes stopped does not hold for it), its start is given back (a start
+# timeout, a provider error or a limit, through infra_end, which holds its profile as for any other unit; a limit's profile was held by ended), except
+# for a hang with no provider_error in its log, the unit's own failed start whose start stays counted and whose profile nothing holds (S38-AC-2), and the
+# stranded marker (the PR number) keeps it for the restart (stranded_ready). A second such hang in a row writes FAILED and starts no third time (S38-AC-2),
+# and a hang whose log holds a provider_error keeps that kind's hold and names the provider (S38-AC-3). Returns 0 when it is stranded (said here), else 1:
+# the end is a PR's end as before, which the caller says.
 stranded_end() {
-	local d=$1 id=$2 rc=$3 saw=$4 stop=${5:-} pr head why w kind=''
+	local d=$1 id=$2 rc=$3 saw=$4 stop=${5:-} pr head why w kind='' bare='' m
 	{ [ -n "$cap_order" ] || [ -e "$d/route.json" ]; } && [ "$(basename "$(dirname "$d")")" = node ] || return 1
 	read -r pr head <<<"$(open_pr_of "$d" "$id")" && [ -n "$pr" ] || return 1
 	if [ "$rc" != 0 ] && limit_exit "$d"; then
@@ -1360,14 +1459,28 @@ stranded_end() {
 		return 1
 	fi
 	if pr_review_at "$d" "$pr" "$head"; then return 1; fi   # a Fresh review at its head: the end is a PR's end, as before
-	if [ -n "$kind" ]; then
+	if [ "$kind" = hang ] && ! m=$(hev perr "$d" 2>/dev/null); then
+		if [ "$(starts_of "$d")" -ge 2 ]; then   # S38-AC-2: a second hang in a row is a failure no kind names; FAILED, and 2 fresh starts once it is deleted
+			record_stop "$d" "$rc"
+			echo "$(date -u +%FT%TZ) second hang (rc $rc) with a PR and no Fresh review at its head" >"$d/FAILED"
+			set_starts "$d" 0
+			say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why); 2 starts used: wrote FAILED"
+			return 0
+		fi
+		bare=1   # S38-AC-2: a hang with no provider_error is the unit's own failed start: its start stays counted, no profile held
+	elif [ -n "$kind" ]; then
+		[ "$kind" != hang ] || w=$m   # S38-AC-3: a hang whose log holds a provider_error keeps that kind's handling and names the provider
 		infra_end "$d" "$saw" "$rc" "$w"   # its profile held and its start given back (infra_end says so)
 	else
 		not_counted "$d"
 	fi
 	echo "$(date -u +%FT%TZ) $why" >"$d/stopped"
 	echo "$pr" >"$d/stranded"
-	say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why): stranded, start not counted"
+	if [ -n "$bare" ]; then
+		say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why): stranded, start counted, no profile held"
+	else
+		say "$saw; session $id ended (rc $rc) with a PR and no Fresh review at its head ($why): stranded, start not counted"
+	fi
 	return 0
 }
 
@@ -1423,7 +1536,7 @@ record_stop() {
 # (lim_dir), and the session's stuck_check cache goes (a pid can be taken again by a later session); a PR's end drops pr-review too (S19, Change 6).
 ended() {
 	local rc_ended
-	unset "sc_pid[$1]" "sc_launch[$1]" "sc_hang[$1]" "sc_log[$1]"
+	unset "sc_pid[$1]" "sc_launch[$1]" "sc_hang[$1]" "sc_log[$1]" "sc_stop[$1]" "sc_win[$1]"
 	lim_dir=$1 lim_rc=''
 	ended_body "$@"
 	rc_ended=$?
@@ -1435,7 +1548,13 @@ ended_body() {
 	local d=$1 saw=$2 id rc p oo why hp stop=''
 	id=$(basename "$d")
 	p=$(cat "$d/session.pid"); wait "$p" 2>/dev/null
-	rc=$(cat "$d/session.rc" 2>/dev/null || echo '?')
+	if [ -e "$d/finished" ]; then   # S38-AC-1: a finished session the loop stopped had no session.rc: the marker gives its exit-0 end
+		rc=0
+		rm -f "$d/finished"
+		say "$saw; session $(task_name "$d") had finished (its log holds its final result) and the loop stopped it; ended as an exit-0 end"
+	else
+		rc=$(cat "$d/session.rc" 2>/dev/null || echo '?')
+	fi
 	rm -f "$d/session.pid"
 	hp=''
 	if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then   # S32: a routed start holds its claim too, on its pool (its profile file)
@@ -1460,11 +1579,15 @@ ended_body() {
 	# infrastructure ends below, which would hold the whole profile for a refusal of one model.
 	if [ -e "$d/route.json" ] && [ "$rc" != 0 ] && refusal_end "$d" && route_refused "$d" "$saw" "$rc"; then rm -f "$d/infra"; return; fi
 	# S19 (Changes 4 and 12): a provider error, a start timeout or a hang is infrastructure, whatever the kind of unit: no start used, the profile held.
-	# infra_why is asked only when the loop stopped the session (the infra file) or its events hold a provider_error: with neither, it finds no
-	# infrastructure end whatever the exit code. The loop's own stop (start or hang) is kept in stop past the rm below: a node's PR end takes it
-	# as a stranded end (stranded_end), where infra_why says no infrastructure end.
+	# A hang whose log holds no provider_error is the unit's own failed start instead (S38-AC-2): its start stays counted, no profile is held, and it ends
+	# below as any failed start (a second hang in a row writes FAILED). infra_why is asked only when the loop stopped the session (the infra file) or its
+	# events hold a provider_error: with neither, it finds no infrastructure end whatever the exit code. The loop's own stop (start or hang) is kept in
+	# stop past the rm below: a node's PR end takes it as a stranded end (stranded_end), where infra_why says no infrastructure end.
 	stop=$(cat "$d/infra" 2>/dev/null)
-	if [ -e "$d/infra" ] || grep -q provider_error "$d/events.jsonl" 2>/dev/null; then
+	if [ "$stop" = hang ] && ! hev perr "$d" >/dev/null 2>&1; then
+		rm -f "$d/infra"
+		say "$saw; session $(task_name "$d") stopped by the loop: a hang (its log silent for SCHED_HANG $hang_s s, no live child); start counted; no profile held"
+	elif [ -e "$d/infra" ] || grep -q provider_error "$d/events.jsonl" 2>/dev/null; then
 		if why=$(infra_why "$d" "$id"); then rm -f "$d/infra"; infra_end "$d" "$saw" "$rc" "$why"; return; fi
 	fi
 	rm -f "$d/infra"
@@ -1676,7 +1799,21 @@ stop_idle() {
 # No other eligible profile: the session stays as it is, one status line per streak. A reset ahead is never a waiting unit (the stop
 # needs no turn; the restart does). One profile in the order: nothing before the reset, as before.
 resume_idle() {
-	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp
+	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp kd rl
+	# Every running session's unit exists this tick, its scope gate asked or not: the early returns below (a throttled
+	# tick without the queue, a policy hold) then keep a held unit's streak. live is the tick's pass over the
+	# session.pid files (tick_run), so this adds no process.
+	for e in "${live[@]}"; do
+		k=${e#* }
+		case $k in
+		/*) sseen["adopt-${k##*/}"]=1 ;;   # an adoption unit's entry is its state folder
+		*)
+			[ -e "$state/issue/$k/session.pid" ] && sseen["#$k"]=1
+			[ -e "$state/pr/$k/session.pid" ] && sseen["PR#$k"]=1
+			[ -e "$state/node/$k/session.pid" ] && sseen["$k"]=1
+			;;
+		esac
+	done
 	[ "$throttled" = 1 ] && [ "$ramp" != 1 ] && return
 	# S23: under a policy hold no limit-idle session is stopped, resumed or handed to the queue (running ones go on)
 	if [ "$pol_hold" = 1 ]; then [ -n "$only" ] && return 1; return 0; fi
@@ -1701,9 +1838,10 @@ resume_idle() {
 		# The scope holds it before it is handed to the start queue or resumed directly (S20-AC-11): left exactly as it
 		# is, not stopped, not ended, no FAILED, one status line per streak.
 		case $d in "$state"/issue/*) k="#$id" ;; "$state"/pr/*) k="PR#$id" ;; "$state"/adopt/*) k="adopt-$(basename "$d")" ;; *) k=$id ;; esac
+		sseen[$k]=1   # an idle session this tick exists, its gate asked or not (a skip below keeps its streak)
 		name=$(task_name "$d")
 		scope_check "$k" "$name" "resume|$d" || continue
-		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles
+		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles (S28: roles_held never holds an idle session; its own profile and kind decide below)
 		if [ "$ramp" = 1 ] && [ -z "$only" ] && [ "$pre" = 0 ] && has_cap resume; then
 			want "$k" resumed - "$d" "resume|$d"
 			continue
@@ -1731,9 +1869,10 @@ resume_idle() {
 		# only a hard hold counts, S19-AC-2's "hard-held"): free, the session is left as it is; held, cap_sel gives another eligible profile of
 		# the order and the session moves below, after the policy check; none, one status line per streak says why. The stop needs no turn:
 		# the restart it leads to is an ordinary start.
+		kd=$(unit_kind "$d")   # S28: every selection of this resume is for the unit's kind (a node never moves to a profile that lacks roles)
 		if [ "$pre" = 1 ]; then
-			if cap_sel_in "$sp" "$d" priority; then unset "cap_said[resume|$d]"; continue; fi
-			if ! cap_sel "$d"; then
+			if cap_kind=$kd cap_sel_in "$sp" "$d" priority; then unset "cap_said[resume|$d]"; continue; fi
+			if ! cap_kind=$kd cap_sel "$d"; then
 				[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
 				[ -n "$only" ] && return 1
 				continue
@@ -1756,7 +1895,7 @@ resume_idle() {
 		# as it is (not stopped, not resumed, no start used), one line per streak says why, and the next tick asks again.
 		if [ -n "$cap_order" ]; then
 			if [ "$pre" = 0 ]; then
-				if ! cap_sel "$d"; then
+				if ! cap_kind=$kd cap_sel "$d"; then
 					[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
 					[ -n "$only" ] && return 1
 					continue
@@ -1765,7 +1904,7 @@ resume_idle() {
 				if [ "$cap_prof" != "$sp" ]; then
 					new=$cap_prof
 					cap_release "$d" "$new"
-					cap_sel_in "$sp" "$d" && [ "$cap_prof" = "$sp" ] && new=''
+					cap_kind=$kd cap_sel_in "$sp" "$d" && [ "$cap_prof" = "$sp" ] && new=''
 				fi
 			fi
 			if [ -n "$new" ]; then
@@ -1808,7 +1947,8 @@ resume_idle() {
 		rm -f "$d/session.rc" "$d/session.unit"
 		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")   # S23: the session keeps its role
 		rsp=(); if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
-		env "${rsp[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		role_env "$d" "$(route_kind "$d")"   # S33: and keeps the role words its start gives (role_env)
+		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
@@ -1831,12 +1971,20 @@ declare -A rsaid=()   # the paused sessions whose resume waits: one status line 
 # resume_wait <saw> <dir> <name> <unit> <text>: the resume of a paused session waits (one status line per streak)
 resume_wait() { [ -n "${rsaid[$2]:-}" ] || { rsaid[$2]=1; say "$1; session $3 paused for $4 waits to resume: $5"; }; }
 resume_paused() {
-	local saw=$1 f k id d name sp wt prompt mrole pr unit ep sid trc rsp
+	local saw=$1 f k id d name sp wt prompt mrole pr unit ep sid trc rsp rl
 	local -a plist=()
 	for f in "$state"/node/*/paused "$state"/issue/*/paused "$state"/pr/*/paused "$state"/adopt/*/paused; do
 		[ -e "$f" ] || continue
 		ep=$(awk '{ print $2; exit }' "$f" 2>/dev/null); [[ $ep =~ ^[0-9]+$ ]] || ep=0
-		plist+=("$ep $(dirname "$f")")
+		d=$(dirname "$f")
+		# a paused unit this tick exists, its gate asked or not (a full or held tick returns below)
+		case $d in
+		"$state"/issue/*) sseen["#$(basename "$d")"]=1 ;;
+		"$state"/pr/*) sseen["PR#$(basename "$d")"]=1 ;;
+		"$state"/adopt/*) sseen["adopt-$(basename "$d")"]=1 ;;
+		*) sseen["$(basename "$d")"]=1 ;;
+		esac
+		plist+=("$ep $d")
 	done
 	[ "${#plist[@]}" -gt 0 ] || return 0
 	{ [ "$starthold" = 1 ] || [ "$pol_hold" = 1 ]; } && return 0
@@ -1865,7 +2013,7 @@ resume_paused() {
 		if [ -n "$cap_order" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! mcheck "$HOME/.config/noodlebot/models.json" "$sp" >/dev/null 2>&1; then
 			pol_held "$d" "$sp" "$(unit_role "$d")" "$saw; session $name is paused and is not resumed"; continue
 		fi
-		if [ -n "$cap_order" ] && ! cap_sel_in "$sp" "$d" priority; then resume_wait "$saw" "$d" "$name" "$unit" "$cap_why"; continue; fi
+		if [ -n "$cap_order" ] && ! cap_kind=$(unit_kind "$d") cap_sel_in "$sp" "$d" priority; then resume_wait "$saw" "$d" "$name" "$unit" "$cap_why"; continue; fi
 		if [ "$ramp" = 1 ]; then
 			nt_took "$k" 0; trc=$?
 			if [ "$trc" != 0 ]; then
@@ -1880,7 +2028,8 @@ resume_paused() {
 		{ cat "$here/pause-resume.md"; printf '\nThe loop paused this session at %s UTC (epoch %s) for the no-throttle unit %s.\n' "$(date -u -d "@$ep" +%H:%M:%S)" "$ep" "$unit"; } >"$d/resume-prompt.md"
 		mrole=; [ -e "$HOME/.config/noodlebot/models.json" ] && mrole=$(unit_role "$d")
 		rsp=(); if [ -n "$cap_order" ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
-		env "${rsp[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		role_env "$d" "$(route_kind "$d")"   # S33: and keeps the role words its start gives (role_env)
+		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
 		pr=$!
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
@@ -1977,6 +2126,19 @@ route_kind() {
 	"$state"/adopt/*) echo adopt ;;
 	*) echo node ;;
 	esac
+}
+# unit_kind <unit dir>: the kind of a unit's selection when it is resumed or moved (S28): feedback when its session.kind says so (a feedback
+# session of a node or a PR), else route_kind's.
+unit_kind() {
+	if [ "$(cat "$1/session.kind" 2>/dev/null)" = feedback ]; then echo feedback; else route_kind "$1"; fi
+}
+# role_env <unit dir> <kind>: S33: rl becomes the words a role-dispatching session gets: NOODLEBOT_STATE (the unit folder) and NOODLEBOT_ROLES (python3 -I
+# <scheduler>/roles.py, the command the role requests run as), for a node, follow-up, update or feedback kind, under route_on and for a unit with a
+# route.json (its routed start's pick). Launch and both resumes set it; the caller declares rl local. Otherwise rl is empty.
+role_env() {
+	rl=()
+	[ "$route_on" = 1 ] && [ -e "$1/route.json" ] || return 0
+	case $2 in node | followup | update | feedback) rl=(NOODLEBOT_STATE="$1" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
 }
 # router_call <router.py arguments>: one router.py call under the loop's runtime root: its stdout in rt_out, its status returned. Its stderr
 # lines go to the status log as capacity()'s do (each line once, and again after $quiet_s seconds).
@@ -2088,16 +2250,17 @@ refusal_end() {
 # folder's (route_kind) or <kind> when given (launch <wt> <dir> <prompt> <role> <kind>: a feedback start passes feedback), and the S7 check and
 # the give-back are the same. Without route_on the start is as above, with no route.json.
 launch() {
-	local mrole=${4:-} oldprof pri=''
+	local mrole=${4:-} oldprof pri='' rk='' rl=()
 	lprof='' lnote=''
 	oldprof=$(tail -n 1 "$2/profiles" 2>/dev/null | awk '{ print $2 }')   # S19-AC-4: the profile of the unit's last attempt, read before $2/profile is written
 	rm -f "$2/route.json"   # S32: a start never keeps the route of an earlier one; a routed start writes its own (route_start) below
 	if [ "$route_on" = 1 ]; then
 		[ "$throttled" != 1 ] || pri=1
-		route_start "$2" "$mrole" "${5:-$(route_kind "$2")}" "$pri" || return 1   # S32: the router's pick, which takes the claim cap_sel takes below
+		rk=${5:-$(route_kind "$2")}   # S33: the kind says whether the session names its role requests (below)
+		route_start "$2" "$mrole" "$rk" "$pri" || return 1   # S32: the router's pick, which takes the claim cap_sel takes below
 	elif [ -n "$cap_order" ]; then
 		[ "$throttled" != 1 ] || pri=priority
-		cap_sel "$2" $pri || {
+		cap_kind=${5:-$(route_kind "$2")} cap_sel "$2" $pri || {   # S28: the start's kind (a feedback start passes feedback)
 			unset "pol_unit_said[$2]"   # S7: no claim is made, so the next held check says its line again
 			[ "${cap_said[$2]:-}" = "$cap_why" ] || { cap_said[$2]=$cap_why; say "${saw:+$saw; }$(task_name "$2"): not started, no profile can take it: $cap_why"; }
 			return 1
@@ -2126,11 +2289,402 @@ launch() {
 	# session's attempts only (cap_end)
 	[ -z "$lprof" ] || { : >"$2/session.jsonl"; hev starts "$2" >"$2/claim.starts"; } 2>/dev/null
 	# 9>&-: the session must not hold the loop's lock.
-	env ${lprof:+SCHED_PROFILE=$lprof} SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
+	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (role_env; rk is set only under route_on)
+	role_env "$2" "$rk"
+	env ${lprof:+SCHED_PROFILE=$lprof} "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3" </dev/null 9>&- >"$2/session.jsonl" 2>"$2/session.stderr" &
 	pid=$! node=${3##* }
 	echo "$pid" >"$2/session.pid"
 	set_starts "$2" $(($(starts_of "$2") + 1))
 	return 0
+}
+# S33: role requests (roles/<n> of a unit's state folder, written by roles.py start). role_tick serves them at each tick: a request of a live
+# unit with no route yet is picked and started (role_serve), and a request whose role session is gone is ended (role_end). Neither takes a
+# start, a queue turn or a SCHED_MAX slot, and neither touches the unit's own session.
+# role_live <request dir>: 0 while the request's role session runs (its session.pid names a live run-session.sh whose command line has the
+# request folder as one of its words: role_serve starts it with that folder as its second argument, so a reused pid of another session is never signalled).
+role_live() {
+	local p c
+	p=$(cat "$1/session.pid" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 "$p" 2>/dev/null || return 1
+	c=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/cmdline") || return 1
+	grep -q 'run-session\.sh' <<<"$c" && grep -qxF -- "$1" <<<"$c"
+}
+# role_names <file> <path>...: 0 when an entry of <file> (a process's NUL-separated command line or environment) holds one of the paths as a whole path (S36
+# rework R3): the entry, or what follows its first `=` (VAR=path), is the path or lies under it (path/...). A sibling such as <path>-spec or <path>0, or a
+# folder whose name extends the request's (roles/12 for roles/1), is another path.
+role_names() {
+	local f=$1 e v p
+	shift
+	while IFS= read -r -d '' e || [ -n "$e" ]; do
+		v=${e#*=}
+		for p; do
+			case $e in "$p" | "$p"/*) return 0 ;; esac
+			case $v in "$p" | "$p"/*) return 0 ;; esac
+		done
+	done 2>/dev/null <"$f"
+	return 1
+}
+# role_group_own <pid> <request dir> <worktree>: 0 while the process group <pid> is the request's own (S36 rework R1, R3): the group a run-session.sh that is
+# gone left. Its leader is gone or a zombie (the kernel never reuses a pid while it is a live process's group id, so a live process with that pid is a
+# stale or reused session.pid, never the leader), and one of its members (a process whose pgrp field in /proc/<n>/stat is <pid>) holds the request folder
+# or the worktree as a whole path (role_names) in its command line or its environment, or runs in one of them. The harness and the role call of run-session.sh
+# do (the harness's arguments name both, and the role call runs in the worktree). A group that a stale session.pid names (a reused pid, a pid from before a
+# reboot) has a live leader, or names neither, so it is never signalled, as role_live never signals a reused pid.
+role_group_own() {
+	local p=$1 q=$2 wt=$3 s st id f cwd wtp
+	[ -n "$q" ] && [ -n "$wt" ] || return 1
+	{ read -r st <"/proc/$p/stat"; } 2>/dev/null && { set -- ${st##*) }; [ "${1:-Z}" = Z ] || return 1; }   # a live leader: not run-session.sh's group
+	wtp=$(cd "$wt" 2>/dev/null && pwd -P) || wtp=$wt
+	for s in /proc/[0-9]*/stat; do
+		{ read -r st <"$s"; } 2>/dev/null || continue
+		set -- ${st##*) }   # the fields after the command name: the state, the parent, then the process group
+		[ "${3:-}" = "$p" ] || continue
+		id=${s#/proc/}; id=${id%/stat}
+		for f in cmdline environ; do
+			role_names "/proc/$id/$f" "$q" "$wt" && return 0
+		done
+		cwd=$(readlink "/proc/$id/cwd" 2>/dev/null)
+		case $cwd in "$q" | "$q"/* | "$wt" | "$wt"/* | "$wtp" | "$wtp"/*) return 0 ;; esac
+	done
+	return 1
+}
+# role_put <file> <line>: the file becomes the line, by a temporary file renamed over it (roles.py reads the file's first line)
+role_put() { printf '%s\n' "$2" >"$1.tmp" && mv -f "$1.tmp" "$1"; }
+# role_wait <request dir> <unit name> <id> <reason>: the request waits for the reason: its status says "waiting: <reason>" and one status line
+# says "role request <id>: not started, <reason>" per change of the reason (role_said keeps the one said last; unset when the request starts).
+role_wait() {
+	[ "${role_said[$1]:-}" = "$4" ] && return 0
+	role_said[$1]=$4
+	role_put "$1/status" "waiting: $4"
+	say "${saw:+$saw; }$2: role request $3: not started, $4"
+}
+# held_models: the models router.py holds (state/model-holds.json: a hold that has not ended), one name a line. router.py pick does not exclude them
+# (router.py start does, for a unit's start): a role request's pick excludes them as well (role_serve).
+held_models() {
+	timeout 10 python3 -I -c 'import json, sys, time
+try:
+    v = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0)
+for k, h in (v.items() if isinstance(v, dict) else []):
+    if isinstance(h, dict) and isinstance(h.get("until"), (int, float)) and h["until"] > time.time():
+        print(k)' "$root/state/model-holds.json" 2>/dev/null
+}
+# role_serve <request dir> <unit dir> <unit KIND/ID> <worktree>: the router's pick for the request and its start (S33). router.py pick takes its claim
+# under its --unit, the unit's ID, which is no folder: that claim is released and the pool is claimed again under the request folder, the role
+# session's own key (capacity.py counts it while its session.pid runs). A pick is route.json and profile (its pool), and run-session.sh starts the
+# role session in the unit's worktree with SCHED_PROFILE only: no SCHED_MODEL_ROLE, so no policy copy (the backend takes the model from route.json
+# and the agent from request.json). The pick reads the unit's policy copy when it has one, and excludes the models the request was refused on at its
+# rung (its refused file, "<rung> <name>" lines, which router.py refused writes at a sideways restart) and the models held by a refusal (held_models).
+# Returns 0 when the session started.
+role_serve() {
+	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 name pool model effort l text
+	local -a pa=() ex=() rl=()
+	IFS=$'\t' read -r n role rung guard <<<"$(python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+print("\t".join(str(r[k]) for k in ("id", "role", "rung", "guard")))' "$q/request.json" 2>/dev/null)"
+	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] && [[ $guard =~ ^(tester|implementer|reviewer)$ ]] ||
+		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role, rung and guard role"; return 1; }
+	pol=$d/models.json; [ -f "$pol" ] || pol=$HOME/.config/noodlebot/models.json
+	[ -z "$cap_order" ] || pa=(--pools "$cap_order")
+	{ while read -r rr nm; do [ "$rr" = $((rung - 1)) ] && ex+=(--exclude-model "$nm"); done <"$q/refused"; } 2>/dev/null
+	while IFS= read -r nm; do [ -n "$nm" ] && ex+=(--exclude-model "$nm"); done < <(held_models)   # S33-AC-5: the models held by a refusal
+	router_call pick --policy "$pol" --catalog "$HOME/.config/noodlebot/catalog.json" --role "$role" --rung $((rung - 1)) \
+		--needs role_sessions --needs "role_session:$guard" --unit "$u" "${pa[@]}" "${ex[@]}" || rc=$?
+	case $rc in
+	0) ;;
+	1)
+		text=''
+		mapfile -t rl <<<"$rt_out"
+		for l in "${rl[@]:1}"; do text+=${text:+; }$l; done
+		[ -n "$text" ] || text="no catalog model qualifies (its tier and effort, a harness with role_sessions, a pool with capacity)"
+		role_wait "$q" "$(task_name "$d")" "$n" "no model can take it: role $role, rung $rung: $text"
+		return 1 ;;
+	*)
+		role_wait "$q" "$(task_name "$d")" "$n" "the router could not pick (exit $rc)"
+		return 1 ;;
+	esac
+	IFS=$'\t' read -r name pool model effort <<<"$(python3 -I -c 'import json, sys
+r = json.loads(sys.argv[1])
+print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_out" 2>/dev/null)"
+	if [ -z "$name" ] || [ -z "$pool" ] || [ -z "$model" ] || [ -z "$effort" ]; then
+		[ -z "$pool" ] || cap_release "$u" "$pool"
+		role_wait "$q" "$(task_name "$d")" "$n" "the router's pick is not readable"
+		return 1
+	fi
+	cap_release "$u" "$pool"   # the pick's claim, under the unit's ID, is given up here: the pool is claimed under the request below
+	if ! cap_sel_in "$pool" "$q" || [ "$cap_prof" != "$pool" ]; then
+		role_wait "$q" "$(task_name "$d")" "$n" "pool $pool refuses the claim: ${cap_why:-no profile}"
+		return 1
+	fi
+	if ! { printf '%s\n' "$rt_out" >"$q/route.json.tmp" && mv -f "$q/route.json.tmp" "$q/route.json" && printf '%s\n' "$pool" >"$q/profile"; } 2>/dev/null; then
+		rm -f "$q/route.json.tmp" "$q/route.json"; cap_release "$q" "$pool"
+		role_wait "$q" "$(task_name "$d")" "$n" "the route cannot be recorded in its folder"
+		return 1
+	fi
+	unset "role_said[$q]"
+	rm -f "$q/session.rc"
+	role_put "$q/status" running
+	env SCHED_PROFILE=$pool SCHED_MODEL_ROLE= SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$q" "$(cat "$q/prompt.md" 2>/dev/null)" </dev/null 9>&- >"$q/session.jsonl" 2>"$q/session.stderr" &
+	echo "$!" >"$q/session.pid"
+	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n (role $role, rung $rung) started as $name ($model) on pool $pool"
+	return 0
+}
+# role_finish <request dir> <outcome> <route outcome> [<reason>]: the request's files, each written to a temporary file that is renamed over it: report.md (the
+# last result's text, when there is one, and only when an outcome is given); routes.json (when a route outcome is given: the route.json the request ran
+# on, with that outcome, is appended to its routes); result.json (when an outcome is given, with the routes, renamed last). Returns 1 when a file
+# cannot be written: a failed write renames nothing, so a retry adds no route. A reason (S36-AC-5: `role violation: <reason>`) makes it a violation's
+# end: no report is written, report.md is removed (the result's report is the empty string) and result.json has the reason as its "reason".
+role_finish() {
+	local q=$1 rep='' t
+	if [ -n "${4:-}" ]; then
+		rm -f "$q/report.md" || return 1
+	elif [ -n "$2" ]; then
+		t=$(hev report "$q" 2>/dev/null) || t=''
+		if [ -n "$t" ] && printf '%s\n' "$t" >"$q/report.md.tmp" && mv -f "$q/report.md.tmp" "$q/report.md"; then rep=$q/report.md; fi
+	fi
+	python3 -I -c 'import json, os, sys
+q, outcome, ro, rep, why = sys.argv[1:6]
+def load(name, default):
+    try:
+        with open(os.path.join(q, name), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+routes = load("routes.json", [])
+if not isinstance(routes, list):
+    routes = []
+files = []
+if ro:
+    r = load("route.json", {})
+    if not isinstance(r, dict):
+        r = {}
+    route = {k: str(r.get(k, "")) for k in ("name", "pool", "model", "effort")}
+    route["outcome"] = ro
+    routes.append(route)
+    files.append(("routes.json", routes))
+if outcome:
+    result = {"outcome": outcome, "report": rep, "routes": routes}
+    if why:
+        result["reason"] = why
+    files.append(("result.json", result))
+tmps = []
+try:
+    for name, value in files:   # each goes to a temporary file first: a failed write renames nothing, so a retry adds no route
+        tmps.append(os.path.join(q, name) + ".%d.tmp" % os.getpid())
+        with open(tmps[-1], "w", encoding="utf-8") as f:
+            f.write(json.dumps(value) + "\n")
+    for (name, _), tmp in zip(files, tmps):   # result.json is renamed last
+        os.replace(tmp, os.path.join(q, name))
+except OSError:
+    for tmp in tmps:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    sys.exit(1)' "$q" "$2" "$3" "$rep" "${4:-}"
+}
+# role_recheck <request dir> <worktree>: S36-AC-5: the result check of a role session that run-session.sh did not end by itself. Its own check comes before
+# session.rc, so a session that was killed with run-session.sh (role_end finds it gone) or stopped with its unit's session (role_stop ends its process group)
+# leaves no session.rc and no violation, and its worktree would never be checked or put back. The worktree is judged as run-session.sh judges it: from the
+# request's snapshot, by the guard role of request.json (role_check.py check, with the guard of this checkout's plugin). A change the rule forbids, or a
+# check that cannot run, is the one line in <request dir>/violation (renamed into place), and the worktree is put back to the snapshot (role_check.py
+# restore; a failed restore is appended to the reason). The caller runs it once the request's own session group is gone (role_end: stop_group has ended the
+# group of a killed run-session.sh, or the group a stale session.pid names is not the request's and is left running; role_stop: stop_group has returned). Nothing is checked, and nothing said, when the request has no route (no session ran for
+# it), no complete snapshot (run-session.sh took none: the worktree is no git repository), a session.rc or a violation (run-session.sh's own check was
+# made) or no worktree. A leftover process that left the session's process group is outside the check, as it is outside run-session.sh's.
+role_recheck() {
+	local q=$1 wt=$2 guard chk='' chkrc=1 reason
+	[ -d "$wt" ] && [ -e "$q/route.json" ] && [ -e "$q/snapshot/complete" ] && [ ! -e "$q/session.rc" ] && [ ! -e "$q/violation" ] || return 0
+	guard=$(python3 -I -c 'import json, sys
+g = json.load(open(sys.argv[1])).get("guard")
+print(g if g in ("tester", "implementer", "reviewer") else "")' "$q/request.json" 2>/dev/null)
+	if [ -n "$guard" ]; then
+		chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$q/snapshot" --role "$guard" --guard "$here/../plugin/hooks/guard.py" 2>&1 >/dev/null)
+		chkrc=$?
+	fi
+	[ "$chkrc" != 0 ] || return 0
+	reason=$(printf '%s\n' "$chk" | head -n 1)
+	reason=${reason#"${reason%%[![:space:]]*}"} reason=${reason%"${reason##*[![:space:]]}"}
+	[ "$chkrc" = 2 ] && [ -n "$reason" ] || reason='the result check could not run'
+	role_put "$q/violation" "$reason" ||
+		say "${saw:+$saw; }$(task_name "${q%/roles/*}"): role request ${q##*/}: the violation of its role session cannot be recorded"
+	python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$q/snapshot" >/dev/null ||
+		role_put "$q/violation" "$reason; the worktree could not be restored"
+}
+# role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
+# was not ended by run-session.sh: its process group is ended first when it is the request's own (stop_group, so a role call still alive writes nothing
+# after the check; the group a stale session.pid names is left alone: role_group_own), then its pid goes and its result is checked here (role_recheck). A violation (the violation
+# file: run-session.sh's result check found a change its guard role forbids, S36-AC-5) is the end whatever the rc: role_finish writes it failed, with
+# the reason `role violation: <the file's first line>` and no report; its claim is settled (cap_end); one status line names the unit, the request, the
+# guard role, the route and the reason. No refusal, limit or provider error restarts it. Otherwise a model refusal (rc not 0, and the last result says
+# so: refusal_end), a usage limit (limit_exit) or a provider error (hev perr), each with rc not 0 and a route, is no end: role_refused or
+# role_sideways records it and the request is served again at the next tick. Otherwise the end is written (role_finish): the report, and result.json
+# with its routes, the route it ran on with outcome ended for rc 0, else failed; then its claim is settled on its pool (cap_end, as a unit's end is).
+# A request with a result is never ended again (role_tick), so a repeat is only a failed write.
+role_end() {
+	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} p rc pool outcome why='' nm='' g=''
+	p=$(cat "$q/session.pid" 2>/dev/null)
+	[ -z "$p" ] || wait "$p" 2>/dev/null
+	rc=$(cat "$q/session.rc" 2>/dev/null || echo '?')
+	# S36 (second review, finding 4): run-session.sh was killed, so the group it led (its role call) may still run: the group is ended before the check.
+	# S36 (rework R1, R2): only the request's own group is signalled (role_group_own: a group that a stale session.pid names is left alone), and a group
+	# that survives SIGKILL is tried again at most once per 30 s (role_survived, as role_stop does)
+	if [ ! -e "$q/session.rc" ] && [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && kill -0 -- "-$p" 2>/dev/null && role_group_own "$p" "$q" "$wt"; then
+		[ $(( $(date +%s) - ${role_survived[$q]:-0} )) -ge 30 ] || return 1
+		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session's group (pid $p) survived SIGKILL, its end is tried again at the next tick"; return 1; }
+		unset "role_survived[$q]"
+	fi
+	rm -f "$q/session.pid"
+	role_recheck "$q" "$wt"
+	outcome=failed; [ "$rc" = 0 ] && outcome=ended
+	if [ -s "$q/violation" ]; then   # S36-AC-5: the request ends failed, and no restart is taken (the branches below are skipped)
+		outcome=failed
+		why="role violation: $(head -n 1 "$q/violation")"
+		nm=$(python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1])).get("name", ""))' "$q/route.json" 2>/dev/null)
+		g=$(python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1])).get("guard", ""))' "$q/request.json" 2>/dev/null)
+	elif [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
+		if refusal_end "$q" && role_refused "$q"; then return 0; fi
+		if limit_exit "$q" && role_sideways "$q" limit; then return 0; fi
+		if hev perr "$q" >/dev/null 2>&1 && role_sideways "$q" error; then return 0; fi
+	fi
+	if ! role_finish "$q" "$outcome" "$outcome" "$why"; then
+		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, its end is tried again at the next tick"
+		return 1
+	fi
+	pool=$(cat "$q/profile" 2>/dev/null)
+	cap_end "$q" "${pool:-anthropic}" "$q"
+	if [ -n "$why" ]; then
+		say "${saw:+$saw; }$(task_name "$d"): role request $n failed: $why (guard $g, route $nm)"
+	else
+		say "${saw:+$saw; }$(task_name "$d"): role session of role request $n ended (rc $rc): $outcome"
+	fi
+}
+# role_refused <request dir>: S33-AC-5: the request's role session ended on its route's model refusal (role_end asked). router.py refused holds that
+# model for its pool's COOLDOWN and writes the refusal at the route's rung to the request's refused file, which role_serve excludes at that rung. The
+# route goes into routes.json with outcome refused, route.json and profile go (no route is live once it is recorded, before its claim is settled), and
+# the claim is settled: the request has no route, so the next tick's role_serve picks another model of the same rung for a fresh session. Its rung
+# never changes, no result is written and no start of the unit is used. Returns 1 when the route cannot be read or the refusal cannot be recorded:
+# the end is then a failed one, as before.
+role_refused() {
+	local q=$1 d n nm pl
+	d=${1%/roles/*} n=${1##*/}
+	IFS=$'\t' read -r nm pl <<<"$(python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+print("\t".join((str(r["name"]), str(r["pool"]))))' "$q/route.json" 2>/dev/null)"
+	[ -n "$nm" ] && [ -n "$pl" ] || return 1
+	router_call refused --state "$q" --catalog "$HOME/.config/noodlebot/catalog.json" >/dev/null || return 1
+	role_finish "$q" '' refused || return 1
+	rm -f "$q/route.json" "$q/profile"   # the route is gone before its claim is settled: a crash after this leaves the claim unsettled; one between the record above and this line repeats it (a few ms)
+	cap_end "$q" "$pl" "$q"
+	role_put "$q/status" "waiting: restarting after a refusal"
+	say "${saw:+$saw; }$(task_name "$d"): role request $n: model $nm on pool $pl refused, it restarts on another model of its rung"
+}
+# role_sideways <request dir> <limit|error>: S33-AC-5 (Change 5): the request's role session ended by the plan's usage limit (limit) or by a provider
+# error (error) (role_end asked: rc not 0, with its route). The route's model is excluded at its rung for this request: its "<rung> <name>" line goes to
+# the request's refused file, which role_serve honours. router.py refused is not called: it holds the model for its pool's COOLDOWN, which a refusal
+# earns and a limit or an error does not. A limit holds the pool until its reset, as a unit's session does (limit_hold: a reset already past holds
+# nothing); an error holds nothing. The route goes into routes.json with outcome limit or error (role_recorded: not twice, after a crash between that
+# record and the removal below), route.json and profile go, and the claim is settled (cap_end): role_refused's order, so a crash between the record and
+# the removal repeats nothing, and one between the removal and the settlement leaves the claim unsettled, never settled twice. The request has no route,
+# so the next tick's role_serve picks another model of the same rung for a fresh session. Its rung never changes, no result is written and no start of
+# the unit is used. Returns 1 when the route cannot be read or recorded: the end is then a failed one, as before.
+role_sideways() {
+	local q=$1 kind=$2 d n nm pl rung why
+	d=${1%/roles/*} n=${1##*/}
+	IFS=$'\t' read -r nm pl rung <<<"$(python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+print("\t".join((str(r["name"]), str(r["pool"]), str(r["rung"]))))' "$q/route.json" 2>/dev/null)"
+	[ -n "$nm" ] && [ -n "$pl" ] && [[ $rung =~ ^[0-9]+$ ]] || return 1
+	if [ "$kind" = limit ]; then why='the usage limit'; limit_hold "$q" "${saw:-}" "$(task_name "$d")"; else why='a provider error'; fi
+	grep -qxF -- "$rung $nm" "$q/refused" 2>/dev/null || printf '%s %s\n' "$rung" "$nm" >>"$q/refused" || return 1
+	role_recorded "$q" "$kind" || role_finish "$q" '' "$kind" || return 1
+	rm -f "$q/route.json" "$q/profile"   # the route is gone before its claim is settled (see above)
+	cap_end "$q" "$pl" "$q"
+	role_put "$q/status" "waiting: restarting after $why"
+	say "${saw:+$saw; }$(task_name "$d"): role request $n: model $nm on pool $pl ended by $why, it restarts on another model of its rung"
+}
+# role_recorded <request dir> <outcome>: 0 when the last route of routes.json is the route of route.json with that outcome, which a repeat of
+# role_sideways after a crash finds (its record made, its route.json not yet removed): the route is then not written twice.
+role_recorded() {
+	python3 -I -c 'import json, sys
+q, outcome = sys.argv[1:3]
+try:
+    with open(q + "/route.json", encoding="utf-8") as f:
+        r = json.load(f)
+    with open(q + "/routes.json", encoding="utf-8") as f:
+        routes = json.load(f)
+except (OSError, ValueError):
+    sys.exit(1)
+last = routes[-1] if isinstance(routes, list) and routes else None
+ok = isinstance(last, dict) and isinstance(r, dict) and last.get("outcome") == outcome and \
+    all(str(last.get(k, "")) == str(r.get(k, "")) for k in ("name", "pool", "model", "effort"))
+sys.exit(0 if ok else 1)' "$1" "$2" 2>/dev/null
+}
+# role_stop <request dir> <worktree>: S33-AC-5: the unit's session has ended, so the request is stopped. Its stopping file goes first: role_tick stops a request with
+# one at each tick until its result is written, so a stop that did not finish (its kill, or its result) is finished at the next tick, never taken for a
+# role session's end. A running role session (session.pid names a live run-session.sh) is stopped as a unit's session is (stop_group: its process group,
+# TERM and then KILL), and the route it runs on (route.json) is recorded with outcome stopped. A request that waits has no route of its own; its
+# routes.json (the refused routes) stays in its result. S36-AC-5: the stopped session's own check never ran (run-session.sh was ended with its group), so once
+# the group is gone its worktree is checked and, on a violation, put back (role_recheck); the result stays stopped, carries `role violation: <reason>` as its
+# reason and has no report, and the one status line says the violation. result.json says stopped (role_finish, written last of the files), then session.pid
+# goes, the claim of the route is settled (cap_end, as role_end does), and the stopping file goes. A group that survives SIGKILL is tried again 30 s later,
+# and its line is said once per 10 minutes (note, as a unit's survivor's is).
+role_stop() {
+	local q=$1 wt=$2 d n p ro='' pool why=''
+	d=${1%/roles/*} n=${1##*/}
+	role_put "$q/stopping" "its unit's session has ended" || { say "${saw:+$saw; }$(task_name "$d"): role request $n: its stop cannot be written, it is tried again at the next tick"; return 1; }
+	p=$(cat "$q/session.pid" 2>/dev/null)
+	if [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && role_live "$q"; then
+		[ $(( $(date +%s) - ${role_survived[$q]:-0} )) -ge 30 ] || return 1
+		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session (pid $p) survived SIGKILL, it is stopped again at the next tick"; return 1; }
+	fi
+	[ -e "$q/route.json" ] && ro=stopped
+	role_recheck "$q" "$wt"   # the group is gone (stop_group has returned, or no live session was found)
+	[ ! -s "$q/violation" ] || why="role violation: $(head -n 1 "$q/violation")"
+	pool=$(cat "$q/profile" 2>/dev/null)
+	if ! role_finish "$q" stopped "$ro" "$why"; then
+		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is stopped again at the next tick"
+		return 1
+	fi
+	rm -f "$q/session.pid"
+	[ -z "$ro" ] || cap_end "$q" "${pool:-anthropic}" "$q"
+	rm -f "$q/stopping"
+	unset "role_said[$q]" "role_survived[$q]"
+	say "${saw:+$saw; }$(task_name "$d"): role request $n stopped: its unit's session has ended${why:+; $why}"
+}
+# role_tick: S33's pass of each tick. It is not held by the start hold for its stops and ends: a request whose role session runs while its unit's
+# session has ended is stopped (role_stop); a request whose role session is gone is ended (role_end: its result, or the restart after a refusal,
+# a limit or an error, which the next tick serves); a request with no route and no session of a unit whose session has ended is stopped (role_stop). A unit's liveness is
+# read from its folder (session.pid), never from memory, so a restarted loop stops them too. A request with a stopping file is stopped again, under
+# any unit state, until its result is written. A request with no route of a live unit is served (role_serve) unless the start hold stands (the
+# throttle, the disk hold) or the routed starts are off (route_on). A request that has a result is done.
+role_tick() {
+	local rf q d id p live wt
+	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json; do
+		[ -e "$rf" ] || continue
+		q=${rf%/request.json} d=${q%/roles/*} id=${d##*/}
+		[ -e "$q/result.json" ] && continue
+		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
+		live=0 p=$(cat "$d/session.pid" 2>/dev/null)
+		[ -n "$p" ] && alive "$p" "$id" && live=1
+		[ -e "$q/stopping" ] && { role_stop "$q" "$wt"; continue; }   # a stop that did not finish (its kill or its result) is finished, whatever the unit's state
+		if [ -s "$q/session.pid" ] && role_live "$q"; then
+			[ "$live" = 1 ] || role_stop "$q" "$wt"
+			continue
+		fi
+		if [ -s "$q/session.pid" ] || [ -e "$q/route.json" ]; then
+			role_end "$q" "$wt"
+			continue
+		fi
+		[ "$live" = 1 ] || { role_stop "$q" "$wt"; continue; }
+		[ "$route_on" = 1 ] && [ "$starthold" = 0 ] || continue
+		case ${d%/*} in
+		*/node) role_serve "$q" "$d" "node/$id" "$wt" ;;
+		*/pr) role_serve "$q" "$d" "pr/$id" "$wt" ;;
+		esac
+	done
 }
 # unit_role <unit dir>: S23: the role a resumed session of the unit keeps: the one launch recorded in <dir>/model.role; a unit started
 # before that record existed has its kind's role (an issue's triage, else the orchestrator, as its start gives).
@@ -2224,14 +2778,15 @@ adopt_step() {
 	case $adopt_mode in
 	nogo) asay nogo "$saw; adoption not started: origin/main does not resolve"; return 0 ;;
 	giterr) asay giterr "$saw; adoption not started: git could not tell whether origin/main has docs/graph.yaml"; return 0 ;;
-	bad) adopt_on=1; asay bad "$saw; adoption not started: docs/graph.yaml on origin/main cannot be read"; return 0 ;;
-	refuse) adopt_on=1; asay refuse "$saw; adoption not started: the area '$adopt_key' in docs/graph.yaml has a name the adoption uses for its own unit (plan, scaffold); rename it"; return 0 ;;
+	bad) adopt_on=1; key=$adopt_key; sseen[adopt-$key]=1; asay bad "$saw; adoption not started: docs/graph.yaml on origin/main cannot be read"; return 0 ;;
+	refuse) adopt_on=1; key=$adopt_key; sseen[adopt-$key]=1; asay refuse "$saw; adoption not started: the area '$adopt_key' in docs/graph.yaml has a name the adoption uses for its own unit (plan, scaffold); rename it"; return 0 ;;
 	none) asay_clear nogo; asay_clear giterr; asay_clear bad; asay_clear refuse; asay_clear tpl; adopt_release_done ''; return 0 ;;
 	esac
 	asay_clear nogo; asay_clear giterr; asay_clear bad; asay_clear refuse
 	adopt_on=1
 	key=$adopt_key br=$adopt_br d=$state/adopt/$key
 	adopt_release_done "$key"
+	sseen[adopt-$key]=1   # the adoption unit exists this tick, its gate asked or not (a full tick skips it below)
 	{ [ -e "$d/session.pid" ] || [ -e "$d/paused" ]; } && return 0   # running, or paused (T09)
 	[ -e "$d/FAILED" ] && return 0
 	[ -e "$d/QUESTION.md" ] && [ ! -e "$d/ANSWER.md" ] && return 0
@@ -2785,7 +3340,7 @@ probe_step() {
 			return 0
 		fi
 		probe_skipped=''
-		cap_sel "$key" priority held || return 0
+		cap_kind=probe cap_sel "$key" priority held || return 0
 		prof=$cap_prof
 	elif [ "$probe_on" = -1 ]; then   # once: the prompt is here and the harness has the small-model start
 		probe_on=0
@@ -2839,7 +3394,7 @@ pickup() {
 		prof=$lprof
 		: >"$mark"
 	elif [ -n "$cap_order" ]; then
-		cap_sel "$key" priority held || {
+		cap_kind=pickup cap_sel "$key" priority held || {
 			[ "${cap_said[$key]:-}" = "$cap_why" ] || { cap_said[$key]=$cap_why; say "pickup: no run, no profile can take it: $cap_why"; }
 			return 0
 		}
@@ -3512,7 +4067,7 @@ queue_round() {
 		# a failed issues.py next says nothing about the issues: their records stay
 		[ "$inext_failed" = 1 ] && [[ $f == */issue/* ]] && continue
 		# S25 D7: without roles a node or PR unit is not listed, but it keeps its place: its record stays
-		case $f in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac
+		case $f in "$state"/node/* | "$state"/pr/*) [ "$roles_ok" = 1 ] || continue ;; esac   # S28: roles_ok is roles_on unless roles_check holds them
 		[ -e "$f" ] && [[ " ${keep[*]} " != *" $(dirname "$f") "* ]] && rm -f "$f"
 	done
 	# the start hold off and a priority unit waiting: the turn is asked for that unit alone (the first in priority.json's order)
@@ -3543,6 +4098,7 @@ queue_round() {
 	# the disk hold with no resumed unit that has a live session: nothing is asked
 	if [ "$dhold" = 1 ] && [ "${#lines[@]}" = 0 ]; then return 0; fi
 	if [ "${#lines[@]}" = 0 ] && full; then return 0; fi   # T09: SCHED_MAX full and no resumed unit listed: nothing is asked
+	[ "${#lines[@]}" != 0 ] || return 0   # S28: no unit is waiting (none wanted, or each held before the queue): turn.py ask is not run
 	local max=$(( ${#wlist[@]} + 1 ))
 	while [ $((tries += 1)) -le "$max" ]; do
 		scope_hb
@@ -3602,7 +4158,7 @@ print(" ".join((c + " " + t).split()))' "$f" 2>/dev/null) && [ -n "$out" ]; then
 }
 
 # live: "<pid> <key>" for every running session (a node ID, or an issue number for a triage).
-open='' merged='' tick_forge='' live=() throttled=0 dhold=0 dfail=0 starthold=0 hwhy='the disk hold' listed=0 fb_failed=0 fb_pid='' fb_pre='' fb_n=0 fb_ok=0 open_limit=500 rels=()
+open='' merged='' tick_forge='' live=() ends_deferred=0 throttled=0 dhold=0 dfail=0 starthold=0 hwhy='the disk hold' listed=0 fb_failed=0 fb_pid='' fb_pre='' fb_n=0 fb_ok=0 open_limit=500 rels=()
 # tick: one pass (tick_run). A pass that ends before queue_round listed its units (a failed fetch, token, gh
 # or ready.py, or SCHED_RAMP=0) must not leave an old list in the order, holding the other loops: it goes.
 # A pass that ran prio_sync and returned before its prio_pull (no graph on origin/main, ready.py failed) syncs here,
@@ -3656,6 +4212,31 @@ spec_scope() {
 	done
 }
 
+# roles_check (S28): once a tick, before the RELEASE markers are taken, roles_ok is 0 when no profile of the order can run a node build (the
+# node selection, capacity.py select --kind node, finds none, so codex, which lacks roles, is passed over) while the plain selection
+# the throttle makes finds one: a profile that can take a start of another kind, so the throttle is open. The node selection has no explicit
+# priority: it is the selection launch makes while the throttle is open (launch adds priority only when the throttle holds; cap_sel_in adds it
+# when SCHED_THROTTLE is not 1, for both). roles_why is the node selection's reasons. Only when a profile of the order lacks roles (roles_lack)
+# and there is no routed start (route_on: the router picks by role, S32). The claims these selections make are released at once.
+roles_check() {
+	roles_ok=$roles_on roles_why=''
+	[ "$roles_lack" = 1 ] && [ "$route_on" != 1 ] || return 0   # roles_lack implies roles here and an order (set at start)
+	if cap_kind=node cap_sel_in "$cap_order" "$state/throttle-roles"; then cap_release "$state/throttle-roles" "$cap_prof"; return 0; fi
+	roles_why=$cap_why
+	if cap_sel_in "$cap_order" "$state/throttle-roles"; then cap_release "$state/throttle-roles" "$cap_prof"; roles_ok=0; fi
+	return 0
+}
+# roles_held <unit dir> <saw>: S28: a role-dispatching unit (a node build, a follow-up, a PR update or feedback) waits, with no turn, start or FAILED,
+# while roles_check found roles_ok 0 and the throttle does not hold (the throttle's line says why then). One status line per streak and unit:
+# roles_said[<dir>] is set when the line is said, with that tick's reasons, and is unset when the unit is not held. A change of the reasons
+# within a streak is not said again: a soft hold's projection (capacity.py) moves every tick, and the throttle's line is said once per streak
+# the same way. Returns 0 when the unit waits, 1 when it may go on.
+declare -A roles_said=()
+roles_held() {
+	if [ "$roles_on" != 1 ] || [ "$roles_ok" = 1 ] || [ "$throttled" = 1 ]; then unset "roles_said[$1]"; return 1; fi
+	[ -n "${roles_said[$1]:-}" ] || { roles_said[$1]=1; say "${2:+$2; }$(task_name "$1"): not started, no eligible profile runs it: $roles_why"; }
+	return 0
+}
 # take_releases: move the RELEASE markers into rels. An out-of-scope node's marker is not consumed: it stays in
 # place, is not acted on, and is said once per streak. Nor is any node's marker while the harness lacks roles (S25 D7):
 # no node starts then, so the marker stays for a loop that has roles, with one line per node per streak (rolesheld).
@@ -3663,7 +4244,11 @@ declare -A rolesheld=()
 take_releases() {
 	local f id
 	local -A rseen=()
-	[ "$pol_hold" = 1 ] && return 0   # S23: under a policy hold the markers wait for the tick after the fix
+	if [ "$pol_hold" = 1 ]; then
+		# every RELEASE marker names a node that exists this tick, its scope gate asked or not (the hold skips the gates)
+		for f in "$state"/node/*/RELEASE; do [ -e "$f" ] || continue; id=${f%/RELEASE}; sseen[${id##*/}]=1; done
+		return 0   # S23: under a policy hold the markers wait for the tick after the fix
+	fi
 	for f in "$state"/node/*/RELEASE; do
 		[ -e "$f" ] || continue
 		id=$(basename "$(dirname "$f")")
@@ -3674,6 +4259,7 @@ take_releases() {
 			rolesheld[$id]=1
 			continue
 		fi
+		[ "$roles_ok" = 1 ] || continue   # S28: no profile of the order runs a node: the marker stays, and the node's own line says why
 		rels+=("$id"); rm -f "$f"
 	done
 	for id in "${!rolesheld[@]}"; do [ -n "${rseen[$id]:-}" ] || unset "rolesheld[$id]"; done   # a marker that is gone: its next hold is a new line
@@ -3727,6 +4313,7 @@ tick_run() {
 	if [ "$pol_hold" = 0 ] && [ -e "$HOME/.config/noodlebot/catalog.json" ] && policy_v2; then route_on=1; fi
 	# RELEASE markers: taken (and removed) now, so they go also when the tick ends early; see the ready loop.
 	# With the work scope they are taken after the fetch, on the fetched origin/main (a failed fetch leaves them).
+	roles_check   # S28: before the markers are taken (take_releases keeps a marker while no profile runs a node)
 	rels=()
 	[ "$scope_set" = 1 ] || take_releases
 	git -C "$clone" fetch -q origin || { note "git fetch failed; nothing started"; return; }
@@ -3788,11 +4375,11 @@ tick_run() {
 			{ [[ $f == */issue/* ]] || [[ $f == */adopt/* ]] || { [[ $f == */pr/* ]] && [ ! -e "$(dirname "$f")/node" ]; }; } && triaging=$id
 		else
 			if [[ $f == "$state"/node/* ]] && [ "$(cat "$(dirname "$f")/session.kind" 2>/dev/null)" != feedback ]; then
-				# a fresh or follow-up node session (a feedback session's end reads no PR list: judged at once), gone, and its end not older than the fetch's start (equal counts as not older): left for the next tick
+				# a fresh or follow-up node session (a feedback session's end reads no PR list: judged at once), gone, and its end not older than the fetch's start (equal counts as not older): left for the immediately following tick, which the loop runs at once
 				rc=$(dirname "$f")/session.rc
 				if [ -z "$mark" ]; then :
-				elif [ -e "$rc" ]; then [ "$rc" -ot "$mark" ] || continue
-				elif [ -n "${prealive[$id]:-}" ]; then continue; fi
+				elif [ -e "$rc" ]; then [ "$rc" -ot "$mark" ] || { ends_deferred=1; continue; }
+				elif [ -n "${prealive[$id]:-}" ]; then ends_deferred=1; continue; fi
 			fi
 			ended "$(dirname "$f")" "$saw"
 		fi
@@ -3857,6 +4444,7 @@ tick_run() {
 	# the start hold: the throttle's or the disk hold's (hwhy names the one that holds, in the lines that start a released node)
 	starthold=0 hwhy='the disk hold'
 	if [ "$throttled" = 1 ]; then starthold=1 hwhy='the throttle'; elif [ "$dhold" = 1 ]; then starthold=1; fi
+	role_tick   # S33: the role sessions that are gone are ended, and the requests of a unit whose session has ended are stopped (under no hold); the requests of the live units are served (not under the start hold)
 	prio_sync "$saw"
 	# the soft hold's priority start (T05) is the throttle's: the disk hold has none, so no priority unit starts under it (M06-AC-4)
 	[ "$dhold" = 1 ] && pstart=0
@@ -3885,16 +4473,22 @@ tick_run() {
 	fi
 	# A bot's spec PR that needs an update: one session at a time, sharing the triage's slot. A bot's node PR
 	# that needs one does not take the slot: it counts toward SCHED_MAX like a node session.
+	local un ub um uh ui ulist
+	ulist=$(next_update)   # read once here: each listed update PR exists this tick, its gate asked or not
+	while read -r un ub um uh ui; do
+		[ -n "$un" ] || continue
+		sseen[PR#$un]=1   # a full tick, the triage slot, a policy hold or no roles skips its gate below
+	done <<<"$ulist"
 	if ! full && [ "$pol_hold" != 1 ] && [ "$roles_on" = 1 ]; then   # S23: no update under a policy hold; S25 D7: none (spec, node or adoption PR) without roles
-		local un ub um uh ui
 		while read -r un ub um uh ui; do
 			[ -n "$un" ] || continue
 			[ -n "$ui" ] || [ -z "$triaging" ] || continue
 			full && continue   # each start counts toward SCHED_MAX, whatever the kind
+			roles_held "$state/pr/$un" "$saw" && continue   # S28: no profile of the order runs an update: it waits, with no turn
 			# a failed start does not keep the later PRs from their turn
 			if [ "$ramp" = 1 ]; then want "PR#$un" update - "$state/pr/$un" "update|$un|$ub|$um|$uh|$ui"; continue; fi
 			start_update "$un" "$ub" "$um" "$uh" "$saw" "$ui" && { live+=("$pid $un"); [ -n "$ui" ] || triaging=$un; }
-		done < <(next_update)
+		done <<<"$ulist"
 	fi
 
 	# Feedback: the owner's new comments and reviews on the bot's open PRs (feedback.py reads and records nothing until a
@@ -3946,8 +4540,11 @@ tick_run() {
 		elif [[ $fbr =~ ^node/([A-Z][0-9][0-9])- ]]; then fk=node fid=${BASH_REMATCH[1]} fdir=$state/node/${BASH_REMATCH[1]}
 		else continue; fi
 		[ -n "${fbnew[$fn]:-}" ] || [ -e "$fdir/FEEDBACK.md" ] || continue
+		# a unit with feedback work exists this tick, its gate asked or not (the full, held or roles-held skips below)
+		if [ "$fk" = spec ]; then sseen[PR#$fn]=1; else sseen[$fid]=1; fi   # a node's key is its node ID; its PR is not a unit of its own
 		fb_blocked "$fdir" "$fn" && continue
 		{ full || [ "$pol_hold" = 1 ]; } && continue   # S23: no feedback session under a policy hold
+		roles_held "$fdir" "$saw" && continue   # S28: no profile of the order runs a feedback session: it waits, its FEEDBACK.md kept
 		if [ "$fk" = spec ]; then
 			[ -z "$triaging" ] && [ -z "${wspec[PR#$fn]:-}" ] || continue
 			if [ "$ramp" = 1 ]; then want "PR#$fn" update - "$fdir" "fbspec|$fn|$fbr"; else start_feedback spec "$fn" "$fn" "$fbr" "$saw"; fi
@@ -3978,7 +4575,7 @@ tick_run() {
 	local out took_failed=0 trc=0 rl pz=0
 	for id in "${rels[@]}"; do isrel[$id]=1; done
 	for id in "${!relheld[@]}"; do [ -n "${isrel[$id]:-}" ] || unset "relheld[$id]"; done   # a release that ended another way: its next hold is a new line
-	while read -r id name kind; do [ -z "$id" ] || isready[$id]=1; done <<<"$ready"   # all of them, also past a break below
+	while read -r id name kind; do [ -z "$id" ] || { isready[$id]=1; sseen[$id]=1; }; done <<<"$ready"   # all of them, also past a break below; each exists this tick, its gate asked or not
 	while read -r id name kind; do
 		[ "$pol_hold" = 1 ] && break   # S23: under a policy hold no node is started or queued
 		[ -n "$id" ] || continue
@@ -3993,6 +4590,7 @@ tick_run() {
 		[ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]] && continue
 		node_updating "$id" && continue   # an update of its PR runs
 		[ "$roles_on" = 1 ] || continue   # S25 D7: a node build (fresh, resumed or follow-up) needs roles: not queued, no start
+		roles_held "$state/node/$id" "$saw" && continue   # S28: no profile of the order runs a node build: not queued, no turn, no start
 		# S19-AC-5 (Change 6): a stranded node under the hard throttle (no profile can take it) says why and its PR, once per streak; it waits
 		if [ "$throttled" = 1 ] && [ -e "$state/node/$id/stranded" ]; then
 			[ -n "${strd_said[$id]:-}" ] || { strd_said[$id]=1; say "$saw; $id: PR #$(cat "$state/node/$id/stranded") has no Fresh review at its head and waits for an inference profile: ${usage#hold: }"; }
@@ -4233,5 +4831,6 @@ while :; do
 		{ "$here/deploy.sh" --runtime-changed "$nb" "$start_head" 9>&-; [ $? != 1 ]; }; then
 		fb_stop; prio_stop; hk_stop; exec bash "$here/loop.sh" "$spec" 9>&-   # 9>&-: the new process takes the lock itself
 	fi
-	pause
+	# an end the running pass deferred (it is not older than this tick's fetch marker) is judged by the next tick at once
+	if [ "${ends_deferred:-0}" = 1 ]; then ends_deferred=0; else pause; fi
 done

@@ -1,0 +1,2 @@
+[{"id": "thr-1", "comment": "c1", "path": "a.txt", "line": 2, "url": "https://forge.invalid/t1", "body": "earlier note", "resolved": false, "resolved_by": null},
+ {"id": "thr-2", "comment": "c2", "path": "dir/b.txt", "line": 11, "url": "https://forge.invalid/t2", "body": "another note", "resolved": true, "resolved_by": "someone"}]

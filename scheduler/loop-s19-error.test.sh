@@ -58,6 +58,7 @@ profs_pre() { case "$(s19profs "$1") " in "$2 "*) return 0 ;; esac; return 1; } 
 ncalls_ge() { [ "$(s19ncalls "$1")" -ge "$2" ]; }
 perr_ends() { [ "$(grep -cE 'session N01 .*provider error.*start not counted' "$1/status.log" 2>/dev/null)" -ge "$2" ]; }   # perr_ends STATE N
 cooling() { s19cooling "$1" "$2"; }
+not_cooling() { ! cooling "$1" "$2"; }   # not_cooling ROOT PROFILE: the record has no cooldown for PROFILE
 nofailed() { [ ! -e "$1/FAILED" ]; }
 nostarts() { [ "$(cat "$1/starts" 2>/dev/null || echo 0)" = 0 ]; }
 unit_pid() { cat "$1/session.pid" 2>/dev/null; }
@@ -77,7 +78,7 @@ except Exception:
 sys.exit(0 if isinstance(v, (int, float)) and int(sys.argv[3]) <= v <= time.time() + 150 else 1)' "$1" "$2" "$NOW"; }   # short_cooling ROOT PROFILE: a cooldown set, ending within 150 s (not the default 300)
 any_cooling() { grep -qE '"cooldown_until": [0-9]' "$1/state/capacities.json" 2>/dev/null; }
 clean_st() { clean_unit "$US" && ncalls_is st 2; }
-clean_hg() { clean_unit "$UH" && ncalls_is hg 2; }
+clean_hg() { [ -e "$UH/FAILED" ] && nostarts "$UH" && ncalls_is hg 2; }   # the second hang writes FAILED (starts reset to 0), no third start
 quiet_hc() { ncalls_is hc 1 && nofailed "$UC" && ! any_cooling "$RC"; }
 quiet_hr() { ncalls_is hr 1 && nofailed "$UG" && ! any_cooling "$RG"; }
 no_cooling_u() { ! any_cooling "$RU"; }
@@ -103,7 +104,7 @@ touch -d "@$(($(stat -c %Y "$T06/key-ka") + 100))" "$T06/key-ka"   # the credent
 dl ncalls_ge bl 4
 dl test -e "$UU/FAILED"; hbwait "$SU" 3
 dl profs_pre st "a b"; dl cooling "$RS" b; hbwait "$SS" 2
-dl profs_pre hg "a b"; dl cooling "$RH" b; hbwait "$SH" 2
+dl profs_pre hg "a a"; dl test -e "$UH/FAILED"; hbwait "$SH" 2
 # the sessions that must not be stopped: running on a since their first start, past twice the hang window
 dl profs_pre hc "a"; dl profs_pre hr "a"
 late() { [ "$(date +%s)" -ge $(($(s19first_at hc) + 11)) ]; }
@@ -135,12 +136,12 @@ t6ok "S19-AC-11: start timeout: a and b are in a cooldown in the capacity record
 t6ok "S19-AC-11: start timeout: b too (st)" cooling "$RS" b
 t6ok "S19-AC-11: start timeout: the status line says so (st)" t6logq "$SS" 'N01.*([Ss]tart timeout|no start event|SCHED_START_TIMEOUT)'
 t6ok "S19-AC-11: start timeout: both starts given back (starts 0), no FAILED, and no third start (st)" clean_st
-t6ok "S19-AC-11: hang: the first start ran on a and the next on b (hg)" profs_pre hg "a b"
+t6ok "S19-AC-11: hang: the first start ran on a and the next on a, the same first eligible profile (hg)" profs_pre hg "a a"
 t6ok "S19-AC-11: hang: the session was left its SCHED_HANG of 4 s (the next start came 3.5 s or more after the first) (hg)" gap_ge hg 3.5
-t6ok "S19-AC-11: hang: a and b are in a cooldown in the capacity record (hg)" cooling "$RH" a
-t6ok "S19-AC-11: hang: b too (hg)" cooling "$RH" b
+t6ok "S19-AC-11: hang: a is in no cooldown in the capacity record: the hang holds no profile (hg)" not_cooling "$RH" a
+t6ok "S19-AC-11: hang: b too (hg)" not_cooling "$RH" b
 t6ok "S19-AC-11: hang: the status line says so (hg)" t6logq "$SH" 'N01.*[Hh]ang'
-t6ok "S19-AC-11: hang: both starts given back (starts 0), no FAILED, and no third start (hg)" clean_hg
+t6ok "S19-AC-11: hang: the first start stays counted and the second hang writes FAILED (starts reset 0), no third start (hg)" clean_hg
 t6ok "S19-AC-11: not a hang, a live child (premise): the silent session has a live sleep as a descendant (hc)" s19desc "$pid_c"
 t6ok "S19-AC-11: a session with a live child is not a hang: still the same running session past twice SCHED_HANG (hc)" pid_alive "$UC" "$pid_c"
 t6ok "S19-AC-11: a session with a live child: one start on a only, no cooldown, no FAILED (hc)" quiet_hc

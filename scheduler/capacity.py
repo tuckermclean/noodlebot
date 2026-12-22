@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The per-profile capacity record: eligibility, selection and its claims, the spending reservations, and refresh (T06 S2).
 
-  capacity.py [--now EPOCH] select --profiles A,B,... --claim KEY [--priority] [--holder PID]
+  capacity.py [--now EPOCH] select --profiles A,B,... --claim KEY [--priority] [--holder PID] [--kind KIND]
   capacity.py [--now EPOCH] release --profile P --claim KEY
   capacity.py [--now EPOCH] settle --profile P --claim KEY --basis reported|unknown|none [--cost USD]
                             [--earlier-cost USD] [--earlier-unknown N]
@@ -41,8 +41,15 @@ held now: the claims, the one being made excepted, and the ended ones dated in t
 file that is unreadable or invalid refuses every metered profile, with one status line per select, until it is fixed; a
 subscription profile is not affected. The budget bounds admissions only: a running session is never cut off, and its
 cost still counts.
+S33 amendment (AC-6): live_count does not count a unit folder with an unfinished role request (roles/<n>/request.json with no
+result.json beside it), in the pid scan or the claims, so that its session does not hold its pool's MAX_SESSIONS slot
+while a role session runs; the claim's spend reservation still counts.
 No line repeats a profile file's text: a refusal names the profile, its file and a line's number (SPEC principle 4).
 The output of select is the chosen profile's name, or "none: " and the reasons.
+With --kind KIND (S28) a selection is for one session kind. node, followup, update and feedback dispatch role agents (S25
+D1), so a profile whose harness lacks roles (the codex backend's roles_capable() is False: the built-in codex profile and a
+file with HARNESS=codex) is refused for them, with the reason "harness <name> lacks roles" and a status line; the selection
+goes on down the order. The other kinds, and no --kind, select as before.
 """
 import argparse
 import fcntl
@@ -75,6 +82,8 @@ except (Exception, SystemExit):   # no usable harness.py: no profile file is rea
 LEDGER, MARKER, LOCK = "capacities.json", "capacities.initialized", "capacities.lock"
 KINDS = ("node", "issue", "pr", "adopt")   # the unit folders whose session.pid is a session (turn.py's rule)
 LOG_KINDS = ("node", "issue", "pr", "pickup", "adopt", "probe")   # the unit folders codex_holds reads (usage.py's)
+SESSION_KINDS = ("node", "followup", "update", "feedback", "triage", "adopt", "pickup", "probe")   # select --kind (S28)
+ROLE_KINDS = ("node", "followup", "update", "feedback")   # the kinds that dispatch role agents (S25 D1)
 WEEK = 7 * 86400   # only the logs changed in the last week are read (usage.py's)
 GAP = 60.0   # SCHED_START_GAP when it is unset: the seconds a claim with no session stays pending
 TOL = 1e-9   # slack on the admission sum, so that an exact fit is admitted
@@ -218,6 +227,30 @@ def codex_settings(name):
         raise Bad("profile %s: METERED is not allowed for the codex harness" % name)
     return {"cred": None, "metered": False, "max": max_sessions(prof), "limit": None, "reserve": 0.0, "unknown": 0.0,
             "cooldown": amount(prof, "COOLDOWN", 300.0)}
+
+
+def harness_of(name):
+    """The name of the harness backend that runs profile NAME, resolved as harness.py's selection() resolves a named profile
+    (S26): codex for the built-in codex profile and a file with HARNESS=codex (codex_harness), the file's HARNESS when it
+    names a backend, else SCHED_HARNESS (claude-code when unset; the built-in anthropic profile's file is never read). None
+    when harness.py cannot be used, or when no backend has the name (its start refuses it, as it always has)."""
+    if harness is None:
+        return None
+    named = "codex" if codex_harness(name) else profile_keys(name).get("HARNESS", "")
+    if named not in harness.BACKENDS:   # no HARNESS, or one that names no backend: the default harness
+        named = os.environ.get("SCHED_HARNESS") or "claude-code"
+    return named if named in harness.BACKENDS else None
+
+
+def lacks_roles(name):
+    """The harness of profile NAME when its backend has no role agents, else None: the backend's roles_capable() is False
+    (S25 D1, the codex backend). A backend without roles_capable() has them, as the router's harness_caps asks it."""
+    named = harness_of(name)
+    if named is None:
+        return None
+    be = harness._load(named)
+    roles = bool(be.roles_capable()) if hasattr(be, "roles_capable") else True
+    return None if roles else named
 
 
 def readable(path):
@@ -458,21 +491,30 @@ def profile_of(d):
         return "anthropic"
 
 
+def unfinished_role(unit):
+    """True when the unit folder holds a role request with no result yet: roles/<n>/request.json with no result.json
+    beside it (S33-AC-6). The loop writes result.json when the role session ends; until then the unit's session is not
+    counted against its pool's MAX_SESSIONS (live_count)."""
+    return any(not os.path.exists(os.path.join(os.path.dirname(r), "result.json"))
+               for r in glob.glob(os.path.join(glob.escape(unit), "roles", "*", "request.json")))
+
+
 def live_count(state, name, claims, key=None):
     """The live sessions of a profile, each counted once: a unit folder's live session.pid whose profile file names it,
     and each claim whose session has started or whose holder runs (a probe's or a pickup run's folder is none of the unit
     kinds: the loop that runs it holds its claim). key: the claim being made; its unit folder's live session (in the
     pid scan) and its claim are not counted (S19-AC-4: a resume replaces that session, a launch under it has none).
-    None skips nothing."""
+    A unit folder with an unfinished role request is not counted in either place (S33-AC-6). None skips nothing."""
     skip = folder(key) if key else None   # an empty key is no folder: folder("") would be the cwd
     found = set()
     for kind in KINDS:
         for pidf in glob.glob(os.path.join(glob.escape(state), "*", kind, "*", "session.pid")):
             d = folder(os.path.dirname(pidf))
-            if d != skip and profile_of(d) == name and live_pid(pidf):
+            if d != skip and profile_of(d) == name and live_pid(pidf) and not unfinished_role(d):
                 found.add(d)
     found.update(folder(k) for k, cl in claims.items()
-                 if folder(k) != skip and (live_pid(os.path.join(k, "session.pid")) or held(cl)))
+                 if folder(k) != skip and (live_pid(os.path.join(k, "session.pid")) or held(cl))
+                 and not unfinished_role(folder(k)))
     return len(found)
 
 
@@ -610,6 +652,10 @@ def select(a, c, writable, state):
     refused, chosen, budget_refused = [], None, []
     for name in names:
         fields, why, reserve = view(name, c, a.claim, a.priority)
+        lacks = lacks_roles(name) if a.kind in ROLE_KINDS else None   # S28: a role-dispatching kind needs roles
+        if lacks:
+            say("capacity: %s: harness %s lacks roles" % (name, lacks))
+            why = ["harness %s lacks roles" % lacks] + why
         if fields["metered"] and c.acct is not None:
             say("capacity: %s: not eligible, capacities.json %s; it starts nothing until it is readable" % (name, c.acct))
         if fields["metered"] and c.budget_err is not None:
@@ -787,6 +833,8 @@ def main():
     s.add_argument("--claim", required=True, help="the unit's folder: the claim's key")
     s.add_argument("--priority", action="store_true", help="a soft hold does not refuse")
     s.add_argument("--holder", type=int, help="the pid that holds the claim: it counts as a running session while that runs")
+    s.add_argument("--kind", choices=SESSION_KINDS,
+                   help="the session kind: a harness without roles is refused for node, followup, update and feedback (S28)")
     r = sub.add_parser("release", help="drop a claim and its reservation (a failed turn or start)")
     r.add_argument("--profile", required=True)
     r.add_argument("--claim", required=True)

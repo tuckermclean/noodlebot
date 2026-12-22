@@ -56,6 +56,7 @@ ok "a merged node's worktree is removed" within 10 "A01 merged: removed its work
 ok "its evidence is kept" grep -qx brief "$state/archive/A01-out/brief.md"
 ok "an answered question releases the node" within 10 "A02: released the owner's answer"
 ok "it starts the answered node" within 5 "started A02 \(second-node\).*start 1 of 2"
+# the loop finishes the tick it is in before the next, which reports the end; 15 s is still well inside the 30 s poll
 ok "a session's exit wakes the loop (well inside the 30 s poll)" within 5 "session A02 ended \(rc 0\) waiting for spec PR #55"
 sleep 1   # nothing to observe: the loop (30 s tick) is only woken by the session's end, and a restart would come at once after it
 ok "an unmerged spec PR holds the node" test "$(runs A02)" = 1

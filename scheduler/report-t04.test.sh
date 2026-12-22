@@ -12,6 +12,7 @@ pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; fails=$((fails + 1)); }
 ok() { name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 pyc_setup
+TZ=UTC; export TZ   # the status issue the fixture makes and the one report.py writes are the log issue of one date: report.py dates its runs from the zone it runs in, so the fixture and every run use UTC
 . "$fakegh_lib/report-units.sh"
 ustatus_init
 # Three runs on a state folder each, whose usage.json differs only in limits: pace on with margin 0.1, pace off, no

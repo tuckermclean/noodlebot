@@ -33,6 +33,24 @@ TESTS = \
 	scheduler/loop-s23-hold.test.sh \
 	scheduler/loop-s30.test.sh \
 	scheduler/loop-s32.test.sh \
+	scheduler/loop-s33.test.sh \
+	scheduler/loop-s33-resume.test.sh \
+	scheduler/loop-s33-end.test.sh \
+	scheduler/loop-s33-limits.test.sh \
+	scheduler/loop-s36.test.sh \
+	scheduler/loop-s36-end.test.sh \
+	scheduler/loop-s36-kill.test.sh \
+	scheduler/loop-s36-orphan.test.sh \
+	scheduler/loop-s36-pid.test.sh \
+	scheduler/loop-s36-pid2.test.sh \
+	scheduler/run-session-s36.test.sh \
+	scheduler/role-check-s36b.test.sh \
+	scheduler/role-check-s36c.test.sh \
+	scheduler/role-check-s36d.test.sh \
+	scheduler/role-check-s36e.test.sh \
+	scheduler/role-check-s36f.test.sh \
+	scheduler/role-check-s36g.test.sh \
+	scheduler/loop-s36-limit.test.sh \
 	scheduler/loop-s23-kinds.test.sh \
 	scheduler/loop-s23-prkinds.test.sh \
 	scheduler/loop-s23-pickup.test.sh \
@@ -58,6 +76,7 @@ TESTS = \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
 	scheduler/loop-s20-bootstrap.test.sh \
+	scheduler/loop-s41.test.sh \
 	scheduler/report-s20.test.sh \
 	scheduler/report-m06.test.sh \
 	scheduler/status-s20.test.sh \
@@ -77,6 +96,7 @@ TESTS = \
 	scheduler/usage-t06.test.sh \
 	scheduler/capacity.test.sh \
 	scheduler/capacity-s27.test.sh \
+	scheduler/capacity-s28.test.sh \
 	scheduler/capacity-t08.test.sh \
 	scheduler/capacity-t08-month.test.sh \
 	scheduler/loop-t06.test.sh \
@@ -116,6 +136,7 @@ TESTS = \
 	scheduler/loop-t05-triage2.test.sh \
 	scheduler/loop-t05-latemark.test.sh \
 	scheduler/loop-t05-next.test.sh \
+	scheduler/report-d30.test.sh \
 	scheduler/report-t04.test.sh \
 	scheduler/report-t05.test.sh \
 	scheduler/report-t07.test.sh \
@@ -140,9 +161,11 @@ TESTS = \
 	scheduler/deploy-d07.test.sh \
 	scheduler/api-d07.test.sh \
 	scheduler/api-p04.test.sh \
+	plugin/hooks/codex.test.sh \
 	plugin/hooks/guard.test.sh \
 	plugin/hooks/guard-git.test.sh \
 	plugin/hooks/guard-shell.test.sh \
+	plugin/hooks/guard-s33.test.sh \
 	scheduler/loop.test.sh \
 	scheduler/loop-s07-kinds.test.sh \
 	scheduler/loop-s07-units.test.sh \
@@ -289,13 +312,18 @@ TESTS = \
 	scheduler/harness-s19.test.sh \
 	scheduler/readme-s19.test.sh \
 	scheduler/capacity-s19.test.sh \
+	scheduler/capacity-s33.test.sh \
 	scheduler/loop-s19-failover.test.sh \
 	scheduler/loop-s19-restart.test.sh \
 	scheduler/loop-s19-error.test.sh \
 	scheduler/loop-s19-error2.test.sh \
 	scheduler/loop-s19-wait.test.sh \
 	scheduler/loop-s19-stranded.test.sh \
+	scheduler/loop-s38.test.sh \
+	scheduler/loop-s38b.test.sh \
+	scheduler/loop-s38c.test.sh \
 	scheduler/harness-s25.test.sh \
+	scheduler/harness-s16.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
 	scheduler/attempt_stats.test.sh \
@@ -303,9 +331,21 @@ TESTS = \
 	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
 	scheduler/harness-s32.test.sh \
+	scheduler/harness-s33.test.sh \
+	scheduler/harness-s36.test.sh \
+	scheduler/harness-s42.test.sh \
+	scheduler/harness-s44.test.sh \
+	scheduler/capacity-s42.test.sh \
+	scheduler/loop-s42.test.sh \
+	scheduler/roles.test.sh \
+	scheduler/role-check.test.sh \
 	scheduler/loop-s25.test.sh \
 	scheduler/loop-s26.test.sh \
 	scheduler/loop-s27.test.sh \
+	scheduler/loop-s28.test.sh \
+	scheduler/loop-s28b.test.sh \
+	scheduler/loop-s28c.test.sh \
+	scheduler/loop-s28d.test.sh \
 	scheduler/loop-s21.test.sh \
 	scheduler/loop-s18.test.sh \
 	scheduler/usage-s18.test.sh \
@@ -322,6 +362,8 @@ TESTS = \
 	plugin/skills/adopt/inventory.test.sh \
 	plugin/skills/triage/nodes.test.sh \
 	plugin/skills/node/skill.test.sh \
+	plugin/skills/node/ladder.test.sh \
+	plugin/skills/node/skill-s34.test.sh \
 	plugin/skills/node/skill-g07.test.sh \
 	plugin/skills/node/skill-u05.test.sh \
 	plugin/skills/node/skill-a10.test.sh \
@@ -345,6 +387,17 @@ TESTS = \
 	scheduler/forge-g11.test.sh \
 	scheduler/forge-g09.test.sh \
 	scheduler/forge-g12.test.sh \
+	scheduler/forge-g14.test.sh \
+	scheduler/forge-s16.test.sh \
+	scheduler/reviewer.test.sh \
+	scheduler/reviewer-draft.test.sh \
+	scheduler/reviewer-prepare.test.sh \
+	scheduler/reviewer-prior.test.sh \
+	scheduler/reviewer-frozen.test.sh \
+	scheduler/reviewer-checks.test.sh \
+	scheduler/reviewer-post.test.sh \
+	scheduler/reviewer-threads.test.sh \
+	scheduler/unattended-review.test.sh \
 	scheduler/readme-g12.test.sh \
 	scheduler/quick-gate.test.sh \
 	scheduler/quiet-reads.test.sh \
@@ -360,6 +413,7 @@ TESTS = \
 	scheduler/kill-own.test.sh \
 	scheduler/run-session-s12.test.sh \
 	scheduler/run-session-c03.test.sh \
+	scheduler/run-session-s33.test.sh \
 	scheduler/loop-s12.test.sh \
 	scheduler/disk.test.sh \
 	scheduler/loop-m06-hold.test.sh \
@@ -370,6 +424,7 @@ TESTS = \
 	scheduler/loop-independence-state.test.sh \
 	scheduler/loop-independence-scope.test.sh \
 	scheduler/loop-independence-preserve.test.sh \
+	scheduler/loop-d32-deferral.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh
 
