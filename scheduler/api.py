@@ -669,13 +669,22 @@ def r_throttle(m, req):
     if not isinstance(u, dict):
         raise Err(503, "no usage.json yet")
     w = u.get("windows") if isinstance(u.get("windows"), dict) else {}
+    now = time.time()
 
     def win(k):
         x = w.get(k) if isinstance(w.get(k), dict) else {}
-        return {"utilization": num(x.get("utilization")) or 0, "resets_at": int(num(x.get("resetsAt")) or 0),
-                "status": str(x.get("status") or "")}
+        reset = num(x.get("resetsAt"))
+        expired = reset is not None and reset <= now
+        observed = num(x.get("observed"))
+        return {"utilization": None if expired else num(x.get("utilization")),
+                "resets_at": int(reset) if reset is not None else 0,
+                "status": None if expired else str(x.get("status") or ""),
+                "observed_at": int(observed) if observed is not None else None}
+    five = w.get("five_hour") if isinstance(w.get("five_hour"), dict) else {}
+    five_reset, five_utilization = num(five.get("resetsAt")), num(five.get("utilization"))
+    projected = num(u.get("projected5h")) if five_reset is not None and five_reset > now and five_utilization is not None else None
     return 200, {"updated": num(u.get("updated"), (int,)), "modified": mtime(p) or 0, "five_hour": win("five_hour"),
-                 "seven_day": win("seven_day"), "projected_5h": num(u.get("projected5h")) or 0, "hold": u.get("hold") is True,
+                 "seven_day": win("seven_day"), "projected_5h": projected, "hold": u.get("hold") is True,
                  "reason": str(u.get("reason") or "")}
 
 
