@@ -227,6 +227,31 @@ rm -f "$sa/node/P01/FAILED"
 # out12: a throttle line "hold:x" without the space
 mkdir -p "$tmp/out12"
 build "$tmp/out12" "$res/rc12" --throttle 'hold:x'
+# W11-AC-2: a recently updated ledger with distinct observation times and stale history entries.
+w11=$tmp/W11
+mkdir -p "$w11/data/state"
+: >"$w11/repos"
+cat >"$w11/data/state/usage.json" <<'EOF'
+{
+  "updated": 1700004999,
+  "windows": {
+    "five_hour": {"utilization": 0.62, "resetsAt": 1700005000, "status": "rejected", "observed": 1700000400},
+    "seven_day": {"utilization": 0.31, "resetsAt": 1700400000, "status": "allowed_warning", "observed": 1700004600}
+  },
+  "samples5h": [
+    [1700000100, 0.11, 1700000200],
+    [1700000400, 0.62, 1700005000],
+    [1700005000, 0.62, 1700005000],
+    [1700005300, 0.62, 1700005000]
+  ]
+}
+EOF
+for w11_now in 1700004999 1700005000 1700400001; do
+	(cd "$tmp/cwd" && NOODLEBOT_DATA="$w11/data" python3 -I "$src/site.py" build \
+		--data-root "$w11/data" --repos "$w11/repos" --out "$w11/$w11_now" --now "$w11_now" \
+		>"$w11/$w11_now.log" 2>&1 </dev/null)
+	printf '%s\n' "$?" >"$w11/$w11_now.rc"
+done
 echo "$tmp" >"$res/tmp"
 
 cat >"$res/check.py" <<'EOF'
@@ -349,8 +374,8 @@ check("W01-AC-3 spec PR: nodes removed", lambda: sp()[0]["removed"] == ["Z01"])
 # ---- W01-AC-4
 t = lambda i=0: J(out[i], "throttle.json")
 check("W01-AC-4 both windows: utilization, reset time, status", lambda: t()["windows"] == [
-    {"name": "five_hour", "utilization": 0.62, "resets_at": 1700005000, "status": "allowed"},
-    {"name": "seven_day", "utilization": 0.31, "resets_at": 1700400000, "status": "allowed_warning"}])
+    {"name": "five_hour", "utilization": 0.62, "resets_at": 1700005000, "status": "allowed", "observed_at": None},
+    {"name": "seven_day", "utilization": 0.31, "resets_at": 1700400000, "status": "allowed_warning", "observed_at": None}])
 check("W01-AC-4 the last reading's time", lambda: t()["updated"] == 1700000950)
 check("W01-AC-4 hold line: held true with the reason", lambda: (t()["held"], t()["reason"]) == (True, "5-hour window projected 95% before the reset"))
 check("W01-AC-4 open line: held false with the reason", lambda: (t(2)["held"], t(2)["reason"]) == (False, "usage is fine"))
@@ -422,6 +447,33 @@ check("W01-AC-7 activity.json has events of public repositories only", lambda: {
 def same(a_, b_): return open(a_).read() == open(b_).read()
 check("W01-AC-7 the build writes nothing outside --out (listing of the whole tree unchanged)", lambda: rc(1) == "0" and rc(4) == "0" and sorted(os.listdir(out[0])) == files and same(res + "/before", res + "/after") and same(res + "/before3", res + "/after3") and os.path.getsize(res + "/before") > 0)
 check("W01-AC-7 no gh call and no other network tool call", lambda: rc(1) == "0" and rc(4) == "0" and not os.path.exists(tmp + "/calls.log"))
+# ---- W11-AC-2
+def w11_throttle(now):
+    folder = "%s/W11/%d" % (tmp, now)
+    if open(folder + ".rc").read().strip() != "0":
+        raise ValueError(open(folder + ".log").read()[:150])
+    return J(folder, "throttle.json")
+
+def w11_window(now, name):
+    return next(w for w in w11_throttle(now)["windows"] if w["name"] == name)
+
+check("W11-AC-2 before reset the current five-hour window keeps its reading and observation",
+      lambda: w11_window(1700004999, "five_hour") == {
+          "name": "five_hour", "utilization": 0.62, "resets_at": 1700005000, "status": "rejected", "observed_at": 1700000400})
+check("W11-AC-2 at reset a recently updated ledger still reports the expired window as unknown",
+      lambda: w11_window(1700005000, "five_hour") == {
+          "name": "five_hour", "utilization": None, "resets_at": 1700005000, "status": None, "observed_at": 1700000400})
+check("W11-AC-2 the still-current weekly window keeps its own reading and observation",
+      lambda: w11_window(1700005000, "seven_day") == {
+          "name": "seven_day", "utilization": 0.31, "resets_at": 1700400000, "status": "allowed_warning", "observed_at": 1700004600})
+check("W11-AC-2 after the weekly reset its status and utilization also expire",
+      lambda: w11_window(1700400001, "seven_day") == {
+          "name": "seven_day", "utilization": None, "resets_at": 1700400000, "status": None, "observed_at": 1700004600})
+check("W11-AC-2 current history contains only the active window's pre-reset samples",
+      lambda: w11_throttle(1700004999)["history"] == [{"t": 1700000400, "u": 0.62}])
+check("W11-AC-2 history is empty at the five-hour reset",
+      lambda: w11_throttle(1700005000)["history"] == [] and w11_throttle(1700400001)["history"] == [])
+
 # ---- W01-AC-3 / W01-AC-4 additions: unfetched spec branch, non-finite usage values
 def a6(): return J(tmp + "/out6", "repo.acme.alpha.json")
 def sp6(n): return next(p for p in a6()["spec_prs"] if p["number"] == n)
@@ -711,6 +763,10 @@ T += 400
 
 # ---- W02-AC-3: --keepalive 0 turns the keepalive off
 T += 100000
+rc, o, e, c = pub(T, ["--keepalive", "0"])
+one("W11-AC-2 after reset the expired throttle snapshot is sent in one update",
+    lambda: rc == 0 and len(c) == 1 and "throttle.json" in files_of(c[0]))
+T += 900
 rc, o, e, c = pub(T, ["--keepalive", "0"])
 one("W02-AC-3 --keepalive 0, nothing changed, long after the last publish: no gh call, exit 0", lambda: rc == 0 and c == [])
 k += 1; bump(k)

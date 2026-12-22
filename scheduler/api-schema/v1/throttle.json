@@ -33,13 +33,25 @@
    ],
    "properties": {
     "utilization": {
-     "type": "number"
+     "type": [
+      "number",
+      "null"
+     ]
     },
     "resets_at": {
      "type": "integer"
     },
     "status": {
-     "type": "string"
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "observed_at": {
+     "type": [
+      "integer",
+      "null"
+     ]
     }
    }
   },
@@ -52,18 +64,33 @@
    ],
    "properties": {
     "utilization": {
-     "type": "number"
+     "type": [
+      "number",
+      "null"
+     ]
     },
     "resets_at": {
      "type": "integer"
     },
     "status": {
-     "type": "string"
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "observed_at": {
+     "type": [
+      "integer",
+      "null"
+     ]
     }
    }
   },
   "projected_5h": {
-   "type": "number"
+   "type": [
+    "number",
+    "null"
+   ]
   },
   "hold": {
    "type": "boolean"
