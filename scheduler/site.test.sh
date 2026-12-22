@@ -764,6 +764,10 @@ T += 400
 # ---- W02-AC-3: --keepalive 0 turns the keepalive off
 T += 100000
 rc, o, e, c = pub(T, ["--keepalive", "0"])
+one("W11-AC-2 after reset the expired throttle snapshot is sent in one update",
+    lambda: rc == 0 and len(c) == 1 and "throttle.json" in files_of(c[0]))
+T += 900
+rc, o, e, c = pub(T, ["--keepalive", "0"])
 one("W02-AC-3 --keepalive 0, nothing changed, long after the last publish: no gh call, exit 0", lambda: rc == 0 and c == [])
 k += 1; bump(k)
 rc, o, e, c = pub(T + 100, ["--keepalive", "0"])
