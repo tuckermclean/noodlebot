@@ -264,6 +264,17 @@ test('W11-AC-4 the five-hour window renders across reset without an unformattabl
   assert.doesNotMatch(expiredWindow.text, /\bobserved\b/i, 'the expired window omits the unavailable timestamp');
 });
 
+test('W11-AC-4 the full extended-year observation is shown before and at reset', async () => {
+  const { data, render } = await w11Throttle();
+  data.files['throttle.json'].windows[0].observed_at = 253402300800;
+
+  const current = w11Window(render(w11Reset * 1000 - 1), 'five_hour');
+  const expired = w11Window(render(w11Reset * 1000), 'five_hour');
+  const observation = /observed \+010000-01-01 00:00 UTC/;
+  assert.match(current.text, observation, 'observation before reset');
+  assert.match(expired.text, observation, 'observation at reset');
+});
+
 test('W11-AC-4 the cached current history chart clears exactly at reset', async () => {
   const { render } = await w11Throttle();
   assert.equal(all(render(w11Reset * 1000 - 1), (e) => e.tag === 'polyline').length, 1);
