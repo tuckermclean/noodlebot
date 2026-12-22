@@ -923,24 +923,31 @@ def profile_context(r, context):
     contexts = r.get("quota_contexts")
     history = contexts.get(context) if isinstance(contexts, dict) else None
     if not isinstance(history, dict):
-        row.update(windows={}, samples5h=[], quota_reading={}, soft=[], hard=True, available=False)
-        return row
-    for key in ("windows", "samples5h", "quota_reading", "soft", "hard", "available"):
+        history = {}
+    row.update(windows={}, samples5h=[], quota_reading={}, soft=[], refuse=[], quota_context=context)
+    for key in ("windows", "samples5h", "quota_reading", "soft", "hard", "available",
+                "refuse", "quota_gate", "quota_limit"):
         if key in history:
             row[key] = history[key]
-        elif key in ("windows", "samples5h", "quota_reading", "soft"):
-            row[key] = {} if key in ("windows", "quota_reading") else []
-    row["quota_context"] = context
     return row
 
 
-def report_quota_context():
-    """The hashed Codex login context of the loop that is rendering this status."""
+def report_quota_policy(state):
+    """The target loop's Codex login and effective policy, with an environment fallback for older state."""
+    try:
+        with open(os.path.join(state, "codex-quota-policy"), encoding="utf-8") as stream:
+            context, gate, limit, margin, pace = stream.read().split()
+        if re.fullmatch(r"[0-9a-f]{64}", context):
+            limit, margin = float(limit), float(margin)
+            if math.isfinite(limit) and math.isfinite(margin):
+                return context, (gate == "1", limit, margin, pace == "1")
+    except (OSError, ValueError):
+        pass
     try:
         import usage
-        return usage.codex_quota_context()
+        return usage.codex_quota_context(), None
     except Exception:
-        return None
+        return None, None
 
 
 _AUTO_QUOTA_CONTEXT = object()
@@ -955,11 +962,24 @@ def profile_list(state, t, context=_AUTO_QUOTA_CONTEXT):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
     out = []
+    policy = None
     if context is _AUTO_QUOTA_CONTEXT:
-        context = report_quota_context()
+        context, policy = report_quota_policy(state)
     for n, r in items:
         try:
             r = profile_context(r, context)
+            if policy is not None and r.get("quota_applies"):
+                gate, limit, margin, pace = policy
+                r = dict(r, quota_gate=gate, quota_limit=limit)
+                try:
+                    import usage
+                except ImportError:
+                    pass
+                else:
+                    _, r["soft"], _, _, _ = usage.holds(
+                        r.get("windows") or {}, r.get("samples5h") or [], t, limit, margin, pace)
+                    if not gate:
+                        r["soft"] = []
             out.append((n, profile_text(r, t), profile_reasons(r, t)))
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
             out.append((n, "unreadable record", ["unreadable record"]))

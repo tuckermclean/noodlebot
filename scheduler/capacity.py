@@ -543,7 +543,7 @@ def pending(claims, key, now, gap):
                if k != key and now - cl["time"] < gap and not live_pid(os.path.join(k, "session.pid")) and not held(cl))
 
 
-def codex_holds(state, now):
+def codex_holds(state):
     """{codex profile: the time its latest Codex usage limit holds it until} (S27 Changes 1). A rejected usage event (not
     info_bad) of a codex session holds its profile until its reset; a reset that is not a number is no reset, and the hold
     then lasts the profile's COOLDOWN from the log's mtime (Codex's lines carry no time, so the mtime is their observation).
@@ -552,11 +552,13 @@ def codex_holds(state, now):
     if harness is None:
         return {}
     cands = []
+    cutoff = time.time() - WEEK
     for kind in LOG_KINDS:
-        for d in glob.glob(os.path.join(glob.escape(state), "*", kind, "*")):
+        units = glob.glob(os.path.join(glob.escape(state), "*", kind, "*"))
+        for d in units + [role for unit in units for role in glob.glob(os.path.join(glob.escape(unit), "roles", "*"))]:
             try:
                 m = harness.log_stat(d).get("mtime")
-                if m is not None and m >= time.time() - WEEK and harness.state_backend(d).NAME == "codex":
+                if m is not None and m >= cutoff and harness.state_backend(d).NAME == "codex":
                     cands.append((m, d))
             except Exception:
                 continue
@@ -578,9 +580,9 @@ def codex_holds(state, now):
     return out
 
 
-def quota_facts(c, name):
+def quota_facts(c):
     """The shared Codex observation's freshness and normalized five-hour window for one Codex profile."""
-    if not codex_harness(name) or not isinstance(c.quota, dict):
+    if not isinstance(c.quota, dict):
         return {"status": "missing", "age_seconds": None, "window": None, "error": None}
     windows = c.quota.get("windows")
     five = windows.get("five_hour") if isinstance(windows, dict) else None
@@ -600,6 +602,24 @@ def quota_facts(c, name):
             "window": five, "error": c.quota.get("error")}
 
 
+def codex_refusals(name, c, quota):
+    reasons = []
+    until = c.codex.get(name)   # S27's provider rejection holds through its reset.
+    if until is not None and until > c.now:
+        reasons.append("usage limit until %d" % until)
+    if quota and c.quota_gate:
+        if quota["status"] == "missing":
+            reasons.append("Codex quota reading missing; no usable five-hour headroom")
+        elif quota["status"] == "expired":
+            detail = "reset passed" if quota.get("resetsAt") is not None and quota["resetsAt"] <= c.now \
+                else "read is over 120 seconds old"
+            reasons.append("Codex quota reading expired (%s)" % detail)
+        elif quota["utilization"] is not None and quota["utilization"] >= c.lim5:
+            reasons.append("Codex five-hour quota %.0f%% used reaches reserve %.0f%%"
+                           % (quota["utilization"] * 100, c.lim5 * 100))
+    return reasons
+
+
 def view(name, c, key=None, priority=False):
     """(the record fields of profile NAME at c's time, the reasons it cannot be selected now, the reservation a selection
     of it makes). key: the claim being made, which is not counted against itself (a unit holds one reservation).
@@ -614,7 +634,8 @@ def view(name, c, key=None, priority=False):
     wins = {w: dict(r) for w, r in v["windows"].items()}   # the stored windows stand when usage.py is unusable (T06-AC-4)
     samples, hard, soft = v["samples"], [], []   # kept as stored when usage.py is unusable; a rejected one still holds
     quota_contexts = dict(v["quota_contexts"])
-    context_changed = codex and v["quota_context"] != c.quota_context
+    quota_context = v["quota_context"] if usage is None else c.quota_context
+    context_changed = codex and v["quota_context"] != quota_context
     if context_changed:
         old_context = v["quota_context"]
         if old_context:
@@ -646,20 +667,8 @@ def view(name, c, key=None, priority=False):
                 if r.get("status") == "rejected" and r["resetsAt"] > c.now]
     if v["balance_hold"]:
         hard.append("balance hold")
-    until = c.codex.get(name)   # a Codex usage limit holds its codex profile until its reset (S27 Changes 1)
-    if until is not None and until > c.now:
-        hard.append("usage limit until %d" % until)
-    quota = quota_facts(c, name)
-    if codex and c.quota_gate:
-        if quota["status"] == "missing":
-            hard.append("Codex quota reading missing; no usable five-hour headroom")
-        elif quota["status"] == "expired":
-            detail = "reset passed" if quota.get("resetsAt") is not None and quota["resetsAt"] <= c.now \
-                else "read is over 120 seconds old"
-            hard.append("Codex quota reading expired (%s)" % detail)
-        elif quota["utilization"] is not None and quota["utilization"] >= c.lim5:
-            hard.append("Codex five-hour quota %.0f%% used reaches reserve %.0f%%"
-                        % (quota["utilization"] * 100, c.lim5 * 100))
+    quota = quota_facts(c) if codex else {}
+    hard += codex_refusals(name, c, quota)
     cool = v["cooldown_until"]
     cool_on = cool is not None and cool > c.now
     claims = v["claims"]
@@ -707,14 +716,16 @@ def view(name, c, key=None, priority=False):
               "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
               "quota_reading": {k: value for k, value in quota.items() if k != "window"},
               "quota_applies": codex, "quota_gate": c.quota_gate, "quota_limit": c.lim5,
-              "quota_context": c.quota_context if codex else None,
+              "quota_context": quota_context if codex else None,
               "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
     if codex:
-        quota_contexts[c.quota_context] = {
-            "windows": {w: dict(r) for w, r in wins.items()}, "samples5h": list(samples),
-            "quota_reading": fields["quota_reading"], "soft": list(soft), "hard": bool(hard),
-            "available": cred and not hard and not cool_on,
-        } if c.quota_context else quota_contexts
+        if usage is None and quota_context:
+            fields["quota_reading"] = quota_contexts.get(quota_context, {}).get("quota_reading", fields["quota_reading"])
+        if c.quota_context:
+            quota_contexts[c.quota_context] = {k: fields[k] for k in (
+                "windows", "samples5h", "quota_reading", "soft", "hard", "available", "refuse",
+                "quota_gate", "quota_limit")}
+
         fields["quota_contexts"] = quota_contexts
     return fields, refuse, (s["reserve"] if metered else 0.0)
 
@@ -735,7 +746,8 @@ def select(a, c, writable, state):
     for name in names:
         fields, why, reserve = view(name, c, a.claim, a.priority)
         quota = fields["quota_reading"]
-        if codex_harness(name) and quota["status"] != "current":
+        codex = codex_harness(name)
+        if codex and quota["status"] != "current":
             age = " (read %ds ago)" % quota["age_seconds"] if quota["age_seconds"] is not None else ""
             detail = "" if quota["error"] is None else "; refresh %s" % quota["error"]
             say("capacity: %s: Codex quota reading %s%s%s" % (name, quota["status"], age, detail))
@@ -750,21 +762,40 @@ def select(a, c, writable, state):
         if why:
             refused.append("%s: %s" % (name, "; ".join(why)))
             continue
-        if codex_harness(name):
+        if codex:
             revalidate(c)
             fields, why, reserve = view(name, c, a.claim, a.priority)
             if why:
                 refused.append("%s: %s" % (name, "; ".join(why)))
                 continue
+        if writable:
+            cl = {"time": c.now, "reserve": reserve}
+            start = proc_start(a.holder) if a.holder is not None else None
+            if start is not None:   # counts as running while its holder runs (T06-AC-14)
+                cl["holder"] = {"pid": a.holder, "start": start}
+            claims = c.led["profiles"].setdefault(name, {}).setdefault("claims", {})
+            previous = claims.get(a.claim)
+            claims[a.claim] = cl
+            refresh(c, names)
+        if codex:
+            # Cache publication is excluded by the quota lock. Read new provider
+            # events after preparing the ledger, then sample time after the scan.
+            c.codex = codex_holds(state)
+            c.now = c.fixed_now if c.fixed_now is not None else time.time()
+            why = codex_refusals(name, c, quota_facts(c))
+            if why:
+                if writable:
+                    if previous is None:
+                        claims.pop(a.claim)
+                    else:
+                        claims[a.claim] = previous
+                refused.append("%s: %s" % (name, "; ".join(why)))
+                continue
+            if writable:
+                cl["time"] = c.now
         if not writable:   # a non-metered profile proceeds without the record
             chosen = name
             break
-        cl = {"time": c.now, "reserve": reserve}
-        start = proc_start(a.holder) if a.holder is not None else None
-        if start is not None:   # the claim counts as a running session while its holder runs (T06-AC-14)
-            cl["holder"] = {"pid": a.holder, "start": start}
-        c.led["profiles"].setdefault(name, {}).setdefault("claims", {})[a.claim] = cl
-        refresh(c, names)
         try:
             write(state, c.led)
         except OSError:
@@ -793,16 +824,16 @@ def select(a, c, writable, state):
 
 def revalidate(c):
     """Refresh admission facts immediately before a Codex claim while the quota and ledger locks are held in that order."""
+    c.led, c.writable, c.acct = accounting(c.state, c.ledger_fd)
     c.now = c.fixed_now if c.fixed_now is not None else time.time()
     c.readings = usage.readings(c.state, c.now, c.quota_context) if usage is not None else {}
-    c.codex = codex_holds(c.state, c.now)
+    c.codex = codex_holds(c.state)
     if c.quota_locked:
         try:
             c.quota = usage.read_codex_quota(c.state)
         except Exception:
             c.quota = None
             say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
-    c.led, c.writable, c.acct = accounting(c.state, c.ledger_fd)
 
 
 def cooldown_of(name):
@@ -923,7 +954,7 @@ def run(a, now, state, fixed_now=None):
         decision_now = fixed_now if fixed_now is not None else time.time()
         quota_context = usage.codex_quota_context() if usage is not None else None
         readings = usage.readings(state, decision_now, quota_context) if usage is not None else {}
-        codex = codex_holds(state, decision_now)
+        codex = codex_holds(state)
         if codex_profiles and usage is not None:
             try:
                 if a.command == "select" and quota_gate and not quota_locked:

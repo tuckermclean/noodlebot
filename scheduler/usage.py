@@ -78,29 +78,37 @@ def observation(t, mtime):
 
 
 def quota_context_marks(d):
-    """The dated, non-reversible Codex login contexts recorded for a session's attempts."""
+    """The Codex login and start position recorded before each attempt."""
     out = []
     try:
         with open(os.path.join(d, "codex-quota-contexts"), encoding="utf-8") as stream:
             for line in stream:
                 fields = line.split()
-                if len(fields) == 2:
-                    when, context = _quota_number(fields[0]), fields[1]
-                    if when is not None and len(context) == 64 and all(c in "0123456789abcdef" for c in context):
-                        out.append((when, context))
-    except OSError:
+                if len(fields) not in (2, 3):
+                    continue
+                when, context, *position = fields
+                try:
+                    when = _quota_number(float(when))
+                    index = int(position[0]) if position else None
+                except (ValueError, OverflowError):
+                    continue
+                if (when is not None and (index is None or index >= 0)
+                        and len(context) == 64 and all(c in "0123456789abcdef" for c in context)):
+                    out.append((index, when, context))
+    except (OSError, UnicodeError):
         pass
-    return sorted(out)
+    return out
 
 
-def context_at(marks, observed):
-    """The last recorded Codex login context at or before one normalized event observation."""
-    context = None
-    for when, value in marks:
-        if when > observed:
-            break
-        context = value
-    return context
+def quota_attempts(d, events):
+    """Align old unnumbered markers when they account for every earlier start."""
+    marks = quota_context_marks(d)
+    attempts = {i: (when, context) for i, when, context in marks if i is not None}
+    legacy = [(when, context) for i, when, context in marks if i is None]
+    starts = sum(e.get("type") == "start" for e in events)
+    if len(legacy) == min(attempts, default=starts):
+        attempts.update(enumerate(legacy))
+    return attempts, starts
 
 
 def readings(root, now, quota_context=None):
@@ -121,15 +129,23 @@ def readings(root, now, quota_context=None):
             codex_log = harness.state_backend(d).NAME == "codex"
         except Exception:
             continue
-        marks = quota_context_marks(d) if quota_context is not None and codex_log else []
+        attributed = quota_context is not None and codex_log
+        attempts, starts = quota_attempts(d, evs) if attributed else ({}, 0)
+        index = -1
         prof, seen = profile_file(d), {}
         for e in evs:
             if e.get("type") == "start":
+                index += 1
                 prof = e.get("profile") or prof   # this attempt's profile, as the backend recorded it
             elif e.get("type") == "usage" and not e.get("info_bad"):
-                obs = observation(e.get("t"), m)
-                if quota_context is not None and codex_log and context_at(marks, obs) != quota_context:
-                    continue
+                fallback = m
+                if attributed:
+                    when, context = attempts.get(index, (None, None))
+                    if context != quota_context:
+                        continue
+                    if index < starts - 1 or index + 1 in attempts:
+                        fallback = when
+                obs = observation(e.get("t"), fallback)
                 wins = seen.setdefault(e.get("profile") or prof, {})
                 for name, w in (e.get("windows") or {}).items():
                     r = reading_of(w, obs)
@@ -248,7 +264,7 @@ def holds(win, samples, now, lim5, margin7, pace7):
         u = five["utilization"]
         proj = projection(five, samples, now)
         why.append("5-hour %.0f%%, projected %.0f%% at its reset" % (u * 100, proj * 100))
-        if proj > lim5:
+        if proj >= lim5:
             soft.append("5-hour window projected to reach %.0f%% before it resets (limit %.0f%%)" % (proj * 100, lim5 * 100))
     seven = win.get("seven_day")
     if seven and seven["resetsAt"] > now:
