@@ -149,6 +149,29 @@ q "C04-AC-1 widgets all models attempt 2: 2 of 4" main $W $IMP all attempts.2.to
 q "C04-AC-1 widgets all models attempt 3: 0 of 2" main $W $IMP all attempts.3.total 2
 q "C04-AC-1 widgets all models attempt 4: 1 of 1" main $W $IMP all attempts.4.green 1
 
+q "C04-AC-1 widgets haiku attempt 3: zero green" main $W $IMP $H attempts.3.green 0
+q "C04-AC-1 widgets haiku attempt 4: zero green" main $W $IMP $H attempts.4.green 0
+q "C04-AC-1 widgets sonnet attempt 1: rate 2/3" main $W $IMP $S attempts.1.rate 2/3
+q "C04-AC-1 widgets sonnet attempt 2: zero green" main $W $IMP $S attempts.2.green 0
+q "C04-AC-1 widgets sonnet attempt 2: rate 0/1" main $W $IMP $S attempts.2.rate 0
+q "C04-AC-1 widgets sonnet attempt 3: zero green" main $W $IMP $S attempts.3.green 0
+q "C04-AC-1 widgets sonnet attempt 3: rate 0/1" main $W $IMP $S attempts.3.rate 0
+q "C04-AC-1 widgets opus attempt 4: green" main $W $IMP $O attempts.4.green 1
+q "C04-AC-1 widgets opus attempt 4: total" main $W $IMP $O attempts.4.total 1
+q "C04-AC-1 widgets unknown attempt 1: counts and rate" main $W $IMP unknown attempts.1 '{"green":1,"total":1,"rate":1}'
+q "C04-AC-1 gears haiku attempt 1: counts and rate" main $G $IMP $H attempts.1 '{"green":1,"total":1,"rate":1}'
+q "C04-AC-1 gears sonnet attempt 1: counts and rate" main $G $IMP $S attempts.1 '{"green":0,"total":1,"rate":0}'
+no_attempts='{"green":0,"total":0,"rate":null}'
+q "C04-AC-1 widgets sonnet attempt 4: no attempts" main $W $IMP $S attempts.4 "$no_attempts"
+for attempt in 1 2 3; do
+	q "C04-AC-1 widgets opus attempt $attempt: no attempts" main $W $IMP $O "attempts.$attempt" "$no_attempts"
+done
+for attempt in 2 3 4; do
+	q "C04-AC-1 widgets unknown attempt $attempt: no attempts" main $W $IMP unknown "attempts.$attempt" "$no_attempts"
+	q "C04-AC-1 gears haiku attempt $attempt: no attempts" main $G $IMP $H "attempts.$attempt" "$no_attempts"
+	q "C04-AC-1 gears sonnet attempt $attempt: no attempts" main $G $IMP $S "attempts.$attempt" "$no_attempts"
+done
+
 # -- AC-2: fail rate by reason, slices reaching attempt 4 and stopping, the reviewer's request_changes rate --
 q "C04-AC-2 widgets haiku fail gate_failed 2 of 7" main $W $IMP $H fail.gate_failed.count 2
 q "C04-AC-2 widgets haiku fail total 7 (unrecorded not counted)" main $W $IMP $H fail.gate_failed.total 7
@@ -273,6 +296,19 @@ q "C04-AC-4 --repo: no all-repositories row of other repositories' runs" repo al
 q "C04-AC-4 --repo: the other repositories' ledgers are not read (no line skipped)" repo - - - skipped.lines 0
 q "C04-AC-4 --repo: the directory ledger is not read (nothing skipped)" repo - - - skipped.ledgers '[]'
 
+# C03 preserves the producer's .000Z format (testdata/harness/c02/main/session.jsonl).
+# Isolate C's first attempt, whose UTC day is March 9 and whose local day is March 10.
+fractional_dt=$tmp/fractional
+mkdir -p "$fractional_dt/state/widgets" || exit 1
+sed -n 's/2026-03-09T22:00:00Z/2026-03-09T22:00:00.000Z/p' "$fx/state/widgets/role-runs.jsonl" \
+	>"$fractional_dt/state/widgets/role-runs.jsonl"
+dt_main=$dt; dt=$fractional_dt
+run fractional --repo "$W" --since 2026-03-10 --until 2026-03-10 --json
+run fractional_previous --repo "$W" --since 2026-03-09 --until 2026-03-09 --json
+dt=$dt_main
+q "C04-AC-4 fractional UTC timestamp: the attempt counts on local March 10" fractional "$W" "$IMP" "$H" attempts.1 '{"green":0,"total":1,"rate":0}'
+q "C04-AC-4 fractional UTC timestamp: the attempt is absent on local March 9" fractional_previous "$W" "$IMP" "$H" attempts.1.total absent
+
 # -- AC-5: skips, the exit 2s, the default range --
 q "C04-AC-5 a directory at a ledger's path: the repository is in skipped.ledgers" main - - - skipped.ledgers '["acme/gadgets"]'
 q "C04-AC-5 a malformed line and a line with no start time are counted in skipped.lines" main - - - skipped.lines 2
@@ -316,6 +352,9 @@ since=$(TZ=$TZ_FIX date -d '6 days ago' +%Y-%m-%d)
 hm_main=$hm; hm=$d2; dt_main=$dt; dt=$dt2
 run table
 run dflt --json
+direct_rc=0
+env HOME="$hm" NOODLEBOT_DATA="$dt" TZ="$TZ_FIX" "$AS" >"$tmp/direct.out" 2>"$tmp/direct.err" || direct_rc=$?
+echo "$direct_rc" >"$tmp/direct.rc"
 hm=$hm_main; dt=$dt_main
 ck "C04-AC-5 no options: exits 0" rc_is table 0
 ck "C04-AC-5 no options: a table on stdout, not JSON" test -s "$tmp/table.out"
@@ -332,5 +371,23 @@ q "C04-AC-5 no options with --json: until is today" dflt - - - until "\"$today\"
 q "C04-AC-5 no options with --json: the run 3 days ago is in" dflt $W $IMP $H attempts.1.total 1
 q "C04-AC-5 no options with --json: the run 8 days ago is out" dflt $W $IMP $S attempts.1.total absent
 q "C04-AC-5 no options with --json: the run 10 days ago in the other repository is out" dflt $G $IMP $S attempts.1.total absent
+
+ck "C04-AC-5 the README command runs directly with no options" rc_is direct 0
+
+# Check figures within the model's row in the named repository.
+table_figure() {
+	awk -v repo="$1" -v model="$2" -v figure="$3" '
+		/^[^[:space:]]/ { in_repo = ($0 == repo); in_model = 0 }
+		/^  implementer / { in_model = ($2 == model) }
+		in_repo && in_model && index($0, figure) { found = 1 }
+		END { exit !found }
+	' "$tmp/table.out"
+}
+ck "C04-AC-5 default table: widgets haiku first attempt passed 1 of 1" \
+	table_figure "$W" "$H" '1 (first) 1/1 (100.0%)'
+ck "C04-AC-5 default table: gears opus first attempt passed 0 of 1" \
+	table_figure "$G" "$O" '1 (first) 0/1 (0.0%)'
+ck "C04-AC-5 default table: gears opus gate failed 1 of 1" \
+	table_figure "$G" "$O" 'gate_failed 1/1 (100.0%)'
 
 [ "$fails" -eq 0 ]
