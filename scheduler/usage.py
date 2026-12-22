@@ -218,12 +218,12 @@ def entries(prev):
 
 
 def window_samples(win, samples, now):
-    """The 5-hour window's samples: those of its reset, plus its reading when it changed or is 5 minutes old; the last
-    five hours, at most 60."""
+    """Keep up to 60 samples from the last five hours matching this reset. While the window is active, sample a
+    changed reading or one more than five minutes after the last sample."""
     five = win.get("five_hour")
     samples = sorted((s for s in samples if five and isinstance(s[0], (int, float)) and s[2] == five["resetsAt"]),
                      key=lambda s: s[0])
-    if five and (not samples or samples[-1][1] != five["utilization"] or now - samples[-1][0] > 300):
+    if five and five["resetsAt"] > now and (not samples or samples[-1][1] != five["utilization"] or now - samples[-1][0] > 300):
         samples.append([now, five["utilization"], five["resetsAt"]])
     return [s for s in samples if s[0] >= now - FIVE_H][-60:]
 
