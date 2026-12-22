@@ -139,7 +139,8 @@ export function renderThrottle(data, ctx) {
     const gauge = has ? `<meter value="${e(w.utilization)}" min="0" max="1" high="0.8" optimum="0">${pct}</meter>` : '';
     const reset = w.resets_at == null ? '<p class="reset">resets n/a</p>'
       : `<p class="reset">${utc(w.resets_at)}${expired ? '' : ` <span class="countdown">${countdown(w.resets_at, ctx.now)}</span>`}</p>`;
-    const observed = w.observed_at == null ? '' : `<p class="observed">observed ${utc(w.observed_at)}</p>`;
+    const hasObservation = Number.isFinite(w.observed_at) && Number.isFinite(new Date(w.observed_at * 1000).getTime());
+    const observed = hasObservation ? `<p class="observed">observed ${utc(w.observed_at)}</p>` : '';
     return `<li class="window" data-window="${e(w.name)}"><div class="window-head"><h2>${e(w.name)}</h2><span class="pct">${pct}</span></div>` +
       `${gauge}${reset}${observed}<p class="status">${e(expired ? '' : w.status ?? '')}</p></li>`;
   }).join('');
