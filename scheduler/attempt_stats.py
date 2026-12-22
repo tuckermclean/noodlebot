@@ -11,8 +11,8 @@ counts in the range of its "started" (its local date, both ends included); a sli
 and its figures are grouped by the model of its first implementer attempt. The default range is the last 7 days (today
 minus 6 to today). Without --json the output is a table; with --json, the object of stats(): {"version": 1, "since",
 "until", "repos", "groups", "skipped": {"ledgers", "lines"}}. A missing ledger is a repository with no runs. A ledger
-that exists but cannot be read is skipped and named in skipped.ledgers. A malformed line, or a run whose started is not
-a UTC timestamp, is skipped and counted in skipped.lines. A bad date, an unknown repository or a range that ends before
+that exists but cannot be read is skipped and named in skipped.ledgers. Malformed lines, undated runs and unlabeled rows
+with ambiguous ownership are counted in skipped.lines. A bad date, an unknown repository or a range that ends before
 it starts exits 2 with one line on stderr. Standard library only.
 """
 import argparse
@@ -31,6 +31,7 @@ ATTEMPTS = (1, 2, 3, 4)
 FAIL_REASONS = ("gate_failed", "review_rejected", "abandoned")
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z")
+REPO = re.compile(r"[^/\s]+/[^/\s]+")  # The owner/name format accepted by role_runs.py.
 
 
 def day(value):
@@ -105,8 +106,8 @@ def read_ledger(path):
 
 
 def parse_ledger(lines):
-    """The run and slice lines, with dated runs marked by their UTC instant and local date. Malformed records count once;
-    undated runs remain for slice and reviewer attribution even though their date is counted as skipped."""
+    """Pair each valid producer record with its canonical label, if any. Malformed records count once.
+    Undated runs remain for slice and reviewer attribution even though their date is counted as skipped."""
     items, skipped = [], 0
     for raw in lines:
         try:
@@ -121,17 +122,24 @@ def parse_ledger(lines):
             obj = json.loads(text)
         except (ValueError, RecursionError):
             obj = None
-        if not isinstance(obj, dict):
+        if not isinstance(obj, dict) or obj.get("kind") not in ("run", "slice", "node"):
             skipped += 1
             continue
+        label = obj.get("repo")
+        if label is None or label == "":
+            label = None
+        else:
+            label = canonical_repo(label)
+            if not isinstance(label, str) or not REPO.fullmatch(label):
+                skipped += 1
+                continue
         if obj.get("kind") == "run":
             when = started(obj.get("started"))
             local = local_date(when) if when is not None else None
             obj["_utc"], obj["_date"] = when, local
             if local is None:
-                obj["_skip_counted"] = True
                 skipped += 1
-        items.append(obj)
+        items.append((label, obj))
     return items, skipped
 
 
@@ -293,31 +301,20 @@ def count_repo(groups, repo, items, since, until):
             f.add_slice(outcome_of(slice_obj), reached4, cost)
 
 
-def label_repo(obj):
-    label = obj.get("repo")
-    if isinstance(label, str) and label:
-        label = canonical_repo(label)
-        return label or None
-    return None
-
-
-def items_for_repo(items, repo, configured, shared):
-    """Select owned records from a ledger, counting each ambiguous unlabeled row once."""
-    selected, skipped = [], 0
-    owner = next(iter(configured)) if len(configured) == 1 else None
-    for obj in items:
-        label = label_repo(obj)
-        if label is not None:
-            if label == repo:
-                selected.append(obj)
-            continue
-        if shared or owner is None:
-            if not obj.get("_skip_counted"):
+def group_owned(items, configured):
+    """Group a ledger's records by owner, counting ambiguity once per row."""
+    labels = {label for label, _ in items if label is not None}
+    owner = next(iter(configured)) if len(configured) == 1 and len(labels) <= 1 else None
+    owned, skipped = {}, 0
+    for label, obj in items:
+        repo = label if label is not None else owner
+        if repo is None:
+            # The parser already counted an undated run using the date it assigned.
+            if obj["kind"] != "run" or obj["_date"] is not None:
                 skipped += 1
-            continue
-        if owner == repo:
-            selected.append(obj)
-    return selected, skipped
+        else:
+            owned.setdefault(repo, []).append(obj)
+    return owned, skipped
 
 
 def group_row(key, f):
@@ -357,24 +354,10 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
     since..until (YYYY-MM-DD or dates, both ends included). state_dirs can override a repository's state directory;
     the four-argument root-based call remains the public default."""
     since, until = day(since), day(until)
-    selected = []
-    seen = set()
-    for requested in repos:
-        repo = canonical_repo(requested)
-        if repo not in seen:
-            selected.append((repo, requested))
-            seen.add(repo)
-
-    population, population_seen = [], set()
-    for requested in (ownership_repos if ownership_repos is not None else repos):
-        repo = canonical_repo(requested)
-        if repo not in population_seen:
-            population.append(repo)
-            population_seen.add(repo)
-    for repo, _ in selected:
-        if repo not in population_seen:
-            population.append(repo)
-            population_seen.add(repo)
+    repos = list(dict.fromkeys(canonical_repo(repo) for repo in repos))
+    population = dict.fromkeys(repos)
+    if ownership_repos is not None:
+        population.update(dict.fromkeys(canonical_repo(repo) for repo in ownership_repos))
 
     def path_for(repo):
         if state_dirs:
@@ -383,44 +366,30 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
                     return os.path.join(path, "role-runs.jsonl")
         return ledger_path(root, repo)
 
-    def path_key(path):
-        """Identify aliases without changing the path used to open the selected ledger."""
-        try:
-            info = os.stat(path)
-        except OSError:
-            return "path", path
-        return "inode", info.st_dev, info.st_ino
-
-    selected_paths = [(repo, path_for(repo)) for repo, _ in selected]
+    paths_by_repo = {repo: path_for(repo) for repo in population}
+    # Resolve each path once for grouping. C03 may replace its inode while the request runs.
+    path_keys = {path: os.path.realpath(path) for path in dict.fromkeys(paths_by_repo.values())}
     owners_by_path = {}
-    for repo in population:
-        owners_by_path.setdefault(path_key(path_for(repo)), set()).add(repo)
+    for repo, path in paths_by_repo.items():
+        owners_by_path.setdefault(path_keys[path], set()).add(repo)
 
-    repos = [repo for repo, _ in selected]
+    selected_paths = {}
+    for repo in repos:
+        path = paths_by_repo[repo]
+        # Open the original selected path, preserving the caller's --state traversal.
+        selected_paths.setdefault(path_keys[path], (path, []))[1].append(repo)
+
     groups, ledgers, lines = {}, [], 0
-    paths, seen_paths = [], set()
-    for _, path in selected_paths:
-        key = path_key(path)
-        if key not in seen_paths:
-            paths.append((key, path))
-            seen_paths.add(key)
-    for key, path in paths:
-        selected_for_path = [repo for repo, repo_path in selected_paths if path_key(repo_path) == key]
+    for key, (path, selected_for_path) in selected_paths.items():
         raw = read_ledger(path)
         if raw is None:
             ledgers.extend(selected_for_path)
             continue
         items, skipped = parse_ledger(raw)
-        lines += skipped
-        labels = {label_repo(obj) for obj in items}
-        labels.discard(None)
-        configured = owners_by_path.get(key, set())
-        shared = len(configured) > 1 or len(labels) > 1
-        for index, repo in enumerate(selected_for_path):
-            owned, ambiguous = items_for_repo(items, repo, configured, shared)
-            if index == 0:
-                lines += ambiguous
-            count_repo(groups, repo, owned, since, until)
+        owned, ambiguous = group_owned(items, owners_by_path[key])
+        lines += skipped + ambiguous
+        for repo in selected_for_path:
+            count_repo(groups, repo, owned.get(repo, ()), since, until)
     return {
         "version": VERSION,
         "since": since.isoformat(),
