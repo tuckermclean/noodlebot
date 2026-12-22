@@ -18,6 +18,7 @@ TESTS = \
 	scheduler/report-review.test.sh \
 	scheduler/report-regress.test.sh \
 	scheduler/report-g03.test.sh \
+	scheduler/report-c04.test.sh \
 	scheduler/loop-g03-skills.test.sh \
 	scheduler/report-g02.test.sh \
 	scheduler/report-queue.test.sh \

@@ -315,14 +315,17 @@ def group_row(key, f):
     return row
 
 
-def stats(root, repos, since, until):
+def stats(root, repos, since, until, *, state_dirs=None):
     """The version-1 object of the figures of the repositories' ledgers under root, for the runs and slices in the range
-    since..until (YYYY-MM-DD or dates, both ends included)."""
+    since..until (YYYY-MM-DD or dates, both ends included). state_dirs can override a repository's state directory;
+    the four-argument root-based call remains the public default."""
     since, until = day(since), day(until)
     repos = list(dict.fromkeys(repos))
     groups, ledgers, lines = {}, [], 0
     for repo in repos:
-        raw = read_ledger(ledger_path(root, repo))
+        path = (os.path.join(state_dirs[repo], "role-runs.jsonl")
+                if state_dirs and repo in state_dirs else ledger_path(root, repo))
+        raw = read_ledger(path)
         if raw is None:
             ledgers.append(repo)
             continue

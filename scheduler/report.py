@@ -10,7 +10,8 @@ Each run:
   1. finds today's log issue, "noodlebot log <local date>" labelled `noodlebot-status` (creating the label and
      issue, linking the previous day's, if there is none, e.g. after the owner closed it), and remembers it in
      DIR/report.json ("log"); when it is opened, its first comment is the morning overview (the previous day's
-     summary, what waits on the owner, the nodes ready next), posted once before any event;
+     summary, on a Monday the models and attempts of the last 7 days, what waits on the owner, the nodes ready next),
+     posted once before any event;
      at the first run on a later date it posts one summary of the day (PRs merged and opened, units that wrote FAILED,
      the cost of the sessions that ended) on the old issue, closes it, opens the new one, links them both ways and
      tries to pin the new and unpin the old, each step recorded in report.json ("roll", "pins") and done once; an
@@ -1530,11 +1531,63 @@ def ready_next(a, prs):
         return []
 
 
+def pct_text(n, d):
+    """The share n/d with at most one decimal ('50%', '33.3%'); 'n/a' when d is 0 (no figure, not 0)."""
+    if not d:
+        return "n/a"
+    s = "%.1f" % (100.0 * n / d)
+    return (s[:-2] if s.endswith(".0") else s) + "%"
+
+
+def share_text(n, d):
+    """'<pct> (<n>/<d>)': a share with its counts."""
+    return "%s (%d/%d)" % (pct_text(n, d), n, d)
+
+
+def model_line(g):
+    """One implementer model's line of the weekly figures (C04-AC-6), from its attempt_stats.py group."""
+    first, s, c = g["first_attempt_pass_rate"], g["slices"], g["cost"]
+    fails = " / ".join("%s %s" % (r, share_text(g["fail"][r]["count"], g["fail"][r]["total"]))
+                       for r in ("gate_failed", "review_rejected", "abandoned"))
+    mean = "n/a" if c["mean_usd"] is None else "$%.2f" % c["mean_usd"]
+    line = ("- %s: first attempt %s, fail %s, reached attempt 4 %s, stopped %s, "
+            "%s per completed slice (%d slices, %d unknown cost), %d slices")
+    return line % (g["model"], share_text(first["green"], first["total"]), fails,
+                   share_text(s["reached_4"]["count"], s["count"]), share_text(s["stopped"]["count"], s["count"]),
+                   mean, c["known"], c["unknown"], s["count"])
+
+
+def weekly_lines(a, date):
+    """The 'Models & attempts' block of a Monday's overview (C04-AC-6), as lines after the summary: the heading for the 7
+    days before the date, one line per implementer model of this repository's own ledger (in the state folder), or 'no
+    role runs recorded'. Nothing when the figures cannot be had: stderr gets one line and the overview goes without them."""
+    day = datetime.strptime(date, "%Y-%m-%d")
+    since, until = [(day - timedelta(days=k)).strftime("%Y-%m-%d") for k in (7, 1)]
+    try:
+        import attempt_stats   # imported here: the loop fixtures copy report.py without it, and only a Monday needs it
+        obj = attempt_stats.stats(
+            os.path.dirname(os.path.dirname(os.path.abspath(a.state))), [a.repo], since, until,
+            state_dirs={a.repo: os.path.abspath(a.state)})
+    except Exception as e:
+        print("report.py: models & attempts left out: %s" % " ".join(str(e).split())[:200], file=sys.stderr)
+        return []
+    if a.repo in obj["skipped"]["ledgers"]:
+        print("report.py: models & attempts left out: the ledger of %s cannot be read" % a.repo, file=sys.stderr)
+        return []
+    rows = sorted((g for g in obj["groups"] if g["repo"] == a.repo and g["role"] == "implementer" and g["model"] != "all"),
+                  key=lambda g: g["model"])
+    return ["", "**Models & attempts, %s to %s:**" % (since, until), ""] + ([model_line(g) for g in rows] or
+                                                                             ["no role runs recorded"])
+
+
 def post_overview(a, rs, issue, prs):
-    """The log issue's first comment, once: the previous day's summary, what waits on the owner, the nodes ready next."""
+    """The log issue's first comment, once: the previous day's summary, on a Monday the models and attempts of the last 7
+    days (C04-AC-6), what waits on the owner, the nodes ready next."""
     log = rs["log"]
     prev_date = (datetime.strptime(log["date"], "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
     out = ["## Morning overview, %s" % log["date"], ""] + summary_lines(a, rs, prev_date, "Yesterday")
+    if datetime.strptime(log["date"], "%Y-%m-%d").weekday() == 0:
+        out += weekly_lines(a, log["date"])
     if log.get("prev"):
         out += ["", "Previous day's log: #%s" % log["prev"]]
     try:
