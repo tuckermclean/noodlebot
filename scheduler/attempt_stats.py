@@ -22,6 +22,7 @@ import math
 import os
 import re
 import sys
+from contextlib import ExitStack
 
 VERSION = 1
 ALL = "all"
@@ -94,15 +95,35 @@ def ledger_path(root, repo):
     return os.path.join(root, "state", repo.split("/", 1)[1], "role-runs.jsonl")
 
 
-def read_ledger(path):
-    """The byte lines of a ledger: [] when missing, None when it exists but cannot be read."""
-    try:
-        with open(path, "rb") as f:
-            return f.readlines()
-    except (FileNotFoundError, NotADirectoryError):
-        return []
-    except OSError:
-        return None
+def open_ledgers(stack, paths_by_repo, selected):
+    """Pin each selected ledger until its owners are known. Other paths only need metadata."""
+    # Resolve each path once, even if C03 replaces the ledger while we discover aliases.
+    canonical = {path: os.path.realpath(path) for path in dict.fromkeys(paths_by_repo.values())}
+    by_path = {}
+    for repo, path in paths_by_repo.items():
+        by_path.setdefault(canonical[path], []).append(repo)
+
+    files, owners, unreadable = {}, {}, set()
+    for aliases in by_path.values():
+        requested = [repo for repo in aliases if repo in selected]
+        try:
+            if requested:
+                # Preserve the original --state traversal. Hard links can diverge before
+                # open, so only the descriptor identifies the file we will actually read.
+                ledger = stack.enter_context(open(paths_by_repo[requested[0]], "rb"))
+                info = os.fstat(ledger.fileno())
+            else:
+                info = os.stat(paths_by_repo[aliases[0]])
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unreadable.update(requested)
+            continue
+        key = (info.st_dev, info.st_ino)
+        owners.setdefault(key, set()).update(aliases)
+        if requested:
+            files.setdefault(key, ledger)
+    return files, owners, unreadable
 
 
 def parse_ledger(lines):
@@ -139,6 +160,8 @@ def parse_ledger(lines):
             obj["_utc"], obj["_date"] = when, local
             if local is None:
                 skipped += 1
+                if obj.get("started") is not None:
+                    continue  # Only null or missing timestamps represent undated C03 runs.
         items.append((label, obj))
     return items, skipped
 
@@ -367,46 +390,28 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
         return ledger_path(root, repo)
 
     paths_by_repo = {repo: path_for(repo) for repo in population}
-    canonical_paths = {path: os.path.realpath(path) for path in dict.fromkeys(paths_by_repo.values())}
-    # Sample each resolved path once so aliases keep the same membership if C03 replaces the ledger.
-    ledger_keys = {}
-    for path in dict.fromkeys(canonical_paths.values()):
-        try:
-            info = os.stat(path)
-        except OSError:
-            ledger_keys[path] = path
-        else:
-            ledger_keys[path] = (info.st_dev, info.st_ino)
-
-    keys_by_repo = {repo: ledger_keys[canonical_paths[path]] for repo, path in paths_by_repo.items()}
-    owners_by_ledger = {}
-    for repo, key in keys_by_repo.items():
-        owners_by_ledger.setdefault(key, set()).add(repo)
-
-    selected_paths = {}
-    for repo in repos:
-        path = paths_by_repo[repo]
-        # Open the original selected path, preserving the caller's --state traversal.
-        selected_paths.setdefault(keys_by_repo[repo], (path, []))[1].append(repo)
-
-    groups, ledgers, lines = {}, [], 0
-    for key, (path, selected_for_path) in selected_paths.items():
-        raw = read_ledger(path)
-        if raw is None:
-            ledgers.extend(selected_for_path)
-            continue
-        items, skipped = parse_ledger(raw)
-        owned, ambiguous = group_owned(items, owners_by_ledger[key])
-        lines += skipped + ambiguous
-        for repo in selected_for_path:
-            count_repo(groups, repo, owned.get(repo, ()), since, until)
+    selected = set(repos)
+    groups, lines = {}, 0
+    with ExitStack() as stack:
+        files, owners, unreadable = open_ledgers(stack, paths_by_repo, selected)
+        for key, ledger in files.items():
+            requested = selected & owners[key]
+            try:
+                items, skipped = parse_ledger(ledger)
+            except OSError:
+                unreadable.update(requested)
+                continue
+            owned, ambiguous = group_owned(items, owners[key])
+            lines += skipped + ambiguous
+            for repo in requested:
+                count_repo(groups, repo, owned.get(repo, ()), since, until)
     return {
         "version": VERSION,
         "since": since.isoformat(),
         "until": until.isoformat(),
         "repos": repos,
         "groups": [group_row(key, groups[key]) for key in sorted(groups)],
-        "skipped": {"ledgers": ledgers, "lines": lines},
+        "skipped": {"ledgers": [repo for repo in repos if repo in unreadable], "lines": lines},
     }
 
 
