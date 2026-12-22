@@ -326,6 +326,7 @@ unset SCHED_UNITS; units=; [ -e "$HOME/.config/noodlebot/units" ] && units=1
 # S23: the model policy's variables are set per session by run-session.sh (from the role each start passes in SCHED_MODEL_ROLE): none
 # is inherited by the loop or its children
 unset SCHED_MODEL_ROLE NOODLEBOT_MODELS NOODLEBOT_MODEL_ROLE
+unset NOODLEBOT_REPLACE   # only a no-throttle node's own selection may name a session to pause
 log=$state/status.log
 tick_s=${SCHED_TICK:-60} poll_s=${SCHED_POLL:-2} quiet_s=600 ramp=${SCHED_RAMP:-1} turn_note='' mhold=0
 declare -A relheld=()   # released nodes the machine budget holds (their line is written once)
@@ -1096,7 +1097,7 @@ cap_release() { capacity release --profile "$2" --claim "$1"; }
 # An in-flight reader can distinguish the old file even when both logs have the same size.
 fresh_log() {
 	local d=$1
-	rm -f "$d/codex-quota-contexts" && : >"$d/session.jsonl.tmp" && mv -f "$d/session.jsonl.tmp" "$d/session.jsonl" ||
+	: >"$d/session.jsonl.tmp" && rm -f "$d/codex-quota-contexts" && mv -fT "$d/session.jsonl.tmp" "$d/session.jsonl" ||
 		{ say "could not prepare session log for $(task_name "$d")"; return 1; }
 }
 # quota_context_record <unit dir> <profile> [prior starts]: attribute appended events to the attempt that produced them.
@@ -2284,15 +2285,17 @@ refusal_end() {
 # folder's (route_kind) or <kind> when given (launch <wt> <dir> <prompt> <role> <kind>: a feedback start passes feedback), and the S7 check and
 # the give-back are the same. Without route_on the start is as above, with no route.json.
 launch() {
-	local mrole=${4:-} oldprof pri=${launch_priority:-} rk='' rl=()
+	local mrole=${4:-} oldprof pri=${launch_priority:-} rk='' rl=() replacement=''
 	lprof='' lnote=''
+	# Scope the candidate to this selection, including the router's calls to capacity.py.
+	[ -z "${6:-}" ] || replacement="$nt_pid $6"
 	oldprof=$(tail -n 1 "$2/profiles" 2>/dev/null | awk '{ print $2 }')   # S19-AC-4: the profile of the unit's last attempt, read before $2/profile is written
 	rm -f "$2/route.json"   # S32: a start never keeps the route of an earlier one; a routed start writes its own (route_start) below
 	if [ "$route_on" = 1 ]; then
 		rk=${5:-$(route_kind "$2")}   # S33: the kind says whether the session names its role requests (below)
-		route_start "$2" "$mrole" "$rk" "$pri" || return 1   # S32: the router's pick, which takes the claim cap_sel takes below
+		NOODLEBOT_REPLACE="$replacement" route_start "$2" "$mrole" "$rk" "$pri" || return 1
 	elif [ -n "$cap_order" ]; then
-		cap_kind=${5:-$(route_kind "$2")} cap_sel "$2" $pri || {   # S28: the start's kind (a feedback start passes feedback)
+		NOODLEBOT_REPLACE="$replacement" cap_kind=${5:-$(route_kind "$2")} cap_sel "$2" $pri || {
 			unset "pol_unit_said[$2]"   # S7: no claim is made, so the next held check says its line again
 			[ "${cap_said[$2]:-}" = "$cap_why" ] || { cap_said[$2]=$cap_why; say "${saw:+$saw; }$(task_name "$2"): not started, no profile can take it: $cap_why"; }
 			return 1
@@ -2313,8 +2316,8 @@ launch() {
 		fi
 		unset "pol_unit_said[$2]"
 	fi
-	# Only a start with an actual claim and a valid policy may displace a running session.
-	if [ -n "${6:-}" ] && ! nt_slot "${2##*/}" "$6" "$7"; then
+	# Prepare the log before displacing a session or taking its machine turn.
+	if ! fresh_log "$2" || { [ -n "${6:-}" ] && ! nt_slot "${2##*/}" "$6" "$7"; }; then
 		if [ -n "$lprof" ]; then rm -f "$2/profile" "$2/route.json"; cap_release "$2" "$lprof"; fi
 		return 1
 	fi
@@ -2324,7 +2327,6 @@ launch() {
 	# with a claim (T06): the starts of the unit's earlier sessions that its log still holds (a backend may keep their events; a fresh start
 	# of Claude Code's clears them), counted once the raw log is emptied as the start below empties it, so that its end settles this
 	# session's attempts only (cap_end)
-	fresh_log "$2" || { [ -z "$lprof" ] || cap_release "$2" "$lprof"; return 1; }
 	[ -z "$lprof" ] || hev starts "$2" >"$2/claim.starts" 2>/dev/null
 	# 9>&-: the session must not hold the loop's lock.
 	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (role_env; rk is set only under route_on)
@@ -3942,7 +3944,8 @@ nt_cands() {   # one "<folder> TAB <profile>" line per candidate
 		sp=$(hev profile "$d" 2>/dev/null) || sp=anthropic
 		on_profile "$sp" || continue
 		mapfile -d '' -t a 2>/dev/null <"/proc/$p/cmdline"; wt=$(readlink "/proc/$p/cwd" 2>/dev/null)
-		[ -n "${a[4]:-}" ] && [ -d "$wt" ] || continue       # resume_idle's: the command line and the worktree
+		[ "${a[1]:-}" = "$here/run-session.sh" ] && [ "${a[3]:-}" = "$d" ] &&
+			[ -n "${a[4]:-}" ] && [ -d "$wt" ] || continue
 		printf '%s\t%s\n' "$d" "$sp"
 	done
 }
@@ -3958,16 +3961,18 @@ nt_pick() {
 # nt_pause <key> <candidate> <what>: pause the session nt_pick chooses for the no-throttle unit <key>, whose start <what> (SCHED_MAX's text or the machine
 # budget's) is held. The session is stopped as resume_idle stops an idle one: its claude gets SIGTERM so that run-session.sh writes session.rc,
 # then its group goes. Then, with no ended step: stopped ("<UTC time> paused for <unit>"), paused ("<unit> <epoch> <session id>"), paused.run (the
-# worktree and the command's prompt, for the resume) and paused.last (the epoch, for the no-thrash window); session.pid goes and the session
-# leaves live. One status line. At most one pause a tick. Returns 1 with nothing paused when no session can be paused, when one was paused
+# worktree and the command's prompt, for the resume) and paused.last (the epoch, for the no-thrash window). The session leaves live and nt_slot
+# removes session.pid. One status line. At most one pause a tick. Returns 1 with nothing paused when no session can be paused, when one was paused
 # this tick already, or when the session does not stop.
 nt_pause() {
 	local k=$1 d=$2 what=$3 p sid ep e id nl wt
 	local -a a=()
-	p=$(cat "$d/session.pid" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] || return 1
+	p=$(cat "$d/session.pid" 2>/dev/null) && [ "$p" = "$nt_pid" ] && [ ! -e "$d/session.rc" ] || return 1
 	sid=$(hev session "$d" 2>/dev/null) && [ -n "$sid" ] || return 1
 	mapfile -d '' -t a 2>/dev/null <"/proc/$p/cmdline"; wt=$(readlink "/proc/$p/cwd" 2>/dev/null)
-	[ -n "${a[4]:-}" ] && [ -n "$wt" ] || return 1   # the process died since nt_pick: no command line or worktree to resume it in
+	# Never displace a different session if the candidate changed during admission.
+	[ "${a[1]:-}" = "$here/run-session.sh" ] && [ "${a[3]:-}" = "$d" ] &&
+		[ -n "${a[4]:-}" ] && [ -d "$wt" ] || return 1
 	nt_paused=1
 	stop_idle "$d" "$p" || { note "$saw; session $(task_name "$d") (pid $p) survived SIGKILL; nothing paused for $k"; return 1; }
 	wait "$p" 2>/dev/null
@@ -3976,7 +3981,6 @@ nt_pause() {
 	echo "$k $ep $sid" >"$d/paused"
 	printf '%s\n%s\n' "$wt" "${a[4]:-}" >"$d/paused.run"
 	echo "$ep" >"$d/paused.last"
-	rm -f "$d/session.pid"
 	id=$(basename "$d"); [[ $d == */adopt/* ]] && id=$d
 	nl=(); for e in "${live[@]}"; do [ "${e#* }" = "$id" ] || nl+=("$e"); done; live=("${nl[@]}")
 	say "$saw; session $(task_name "$d") paused for no-throttle $k ($what)"
@@ -4003,20 +4007,30 @@ nt_took() {
 nt_slot() {
 	local trc
 	nt_pause "$@" || return 1
+	# The session has stopped. Keep its PID file through the machine count so
+	# turn.py can distinguish its recent start from a still-pending grant.
 	nt_took "$1"; trc=$?
+	rm -f "$2/session.pid"
 	if [ "$trc" = 3 ]; then
 		prio_wait "$1" "$1" "$(printf '%s' "$ntout" | tr '\n' ' ' | sed 's/ *$//') (machine budget)"; return 1
 	elif [ "$trc" != 0 ]; then
 		say "$saw; $1: priority start: turn.py took failed ($(printf '%s' "$ntout" | tr '\n' ' ')); nothing started, it keeps waiting"; return 1
 	fi
+	nt_turn=1
 }
 # nt_start <ID> <name> <saw> <kind> <what>: return 1 if there is no candidate, otherwise handle the start or its wait.
 nt_start() {
+	local nt_pid nt_turn=0
 	[ "$nt_paused" = 0 ] && has_cap resume && nt_pick || return 1
+	nt_pid=$(cat "$REPLY/session.pid" 2>/dev/null) && [[ $nt_pid =~ ^[0-9]+$ ]] && [ "$nt_pid" -gt 1 ] || return 1
 	if launch_priority=priority start_node "$1" "$2" "$3" "$4" "$REPLY" "$5"; then
 		[ "$starthold" != 1 ] || say "$3; $1: no-throttle start despite $preason"
 		rm -f "$state/node/$1/waiting"; mhold=0; started[$1]=1; unset "pwait[$1]" "pwait[hold|$1]"
 	else
+		if [ "$nt_turn" = 1 ]; then
+			python3 -I "$here/turn.py" giveback "$1" --root "$root" --repo "$rtname" >/dev/null 2>&1 ||
+				{ took_failed=1; note "$saw; turn.py giveback failed; nothing more started"; }
+		fi
 		want_node "$1" "$2" "$4"; say "$3; $1: priority start: it did not start (see above)"
 	fi
 	return 0
@@ -4633,6 +4647,16 @@ tick_run() {
 		[ -e "$state/node/$id/FEEDBACK.md" ] && [ ! -e "$state/node/$id/WAITING-PR" ] && [[ " $open " == *" $id "* ]] && continue
 		node_updating "$id" && continue   # an update of its PR runs
 		[ "$roles_on" = 1 ] || continue   # S25 D7: a node build (fresh, resumed or follow-up) needs roles: not queued, no start
+		# The throttle and roles checks count every live session. Only a real
+		# replacement can try again with its own candidate against the pool cap.
+		if [ -n "${pntn[$id]:-}" ] && [ -z "${isrel[$id]:-}" ] && [ "$dhold" = 0 ] && [ "$took_failed" = 0 ] &&
+			{ [[ ${usage:-} == hold:*"session cap "* ]] || [[ $roles_ok = 0 && $roles_why == *"session cap "* ]]; }; then
+			if full; then
+				nt_start "$id" "$name" "$saw" "$kind" "SCHED_MAX ($cap) sessions are running" && continue
+			elif nt_mfull; then
+				nt_start "$id" "$name" "$saw" "$kind" "$REPLY" && continue
+			fi
+		fi
 		roles_held "$state/node/$id" "$saw" && continue   # S28: no profile of the order runs a node build: not queued, no turn, no start
 		# S19-AC-5 (Change 6): a stranded node under the hard throttle (no profile can take it) says why and its PR, once per streak; it waits
 		if [ "$throttled" = 1 ] && [ -e "$state/node/$id/stranded" ]; then

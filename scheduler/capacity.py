@@ -409,16 +409,28 @@ def load(state):
         return empty, "bad"
 
 
-def write(state, led, check=None):
+def write(state, led, check=None, claim=None):
     """Publish the prepared ledger atomically unless the final admission check gives refusal reasons."""
     fd, tmp = tempfile.mkstemp(prefix="capacities.", suffix=".tmp", dir=state)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w+", encoding="utf-8") as f:
+            # Reserve enough space for a numeric epoch. Only the private temporary file
+            # sees the unique placeholder. No second ledger dump after the final scan.
+            if claim is not None:
+                claim["time"] = os.urandom(16).hex()
             json.dump(led, f, indent=1, sort_keys=True)
-        if check is not None:
-            why = check()
-            if why:
-                return why
+            f.flush()
+            if claim is not None:
+                marker = json.dumps(claim["time"])
+                f.seek(0)
+                f.seek(f.read().index(marker))   # json.dump emits ASCII
+            if check is not None:
+                why = check()
+                if why:
+                    return why
+            if claim is not None:
+                claim["time"] = time.time()
+                f.write(json.dumps(claim["time"]).rjust(len(marker)))
         os.replace(tmp, os.path.join(state, LEDGER))
         return []
     finally:
@@ -522,7 +534,37 @@ def unfinished_role(unit):
                for r in glob.glob(os.path.join(glob.escape(unit), "roles", "*", "request.json")))
 
 
-def live_count(state, name, claims, key=None):
+def replacement(state, key, name, claims, candidate):
+    """The local session a priority node will pause, verified under the ledger lock."""
+    pid, _, unit = candidate.partition(" ")
+    try:
+        if not pid.isdigit() or int(pid) <= 1 or not os.path.isabs(unit) or not os.path.isabs(key):
+            return None
+        root = os.path.realpath(state)
+        repo, kind, _ = os.path.relpath(os.path.realpath(key), root).split(os.sep)
+        owner, source, _ = os.path.relpath(os.path.realpath(unit), root).split(os.sep)
+        if repo == ".." or repo != owner or kind != "node" or source not in KINDS or folder(unit) == folder(key):
+            return None
+        # Both the direct caller (timeout) and the router inherit the loop's
+        # lock on fd 9. A session or an unrelated selector has no such turn.
+        if not os.path.samefile("/proc/%d/fd/9" % os.getppid(), os.path.join(root, repo, "loop.lock")):
+            return None
+        with open(os.path.join(unit, "session.pid"), encoding="utf-8") as f:
+            if f.read().strip() != pid:
+                return None
+        with open("/proc/%s/cmdline" % pid, "rb") as f:
+            argv = f.read().split(b"\0")
+        if len(argv) < 5 or argv[1] != os.fsencode(os.path.join(HERE, "run-session.sh")) or argv[3] != os.fsencode(unit):
+            return None
+        if os.path.exists(os.path.join(unit, "session.rc")) or held(claims.get(unit, {})):
+            return None
+        with open(os.path.join(unit, "profile"), encoding="utf-8") as f:
+            return folder(unit) if f.read().strip() == name else None
+    except (OSError, ValueError):
+        return None
+
+
+def live_count(state, name, claims, key=None, candidate=None):
     """The live sessions of a profile, each counted once: a unit folder's live session.pid whose profile file names it,
     and each claim whose session has started or whose holder runs (a probe's or a pickup run's folder is none of the unit
     kinds: the loop that runs it holds its claim). key: the claim being made; its unit folder's live session (in the
@@ -538,6 +580,9 @@ def live_count(state, name, claims, key=None):
     found.update(folder(k) for k, cl in claims.items()
                  if folder(k) != skip and (live_pid(os.path.join(k, "session.pid")) or held(cl))
                  and not unfinished_role(folder(k)))
+    if candidate:
+        # Only this selection gets the slot. Pending claims and all spending still count.
+        found.discard(replacement(state, key, name, claims, candidate))
     return len(found)
 
 
@@ -625,7 +670,7 @@ def codex_refusals(name, c, quota):
     return reasons
 
 
-def view(name, c, key=None, priority=False):
+def view(name, c, key=None, priority=False, candidate=None):
     """(the record fields of profile NAME at c's time, the reasons it cannot be selected now, the reservation a selection
     of it makes). key: the claim being made, which is not counted against itself (a unit holds one reservation).
     priority passes the soft holds and nothing else (T06-AC-5). The fields carry the reasons as "refuse" (the list a
@@ -677,7 +722,7 @@ def view(name, c, key=None, priority=False):
     cool = v["cooldown_until"]
     cool_on = cool is not None and cool > c.now
     claims = v["claims"]
-    running = live_count(c.state, name, claims, key)
+    running = live_count(c.state, name, claims, key, candidate)
     waiting = pending(claims, key, c.now, c.gap)
     reserved = sum(cl["reserve"] for k, cl in claims.items() if k != key) + sum(e["reserve"] for e in v["ended"])
     expo = v["settled_usd"] + v["unknown_usd"] + reserved
@@ -724,6 +769,7 @@ def view(name, c, key=None, priority=False):
               "quota_context": quota_context if codex else None,
               "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
     if codex:
+        fields["usage_limit_until"] = c.codex.get(name)
         if usage is None and quota_context:
             fields["quota_reading"] = quota_contexts.get(quota_context, {}).get("quota_reading", fields["quota_reading"])
         if c.quota_context:
@@ -754,8 +800,9 @@ def select(a, c, writable, state):
     if usage is None and names:   # said once for the selection, naming every profile it tries (T06-AC-4)
         say("capacity: %s: no usage window is read (usage.py: %s)" % (",".join(names), USAGE_ERR))
     refused, chosen, budget_refused = [], None, []
+    candidate = os.environ.get("NOODLEBOT_REPLACE") if writable and a.priority and a.holder is None else None
     for name in names:
-        fields, why, reserve = view(name, c, a.claim, a.priority)
+        fields, why, reserve = view(name, c, a.claim, a.priority, candidate)
         quota = fields["quota_reading"]
         codex = codex_harness(name)
         if codex and quota["status"] != "current":
@@ -775,7 +822,7 @@ def select(a, c, writable, state):
             continue
         if codex:
             revalidate(c)
-            fields, why, reserve = view(name, c, a.claim, a.priority)
+            fields, why, reserve = view(name, c, a.claim, a.priority, candidate)
             if why:
                 refused.append("%s: %s" % (name, "; ".join(why)))
                 continue
@@ -790,11 +837,11 @@ def select(a, c, writable, state):
             claims[a.claim] = cl
             refresh(c, names)
             try:
-                why = write(state, c.led, check)
+                why = write(state, c.led, check, cl if c.fixed_now is None else None)
             except OSError:
-                # Non-metered profiles may proceed without a record, still subject to admission.
+                # A replacement needs its published slot before displacing a session.
                 why = check() if check else []
-                if fields["metered"]:
+                if fields["metered"] or candidate:
                     say("capacity: %s: not eligible, capacities.json cannot be written; it starts nothing until it can be"
                         % name)
                     why.append("capacities.json cannot be written")

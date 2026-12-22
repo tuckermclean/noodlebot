@@ -858,6 +858,15 @@ def profile_reasons(r, t):
             retained = [x for x in retained if not x.startswith("5-hour window projected to reach ")
                         and not x.startswith("7-day window ")]
         for x in retained + soft:
+            # S27 holds are shared across logins. Older ledgers have only
+            # the whole-second deadline in the reason.
+            match = re.fullmatch(r"usage limit until ([0-9]+)", x)
+            if match:
+                until = r.get("usage_limit_until")
+                if not num(until) or str(int(until)) != match[1]:
+                    until = float(match[1])
+                if until <= t:
+                    continue
             if x not in why:
                 why.append(x)
         if r.get("quota_gate") and quota is not None and quota[2] and quota[2] not in why:
