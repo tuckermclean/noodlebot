@@ -66,6 +66,11 @@ echo alias >"$incumbent/profile"
 echo codex >"$incumbent/harness"
 echo 1 >"$incumbent/starts"
 
+if [[ $scenario = s11-* ]]; then
+	. "$here/testdata/S45/slice11-loop.sh"
+	exit $?
+fi
+
 case $scenario in
 paused|idle)
 	if on_profile alias && ! cap_sel_in alias "$incumbent" priority &&
