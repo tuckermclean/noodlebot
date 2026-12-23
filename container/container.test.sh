@@ -514,6 +514,14 @@ def d34_full_suite():
             and not re.search(r"\b(TESTS|TEST_SHARD|MAKEFLAGS|MAKEOVERRIDES)\b", " ".join(args)))
 
 
+def d34_bash_command():
+    _, args = d34_success
+    image = args.index("d34-image")
+    options, command = args[:image], args[image + 1:]
+    return (any(flag == "--entrypoint" and value == "bash" for flag, value in zip(options, options[1:]))
+            and len(command) == 2 and command[0] in ("-c", "-ec", "-ce"))
+
+
 def d34_settings():
     _, args = d34_success
     options = args[:args.index("d34-image")]
@@ -526,6 +534,7 @@ def d34_settings():
 d34_success = safe(lambda: d34_run(0))
 chk("D34-AC-1 the suite runs on pull requests and pushes to main", d34_both_events)
 chk("D34-AC-1 one in-image make test uses the default test list without sharding", d34_full_suite)
+chk("D34-AC-1 Docker uses Bash as entrypoint and passes the suite as a shell command", d34_bash_command)
 chk("D34-AC-1 the site suite is required and budgets are 60s per file and 360s total", d34_settings)
 # scheduler/runtests.test.sh covers SLOW diagnostics and the runner's exit status.
 chk("D34-AC-1 image test budgets are advisory",
@@ -564,6 +573,19 @@ def d34_artifact_chain():
             and ('podman load -i "$RUNNER_TEMP/%s"' % archive) in d34_push["run"])
 
 
+def d34_checks_before_save():
+    steps = jobs["test"]["steps"]
+    save, = [s for s in steps if 'podman save "$IMAGE" | gzip' in s.get("run", "")]
+    before_save = steps[:steps.index(save)]
+    for cmd in ("docker compose", "kubeconform"):
+        step, = [s for s in before_save if cmd in s.get("run", "")]
+        condition = d34_condition(step)
+        if (condition not in ("", "success()", "!cancelled() && steps.load.outcome == 'success'")
+                and not d34_main_only(step)):
+            return False, step["name"]
+    return True
+
+
 def d34_publish_tags():
     commands = [shlex.split(line, comments=True) for line in d34_push["run"].splitlines()]
     load = next(i for i, cmd in enumerate(commands) if cmd[:2] == ["podman", "load"])
@@ -574,6 +596,7 @@ def d34_publish_tags():
 d34_push = safe(lambda: next(s for jid, _, s in push_steps() if jid == "push"))
 chk("D34-AC-2 a nonzero Docker exit fails the command, step and job", d34_propagates_failure)
 chk("D34-AC-2 successful main checks save and upload the image that publish downloads and loads", d34_artifact_chain)
+chk("D34-AC-2 smoke and manifest checks run before saving on a successful push to main", d34_checks_before_save)
 chk("D34-AC-2 only a push to main with a successful test job can publish",
     lambda: jobs["push"]["needs"] in ("test", ["test"]) and d34_main_only(jobs["push"])
     and {jid for jid, _, _ in push_steps()} == {"push"})
