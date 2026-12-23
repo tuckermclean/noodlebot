@@ -592,6 +592,30 @@ for kind in run slice node; do
 	q "C04-AC-5 incomplete foreign $kind: the record counts as one malformed skip" "incomplete_$kind" - - - skipped '{"ledgers":[],"lines":1}'
 done
 
+# Contradictory dispatch metadata cannot make a single-owner ledger shared.
+{
+	line acme/widgets "$H" green 3 1 | sed 's/"matched":true/"matched":true,"dispatch":"dispatch-own"/'
+	line acme/widgets "$O" green 3 2 | sed 's/"repo":"acme\/widgets",//;s/"matched":true,//'
+} >"$tmp/dispatch-owners.jsonl"
+for matched in false true; do
+	case "$matched" in
+		false) detail='matched=false with dispatch ID and null started'; dispatch='"dispatch-17"'; started=null; model=null ;;
+		true) detail='matched=true with null dispatch and valid started'; dispatch=null; started="\"$(ago 3)\""; model="\"$S\"" ;;
+	esac
+	{
+		cat "$tmp/dispatch-owners.jsonl"
+		printf '{"kind":"run","node":"C03","slice":1,"role":"implementer","attempt":1,"review":null,"label":"C03 s1 implementer a1","model_asked":"sonnet","effort_asked":null,"outcome":"green","findings":null,"repo":"beta/gears","session":"sess-foreign","matched":%s,"dispatch":%s,"model":%s,"models":null,"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"cost_usd":null,"started":%s,"wall_s":null}\n' \
+			"$matched" "$dispatch" "$model" "$started"
+	} >"$widget_ledger"
+	request=dispatch_$matched
+	run "$request" --json
+	ck "C04-AC-5 $detail: the command exits 0" rc_is "$request" 0
+	q "C04-AC-4 $detail: widgets counts its labeled model" "$request" acme/widgets "$IMP" "$H" outcomes '{"green":1}'
+	q "C04-AC-4 $detail: widgets counts its legacy model" "$request" acme/widgets "$IMP" "$O" outcomes '{"green":1}'
+	q "C04-AC-4 $detail: only the two owned attempts count overall" "$request" all "$IMP" all outcomes '{"green":2}'
+	q "C04-AC-5 $detail: the foreign row is the only skipped line" "$request" - - - skipped '{"ledgers":[],"lines":1}'
+done
+
 # More readable ledgers than the process can hold open simultaneously.
 : >"$identity_list"
 i=1

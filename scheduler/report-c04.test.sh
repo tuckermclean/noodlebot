@@ -224,4 +224,34 @@ crun widgets 2026-05-18T09:00:00; cfirst 2026-05-18 "$tmp/incomplete-foreign"
 ok "C04-AC-6 incomplete foreign records: the overview has the weekly heading" grep -qxF '**Models & attempts, 2026-05-11 to 2026-05-17:**' "$tmp/incomplete-foreign"
 ok "C04-AC-6 incomplete foreign records: the overview keeps the legacy model count" grep -Eq "^- $S: first attempt 100(\.0+)?% \(1/1\)" "$tmp/incomplete-foreign"
 
+# Each contradictory foreign row leaves both models in the Monday overview.
+printf '%s\n' owner/widgets >"$home/.config/noodlebot/repos"
+for matched in false true; do
+	case "$matched" in
+		false)
+			detail='matched=false with dispatch ID and null started'
+			monday=2026-05-25; since=2026-05-18; until=2026-05-24
+			dispatch='"dispatch-17"'; started=null; model=null ;;
+		true)
+			detail='matched=true with null dispatch and valid started'
+			monday=2026-06-01; since=2026-05-25; until=2026-05-31
+			dispatch=null; started="\"${since}T11:00:00Z\""; model="\"$X\"" ;;
+	esac
+	{
+		run widgets N1 1 implementer 1 green "$H" "${since}T09:00:00Z" |
+			sed 's/"matched":true/"matched":true,"dispatch":"dispatch-own"/'
+		run widgets N1 2 implementer 1 green "$S" "${since}T10:00:00Z" |
+			sed 's/"repo":"owner\/widgets",//;s/"matched":true,//'
+		printf '{"kind":"run","node":"C03","slice":1,"role":"implementer","attempt":1,"review":null,"label":"C03 s1 implementer a1","model_asked":"sonnet","effort_asked":null,"outcome":"green","findings":null,"repo":"beta/gears","session":"sess-foreign","matched":%s,"dispatch":%s,"model":%s,"models":null,"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"cost_usd":null,"started":%s,"wall_s":null}\n' \
+			"$matched" "$dispatch" "$model" "$started"
+	} >"$widget_ledger"
+	overview=$tmp/dispatch-$matched
+	ok "C04-AC-6 $detail: the report exits 0" crun widgets "${monday}T09:00:00"
+	cfirst "$monday" "$overview"
+	ok "C04-AC-6 $detail: the overview has the weekly heading" grep -qxF "**Models & attempts, $since to $until:**" "$overview"
+	ok "C04-AC-6 $detail: the overview keeps the labeled model count" grep -Eq "^- $H: first attempt 100(\.0+)?% \(1/1\)" "$overview"
+	ok "C04-AC-6 $detail: the overview keeps the legacy model count" grep -Eq "^- $S: first attempt 100(\.0+)?% \(1/1\)" "$overview"
+	ok "C04-AC-6 $detail: the overview has exactly two model lines" test "$(grep -c '^- claude-' "$overview")" = 2
+done
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
