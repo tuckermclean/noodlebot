@@ -586,6 +586,22 @@ def d34_checks_before_save():
     return True
 
 
+def d34_load_before_checks():
+    steps = jobs["test"]["steps"]
+    load, = [s for s in steps if s.get("run", "").strip() == 'sudo podman save "$IMAGE" | docker load']
+    load_id = load.get("id")
+    if not load_id or sum(s.get("id") == load_id for s in steps) != 1:
+        return False, "the image-load step needs a unique ID"
+    if d34_condition(load) not in ("", "success()") and not d34_main_only(load):
+        return False, "the image-load step must run on a successful push to main"
+    condition = f"!cancelled() && steps.{load_id}.outcome == 'success'"
+    for cmd in ("docker compose", "kubeconform"):
+        check, = [s for s in steps if cmd in s.get("run", "")]
+        if steps.index(load) >= steps.index(check) or d34_condition(check) != condition:
+            return False, f"{cmd} must follow and reference image-load step {load_id}"
+    return True
+
+
 def d34_publish_tags():
     commands = [shlex.split(line, comments=True) for line in d34_push["run"].splitlines()]
     load = next(i for i, cmd in enumerate(commands) if cmd[:2] == ["podman", "load"])
@@ -597,6 +613,8 @@ d34_push = safe(lambda: next(s for jid, _, s in push_steps() if jid == "push"))
 chk("D34-AC-2 a nonzero Docker exit fails the command, step and job", d34_propagates_failure)
 chk("D34-AC-2 successful main checks save and upload the image that publish downloads and loads", d34_artifact_chain)
 chk("D34-AC-2 smoke and manifest checks run before saving on a successful push to main", d34_checks_before_save)
+chk("D34-AC-2 smoke and manifest reference a preceding image-load step that runs on successful main pushes",
+    d34_load_before_checks)
 chk("D34-AC-2 only a push to main with a successful test job can publish",
     lambda: jobs["push"]["needs"] in ("test", ["test"]) and d34_main_only(jobs["push"])
     and {jid for jid, _, _ in push_steps()} == {"push"})
