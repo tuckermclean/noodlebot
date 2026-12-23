@@ -227,10 +227,17 @@ def valid_record(obj):
                 and (outcome == "stopped" or (outcome == "passed" and positive_integer(obj.get("passed_at")))))
     if kind != "run":
         return False
-    # C03 can only supply a start time from a dispatch. Legacy and
-    # dispatch-only runs can omit the match flag.
-    if obj.get("matched") is False and obj.get("started") is not None:
-        return False
+    # C03 writes dispatch metadata as a pair. Older fixtures may have a
+    # matched flag without a dispatch key, so only validate a present key.
+    if "matched" in obj:
+        matched = obj["matched"]
+        if type(matched) is not bool:
+            return False
+        dispatch = obj.get("dispatch")
+        if matched is True and "dispatch" in obj and (not isinstance(dispatch, str) or not dispatch):
+            return False
+        if matched is False and (dispatch is not None or obj.get("started") is not None):
+            return False
     role = obj.get("role")
     if outcome == UNRECORDED and "role" in obj:
         # Older ledgers wrote the ordinary run key with null slice fields for
