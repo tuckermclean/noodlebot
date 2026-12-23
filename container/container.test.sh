@@ -470,6 +470,116 @@ def checkouts_keep_no_creds():
 chk("D06-AC-2 image.yml checkout steps keep persist-credentials: false (no CI token in /opt/noodlebot/.git/config)",
     checkouts_keep_no_creds)
 
+# ---------------------------------------------------------------- D34 image suite and publication
+def d34_suite_step():
+    step, = [s for s in jobs["test"]["steps"] if re.search(r"\bmake\s+test\b", s.get("run", ""))]
+    return step
+
+
+def d34_run(status):
+    # Run only the suite step, with just the recording Docker stub on PATH.
+    scratch = os.path.join(os.path.dirname(__file__), "D34", str(status))
+    os.makedirs(scratch)
+    docker = os.path.join(scratch, "docker")
+    with open(docker, "w", encoding="utf-8") as f:
+        f.write('#!/bin/sh\nprintf "%s\\000" docker "$@" >> args\nexit "$DOCKER_STATUS"\n')
+    os.chmod(docker, 0o700)
+    result = subprocess.run(
+        ["/bin/bash", "-ec", d34_suite_step()["run"]], cwd=scratch, timeout=5, capture_output=True,
+        env={"PATH": scratch, "IMAGE": "d34-image", "DOCKER_STATUS": str(status)})
+    with open(os.path.join(scratch, "args"), encoding="utf-8") as f:
+        args = f.read().split("\0")[:-1]
+    if args[:2] != ["docker", "run"] or args.count("docker") != 1:
+        raise ValueError("expected one docker run")
+    return result.returncode, args[2:]
+
+
+def d34_condition(item):
+    return str(item.get("if", "")).strip().removeprefix("${{").removesuffix("}}").strip()
+
+
+def d34_both_events():
+    test = jobs["test"]
+    return ("pull_request" in on and on["push"]["branches"] == ["main"]
+            and "matrix" not in test.get("strategy", {})
+            and all(d34_condition(s) in ("", "success()") for s in (test, d34_suite_step())))
+
+
+def d34_full_suite():
+    rc, args = d34_success
+    command = args[-1]
+    return (rc == 0 and "d34-image" in args[:-1]
+            and len(re.findall(r"\bmake\s+test\b", command)) == 1
+            and re.search(r"(?:^|&&)\s*make\s+test\s*$", command)
+            and not re.search(r"\b(TESTS|TEST_SHARD|MAKEFLAGS|MAKEOVERRIDES)\b", " ".join(args)))
+
+
+def d34_settings():
+    _, args = d34_success
+    options = args[:args.index("d34-image")]
+    env = dict(arg.split("=", 1) for flag, arg in zip(options, options[1:])
+               if flag in ("-e", "--env") and "=" in arg)
+    required = {"SITE_TESTS": "required", "TEST_FILE_BUDGET": "60", "TEST_BUDGET": "360"}
+    return required.items() <= env.items(), "expected %s" % required
+
+
+d34_success = safe(lambda: d34_run(0))
+chk("D34-AC-1 the suite runs on pull requests and pushes to main", d34_both_events)
+chk("D34-AC-1 one in-image make test uses the default test list without sharding", d34_full_suite)
+chk("D34-AC-1 the site suite is required and budgets are 60s per file and 360s total", d34_settings)
+# scheduler/runtests.test.sh covers SLOW diagnostics and the runner's exit status.
+chk("D34-AC-1 image test budgets are advisory",
+    lambda: (not re.search(r"\bTEST_BUDGET_ENFORCE=1\b", " ".join(d34_success[1])),
+             "the Docker command passes TEST_BUDGET_ENFORCE=1"))
+
+
+def d34_propagates_failure():
+    rc, _ = d34_run(37)
+    return (rc == 37 and all(s.get("continue-on-error", False) is False for s in (jobs["test"], d34_suite_step())),
+            "Docker returned 37, workflow command returned %s" % rc)
+
+
+def d34_main_only(item):
+    main = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    return d34_condition(item) in (main, "success() && " + main)
+
+
+def d34_artifact_chain():
+    checks = jobs["test"]["steps"]
+    publish = jobs["push"]["steps"]
+    save, = [s for s in checks if 'podman save "$IMAGE" | gzip' in s.get("run", "")]
+    upload, = [s for s in checks if s.get("uses", "").startswith("actions/upload-artifact@")]
+    download, = [s for s in publish if s.get("uses", "").startswith("actions/download-artifact@")]
+    before_save = checks[:checks.index(save)]
+    folder = download["with"]["path"] + "/"
+    archive = upload["with"]["path"].removeprefix(folder)
+    return (d34_suite_step() in before_save and checks.index(save) < checks.index(upload)
+            and all(any(cmd in s.get("run", "") for s in before_save) for cmd in ("docker compose", "kubeconform"))
+            and not any(s.get("continue-on-error") for s in checks)
+            and d34_main_only(save) and d34_main_only(upload)
+            and folder == "${{ runner.temp }}/" and upload["with"]["path"] == folder + archive
+            and ('> "$RUNNER_TEMP/%s"' % archive) in save["run"]
+            and upload["with"]["name"] == download["with"]["name"]
+            and publish.index(download) < publish.index(d34_push)
+            and ('podman load -i "$RUNNER_TEMP/%s"' % archive) in d34_push["run"])
+
+
+def d34_publish_tags():
+    commands = [shlex.split(line, comments=True) for line in d34_push["run"].splitlines()]
+    load = next(i for i, cmd in enumerate(commands) if cmd[:2] == ["podman", "load"])
+    return all(load < commands.index(["podman", "tag", "$IMAGE", tag]) < commands.index(["podman", "push", tag])
+               for tag in ("ghcr.io/$repo:$GITHUB_SHA", "ghcr.io/$repo:latest"))
+
+
+d34_push = safe(lambda: next(s for jid, _, s in push_steps() if jid == "push"))
+chk("D34-AC-2 a nonzero Docker exit fails the command, step and job", d34_propagates_failure)
+chk("D34-AC-2 successful main checks save and upload the image that publish downloads and loads", d34_artifact_chain)
+chk("D34-AC-2 only a push to main with a successful test job can publish",
+    lambda: jobs["push"]["needs"] in ("test", ["test"]) and d34_main_only(jobs["push"])
+    and {jid for jid, _, _ in push_steps()} == {"push"})
+chk("D34-AC-2 publish tags and pushes the loaded image with the commit SHA and latest", d34_publish_tags)
+
+
 # ---------------------------------------------------------------- README, SPEC, AGENTS (AC-10)
 
 
