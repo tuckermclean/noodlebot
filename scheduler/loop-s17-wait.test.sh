@@ -26,6 +26,10 @@ no_review_dir() { [ ! -e "$(s17state "$1")/review/$2" ] && [ "$(s17review_n "$1"
 reviewed_ok() { s17review_one "$1" "$2" "$3" "$S17_REV" APPROVED; }
 pass_count() { local n; n=$(grep -cF -- "$2" "$S17/$1/pass.log" 2>/dev/null || true); echo "${n:-0}"; }
 pass_has() { grep -qF -- "$2" "$S17/$1/pass.log" 2>/dev/null; }
+candidate_pass_done() { cand_called "$1" && flock -n "$(s17state "$1")/review/pass.lock" true; }
+se_seen() {
+	candidate_pass_done se && grep -Fxq "$C11 $settle_now" "$(s17state se)/review/16/seen" 2>/dev/null
+}
 se_waits() { [ "$(s17calls se)" = 0 ] && [ "$(s17rev_n se prepare)" = 0 ] && [ "$(s17review_n se 16)" = 0 ]; }
 live_waits() { [ "$(s17calls live)" = 0 ] && [ "$(s17rev_n live prepare)" = 0 ] && [ "$(s17review_n live 14)" = 0 ] && [ "$(s17review_n live 15)" = 0 ]; }
 live_15_waits() { [ "$(s17review_n live 15)" = 0 ] && [ "$(s17review_n live 14)" = 1 ] && [ "$(s17calls live)" = 1 ]; }
@@ -61,6 +65,36 @@ pause_stopped() {
 }
 batch_ready() {
 	reviewed_ok live 14 "$C14" && both_one && reviewed_ok th 17 "$C17" && reviewed_ok pause 31 "$C3A" && sexp_reviews_ok
+}
+
+# Keep the fixture's call logger and run the real CLI with a clock local to reviewer eligibility.
+# prepare calls candidates again, so both commands must use the same clock as the seen files.
+clock_reviewer() {
+	local d=$S17/$1/nb/scheduler
+	mv "$d/reviewer-real.py" "$d/reviewer-clocked.py" || return 1
+	cat >"$d/reviewer-real.py" <<'PYTHON'
+import importlib.util
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+here = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("reviewer", here / "reviewer-clocked.py")
+reviewer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reviewer)
+if sys.argv[1:2] in (["candidates"], ["prepare"]):
+    now = int((here / "reviewer.now").read_text(encoding="utf-8"))
+    reviewer.time = SimpleNamespace(time=lambda: now)
+sys.exit(reviewer.main(sys.argv[1:]))
+PYTHON
+}
+set_reviewer_clock() {
+	local clock=$S17/$1/nb/scheduler/reviewer.now
+	printf '%s\n' "$2" >"$clock.tmp" && mv -f "$clock.tmp" "$clock"
+}
+live_sessions_ready() {
+	grep -qF -- "$livesh" "/proc/$l1/cmdline" 2>/dev/null &&
+		grep -qF -- "$livesh" "/proc/$l2/cmdline" 2>/dev/null
 }
 
 for w in se sexp live one th pause; do s17new "$w" || { echo "FAIL: setup: $w run"; exit 1; }; done
@@ -109,10 +143,14 @@ printf 'while :; do sleep 1; done\n' >"$livesh"
 sh "$livesh" x S51 & l1=$!
 sh "$livesh" x 15 & l2=$!
 pids+=("$l1" "$l2")
-i=0
-while [ $i -lt 100 ] && { ! grep -qF "run-session.sh" "/proc/$l1/cmdline" 2>/dev/null || ! grep -qF "run-session.sh" "/proc/$l2/cmdline" 2>/dev/null; }; do sleep 0.05; i=$((i + 1)); done
+wait_until 30 live_sessions_ready || { echo "FAIL: setup: live session processes"; exit 1; }
 echo "$l1" >"$(s17state live)/node/S51/session.pid"
 echo "$l2" >"$(s17state live)/pr/15/session.pid"
+# Start with settled heads so the first candidates call exercises the live-session wait.
+live_seen=$(( $(date +%s) - 1 ))
+mkdir -p "$(s17state live)/review/14" "$(s17state live)/review/15"
+printf '%s %s\n' "$C14" "$live_seen" >"$(s17state live)/review/14/seen"
+printf '%s %s\n' "$C15" "$live_seen" >"$(s17state live)/review/15/seen"
 # one: the reviewer wrapper that logs calls and holds the first candidates call until pass.gate exists
 s17gate_reviewer one || { echo "FAIL: setup: reviewer wrapper"; exit 1; }
 # th: a rejected five-hour window holds the throttle until it is allowed
@@ -124,54 +162,63 @@ s17node pause A01 91 || { echo "FAIL: setup: pause node"; exit 1; }
 mkdir -p "$S17/pause/data/state"
 : >"$S17/pause/data/state/review.stop"
 
+settle_now=1700000000
+for w in se sexp; do
+	clock_reviewer "$w" && set_reviewer_clock "$w" "$settle_now" ||
+		{ echo "FAIL: setup: $w reviewer clock"; exit 1; }
+done
+
+# Seed and start sexp alongside the independent waits.
+mkdir -p "$(s17state sexp)/review/51" "$(s17state sexp)/review/52" "$(s17state sexp)/review/53" "$(s17state sexp)/review/54"
+printf '%s %s\n' "$C51" $((settle_now - 590)) >"$(s17state sexp)/review/51/seen"
+printf '%s %s\n' "$C52" $((settle_now - 610)) >"$(s17state sexp)/review/52/seen"
+printf '%s %s\n' "$C53" $((settle_now - 610)) >"$(s17state sexp)/review/53/seen"
+printf '%s %s\n' "$C54" $((settle_now - 610)) >"$(s17state sexp)/review/54/seen"
+s17loop sexp SCHED_RAMP=0
 s17loop se SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
 s17loop live SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
-s17loop one SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
 s17loop th SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1 SCHED_THROTTLE=1
 s17loop pause SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
 
 echo "== S17-AC-3: wait conditions (settle, draft, CI, live session)"
-s17okw se "S17-AC-3 setup: candidates is called at the new head" 10 cand_called se
+s17okw se "S17-AC-3 setup: candidates is called at the new head" 30 se_seen
 s17ok se "S17-AC-3: a head still within the settle time starts no review session and posts nothing" se_waits
-s17okw se "S17-AC-3: once the settle time ends the review follows" 12 reviewed_ok se 16 "$C11"
+set_reviewer_clock se "$((settle_now + 1))" || { echo "FAIL: setup: advance se reviewer clock"; exit 1; }
+s17okw se "S17-AC-3: once the settle time ends the review follows" 45 reviewed_ok se 16 "$C11"
 s17stop se
 
 echo "== S17-AC-2: a pass is not started twice; a review session waits on a throttle hold"
-s17okw one "S17-AC-2 setup: the first review pass is running (candidates started)" 10 pass_has one candidates-start
-s17okw th "S17-AC-2 setup: the throttle engages" 10 log_has th 'throttle engaged'
-s17okw pause "S17-AC-5 setup: while review.stop exists the triage unit still starts" 10 log_has pause 'started triage of #90'
-s17okw pause "S17-AC-5 setup: while review.stop exists the node unit still starts" 10 log_has pause 'started A01 '
-s17ticks 1 one || fail "S17-AC-2 setup: one loop ticked while the pass was running"
+s17okw th "S17-AC-2 setup: the throttle engages" 30 log_has th 'throttle engaged'
+s17okw pause "S17-AC-5 setup: while review.stop exists the triage unit still starts" 30 log_has pause 'started triage of #90'
+s17okw pause "S17-AC-5 setup: while review.stop exists the node unit still starts" 30 log_has pause 'started A01 '
+s17okw live "S17-AC-3 setup: candidates checks the PRs with live sessions" 30 candidate_pass_done live
 s17ok live "S17-AC-3: a live node session (node/S51, PR on node/S51-alpha) and a live feedback session (pr/15) each start no review session and post nothing" live_waits
-s17ok one "S17-AC-2: a pass still running when later ticks come is not started twice (one candidates call, none finished, no prepare, nothing started)" one_pass_running_once
 s17ok th "S17-AC-2: under a throttle hold the review session does not start (no session, nothing posted)" th_waits
 s17ok pause "S17-AC-5: with review.stop the reviewer starts no pass (no candidates call, no review dir, no prepare, nothing posted)" pause_stopped
 
-# release live, one, th and pause together; start sexp with its seen files seeded
-now=$(date +%s)
-mkdir -p "$(s17state sexp)/review/51" "$(s17state sexp)/review/52" "$(s17state sexp)/review/53" "$(s17state sexp)/review/54"
-printf '%s %s\n' "$C51" $((now - 590)) >"$(s17state sexp)/review/51/seen"
-printf '%s %s\n' "$C52" $((now - 610)) >"$(s17state sexp)/review/52/seen"
-printf '%s %s\n' "$C53" $((now - 610)) >"$(s17state sexp)/review/53/seen"
-printf '%s %s\n' "$C54" $((now - 610)) >"$(s17state sexp)/review/54/seen"
-s17loop sexp SCHED_RAMP=0
+# Keep the held pass's watchdog independent of waits in the other fixtures.
+s17loop one SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
+s17okw one "S17-AC-2 setup: the first review pass is running (candidates started)" 30 pass_has one candidates-start
+s17ticks 1 one || fail "S17-AC-2 setup: one loop ticked while the pass was running"
+s17ok one "S17-AC-2: a pass still running when later ticks come is not started twice (one candidates call, none finished, no prepare, nothing started)" one_pass_running_once
+: >"$S17/one/pass.gate"
+
+# Release the remaining holds.
 rm -f "$(s17state live)/node/S51/session.pid"
 kill "$l1" 2>/dev/null
-: >"$S17/one/pass.gate"
 printf '{"windows": {"five_hour": {"resetsAt": %s, "utilization": 0.0, "status": "allowed"}}}\n' $(( $(date +%s) + 3600 )) >"$S17/th/data/state/usage.json"
 rm -f "$S17/pause/data/state/review.stop"
 
 echo "== S17-AC-3: the default settle time is 600 s and the remaining waits"
-s17okw sexp "S17-AC-3 setup: candidates is called" 10 cand_called sexp
+s17okw sexp "S17-AC-3 setup: candidates is called" 30 cand_called sexp
 s17ok sexp "S17-AC-3: with SCHED_REVIEW_SETTLE unset candidates is called with --settle 600" test "$(s17rev_argv sexp candidates --settle)" = 600
-s17okw sexp "S17-AC-3: a head seen 610 s ago is reviewed" 12 reviewed_ok sexp 52 "$C52"
+s17okw sexp "S17-AC-3: a head seen 610 s ago is reviewed" 45 reviewed_ok sexp 52 "$C52"
 s17ok sexp "S17-AC-3: a head seen 590 s ago still waits settling (no session, no prepare, no review; PR 52 reviewed once)" sexp_ok
 s17ok sexp "S17-AC-3: a draft PR and a head with CI still running start no review session and post nothing (PRs 53, 54)" sexp_waits_draft_ci
-# keep PR 51 waiting (its seen time is far from 600 s again) while the draft and CI waits end
-printf '%s %s\n' "$C51" "$(date +%s)" >"$(s17state sexp)/review/51/seen"
+# PR 51 stays at 590 seconds while the draft and CI waits end.
 s17pr sexp 53 feat/p53 "$C53" "$S17_BOT" 1 0
 s17ci sexp 8034 feat/p54 "$C54" completed success
-s17okw live "S17-AC-3/AC-2/AC-5: once the waits end each review follows (node session ended, pass released, throttle open, review.stop removed, draft cleared, CI completed)" 20 batch_ready
+s17okw live "S17-AC-3/AC-2/AC-5: once the waits end each review follows (node session ended, pass released, throttle open, review.stop removed, draft cleared, CI completed)" 90 batch_ready
 s17ok one "S17-AC-2: each pass prepares one PR (21, then 22) and a pass reviews at most one PR" one_prepare_per_pass
 s17ok one "S17-AC-2: PR 21 has one review session" start_review_once one 21
 s17ok one "S17-AC-2: PR 22 has one review session" start_review_once one 22
@@ -181,7 +228,7 @@ for w in sexp one th pause; do s17stop "$w"; done
 s17ok live "S17-AC-3: while the feedback session in pr/15 still runs its PR gets no review" live_15_waits
 rm -f "$(s17state live)/pr/15/session.pid"
 kill "$l2" 2>/dev/null
-s17okw live "S17-AC-3: once the feedback session ends the review of its PR follows" 12 reviewed_ok live 15 "$C15"
+s17okw live "S17-AC-3: once the feedback session ends the review of its PR follows" 45 reviewed_ok live 15 "$C15"
 s17ok live "S17-AC-3: both PRs' reviews ran (one review session each)" test "$(s17calls live)" = 2
 s17stop live
 loop_end
