@@ -19,6 +19,9 @@ A node orchestrator can create or append to its notes while a routed role sessio
 ## Changes
 
 1. Give the orchestrator a supported way to create and update node notes throughout a routed role request. Keep the notes available to the orchestrator and at their expected `out/node/<ID>/` evidence paths by handoff, so existing readers can find them. Document the workflow in the node skill and the harness notes. *S48-AC-1.*
+
+For both the runner and loop fallback, assume only the orchestrator submits note updates and routed roles leave scheduler-managed request state, including snapshots and staged notes but excluding role scratch space, untouched.
+
 2. Distinguish the orchestrator's note writes from role changes in the shared result check and restore. A pathname or marker writable by the role cannot authorize an exemption. Apply the established path rules to role changes under `out/` and keep the orchestrator's exact note contents when restoring around a violation. *S48-AC-2.*
 3. Apply the same behavior to the loop's fallback check and restore when the role runner ends without its own check. *S48-AC-3.*
 
