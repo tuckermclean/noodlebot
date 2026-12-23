@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | S27 | S43, S46 | S |
 
-**Owns:** the read-only Codex quota read in `scheduler/harnesses/codex.py` and its harness bridge in `scheduler/harness.py`, its integration with Codex admission and usage reporting in `scheduler/capacity.py` and `scheduler/usage.py`, the Codex quota and weekly pace wiring in `scheduler/loop.sh`, quota freshness rendering in `scheduler/report.py`, its focused offline tests and fixtures, the approved existing regression setup for Codex quota headroom, their Makefile entries, and documentation of the Codex hold in `README.md`.
+**Owns:** the read-only Codex quota read in `scheduler/harnesses/codex.py` and its harness bridge in `scheduler/harness.py`, its integration with Codex admission and usage reporting in `scheduler/capacity.py` and `scheduler/usage.py`, the Codex quota and weekly pace wiring in `scheduler/loop.sh`, quota freshness rendering in `scheduler/report.py`, its focused offline tests and fixtures, the approved existing regression setup for Codex quota headroom, including only the offline app-server setup in `s17fake_codex` in `scheduler/loop-s17.test.sh`, their Makefile entries, and documentation of the Codex hold in `README.md`.
 
 **Resolves:** #344
 
