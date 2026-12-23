@@ -9,16 +9,19 @@ router.py start (S32) is the pick for a session start of one unit, and router.py
                                   "none", then one line per qualified candidate with its reason, exit 1 (no claim held);
                                   exit 2 with a message on stderr when an argument, a file, a role or a rung is no good
   router.py start --state DIR --role ROLE --kind KIND [--policy FILE] [--catalog FILE] [--priority] [--unit KIND/ID]
+                 [--read-only]
                                   the pick for the unit whose state folder is DIR (absolute): its rung is k, the integer in
                                   DIR/starts (its failed starts; missing, empty or not a number is 0) plus one, capped at
                                   the ladder's length, and the pick is asked for the rung k-1. Its pools are SCHED_PROFILES
                                   (a comma list) when set and not empty, else SCHED_PROFILE when set and not empty, else
                                   every catalog pool; --needs roles for the kinds node, followup, update and feedback;
-                                  --priority when given. Excluded: the models held in state/model-holds.json (a hold that
-                                  has not ended) and the models DIR/refused names at that rung. The claim key is DIR and
-                                  the record's unit is --unit. The output is pick's, except that after "none" come one line
-                                  per catalog model of the rung's tiers and effort, with its reason: "held until TIME",
-                                  "refused by this unit at this rung", or pick's reason. DIR/starts is not changed.
+                                  --priority when given. --read-only (S17) qualifies only a catalog model whose pool profile
+                                  has a read-only start on the OAuth credential (harness.py's check, S17). Excluded: the
+                                  models held in state/model-holds.json (a hold that has not ended) and the models
+                                  DIR/refused names at that rung. The claim key is DIR and the record's unit is --unit. The
+                                  output is pick's, except that after "none" come one line per catalog model of the rung's
+                                  tiers and effort, with its reason: "held until TIME", "refused by this unit at this rung",
+                                  or pick's reason. DIR/starts is not changed.
   router.py refused --state DIR [--catalog FILE]
                                   the model of DIR/route.json (the pick of the unit's last start) was refused: "<rung>
                                   <name>" is appended to DIR/refused, and the model is held in state/model-holds.json until
@@ -204,6 +207,10 @@ def reasons(m, harness_name, a, lo, hi, effort, caps):
         lacks = [c for c in dict.fromkeys(a.needs) if c not in caps[harness_name]]
         if lacks:
             why.append("harness %s lacks %s" % (harness_name, ", ".join(lacks)))
+    if getattr(a, "read_only", False):   # S17: a review start asks for a read-only-capable OAuth pool
+        ro = harness._read_only_reason(m["pool"])
+        if ro:
+            why.append(ro)
     return why
 
 
@@ -312,6 +319,9 @@ def choose(a, parsed, ladder, claim, notes):
                                  for i in order],
                   "pick": "none" if result is None else result})
     if result is None:
+        if getattr(a, "read_only", False):
+            # S17: as a refused capacity.py select does, leave the capacity record initialized and unclaimed after a hold
+            select("", claim, a.priority)
         sys.stdout.write("none\n")
         for i in order:
             e = entries[i]
@@ -474,7 +484,8 @@ def start(a):
             parts.append("refused by this unit at this rung")
         notes[name] = "; ".join(parts)
     pa = argparse.Namespace(role=a.role, rung=rung, exclude_model=names, exclude_pool=[], pools=allowed_pools(),
-                            needs=["roles"] if a.kind in ROLE_KINDS else [], priority=a.priority, unit=a.unit)
+                            needs=["roles"] if a.kind in ROLE_KINDS else [], priority=a.priority, unit=a.unit,
+                            read_only=a.read_only)
     return choose(pa, parsed, ladder, a.state, notes)
 
 
@@ -519,6 +530,8 @@ def main(argv):
     s.add_argument("--catalog", default=home_file("catalog.json"),
                    help="the S30 catalog file (default: ~/.config/noodlebot/catalog.json)")
     s.add_argument("--priority", action="store_true", help="a soft hold does not refuse (capacity.py --priority)")
+    s.add_argument("--read-only", action="store_true",
+                   help="only a model whose pool profile has a read-only start on the oauth credential (S17)")
     s.add_argument("--unit", type=unit_arg, metavar="KIND/ID", help="the unit the record names")
     r = sub.add_parser("refused", allow_abbrev=False, help="hold the model of the unit's last start, which was refused")
     r.add_argument("--state", required=True, metavar="DIR", help="the unit's state folder")

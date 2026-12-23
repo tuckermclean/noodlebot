@@ -44,8 +44,13 @@
 # files) that changes a file's bytes unseen.
 # S36: a role session's harness runs with PYTHONDONTWRITEBYTECODE=1, so a python test it runs leaves no __pycache__ for the check to judge.
 # S19: each start also appends session.stderr's size to <state-dir>/stderr.pos (one line per attempt, parallel to profiles.pos).
+# S17: SCHED_READ_ONLY=1 requests the read-only start (harness.py exec-start --read-only, the deny list in the argv); such a
+# session gets no NOODLEBOT_FORGE* variable and no token, secret or password variable in its environment. The variable is
+# read here and unset, so it never reaches the harness.
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
+read_only=${SCHED_READ_ONLY:-}
+unset SCHED_READ_ONLY
 here=$(cd "$(dirname "$0")" && pwd -P)   # before the cd: $0 may be relative
 plugin=$(cd "$here/../plugin" && pwd -P)
 # S36: a role session's state folder is made absolute before anything names it (the snapshot, the check and codex's writable roots do)
@@ -140,6 +145,15 @@ export NOODLEBOT_FORGE="$here/forge-cli.sh"
 # S33-AC-3: a role session (its state folder holds request.json) gets no forge variable and no NOODLEBOT_ROLES: the harness process it starts
 # holds neither (the backend's own scrub, claude_code.py's _role_env, is a second layer). Its fill is skipped below, so FORGE_REPO goes too.
 if [ -e "$dir/request.json" ]; then unset NOODLEBOT_FORGE NOODLEBOT_FORGE_REPO NOODLEBOT_ROLES; fi
+# S17-AC-1: a read-only review session gets no NOODLEBOT_FORGE* variable and no token variable (the loop exports the forge's to
+# every other session); its fill is still none of the review session's business
+if [ -n "$read_only" ]; then
+	for v in $(compgen -e NOODLEBOT_FORGE 2>/dev/null); do unset "$v"; done
+	while IFS= read -r v; do
+		[ -n "$v" ] || continue
+		case ${v^^} in *TOKEN* | *SECRET* | *PASSWORD*) unset "$v" ;; esac
+	done < <(compgen -e 2>/dev/null)
+fi
 # S36: a role session's harness (and the tests it runs) writes no bytecode: a __pycache__ folder would be a change the result check judges
 if [ -e "$dir/request.json" ]; then export PYTHONDONTWRITEBYTECODE=1; fi
 [ -z "${NOODLEBOT_VERSION:-}" ] || export NOODLEBOT_VERSION
@@ -215,7 +229,9 @@ if [ -n "$sid" ]; then
 	first=(python3 -I "$here/harness.py" exec-resume "$pf" "$wt" "$dir" "$sid" "$(cat "$dir/resume-prompt.md")")
 	rec=(python3 -I "$here/harness.py" record "$dir" append "$pf")
 else
-	first=(python3 -I "$here/harness.py" exec-start "$pf" "$wt" "$dir" "$prompt" "$dir/unattended.md" "$plugin")
+	first=(python3 -I "$here/harness.py" exec-start "$pf")
+	[ -z "$read_only" ] || first+=(--read-only)
+	first+=("$wt" "$dir" "$prompt" "$dir/unattended.md" "$plugin")
 	rec=(python3 -I "$here/harness.py" record "$dir" fresh "$pf")
 fi
 if [ -n "$unit" ]; then

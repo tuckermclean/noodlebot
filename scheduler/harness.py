@@ -428,6 +428,57 @@ def _has_read_only_start(be):
     return "read_only" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
 
 
+def _read_only_reason(name):
+    """S17: why inference profile NAME cannot run a read-only start, or None when it can. Resolved and validated as a
+    start does, without blocking: the built-in anthropic profile runs the default harness (SCHED_HARNESS or claude-code),
+    the built-in codex profile codex; a named profile's file must be a regular file (stat before any open, so a FIFO never
+    blocks here) of KEY=value lines, and a HARNESS that names no backend is invalid, an empty one SCHED_HARNESS (the
+    default harness). A backend without a read-only start (codex, fake) is incompatible; a claude-code profile's credential
+    must be OAuth (AUTH=oauth; the built-in anthropic profile is oauth). The reason names no profile file value (SPEC
+    principle 4)."""
+    settings = {}
+    if name == "anthropic":
+        harness = _default_harness()
+        settings = {"AUTH": "oauth"}
+    elif name == "codex":
+        harness = "codex"
+    else:
+        path = os.path.join(os.environ.get("HOME", ""), ".config", "noodlebot", "profiles", name)
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):   # stat before open: a FIFO named as a profile must never block here
+                return "profile file cannot be used"
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, ValueError):
+            return "profile file cannot be used"
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            k, sep, v = line.partition("=")
+            if not sep:
+                return "profile file cannot be used"
+            settings[k.strip()] = v.strip()
+        named = settings.get("HARNESS", "")
+        if named:
+            if named not in BACKENDS:
+                return "HARNESS names no harness"
+            harness = named
+        else:
+            harness = _default_harness()
+    be = _load(harness)
+    if not _has_read_only_start(be):
+        return "harness %s has no read-only start" % be.NAME
+    try:
+        cc = _load("claude-code")
+        auth = cc._auth(name, settings)
+    except Exception:
+        auth = None
+    if auth != "oauth":
+        return "read-only start needs the oauth credential (AUTH=oauth)"
+    return None
+
+
 def _refuse_read_only(be):
     """A read-only start on a backend without one: one line on stderr and exit 2, nothing started."""
     sys.stderr.write("harness.py: the %s harness has no read-only start (--read-only)\n" % be.NAME)
