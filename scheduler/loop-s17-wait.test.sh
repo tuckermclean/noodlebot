@@ -57,7 +57,13 @@ sexp_waits_draft_ci() {
 		[ ! -e "$(s17state sexp)/review/53/session.pid" ] && [ ! -e "$(s17state sexp)/review/54/session.pid" ]
 }
 sexp_reviews_ok() { reviewed_ok sexp 53 "$C53" && reviewed_ok sexp 54 "$C54"; }
+th_pending() {
+	local pr sha rest
+	IFS=$'\t' read -r pr sha rest 2>/dev/null <"$(s17state th)/review/pending" &&
+		[ "$pr" = 17 ] && [ "$sha" = "$C17" ]
+}
 th_waits() {
+	th_pending &&
 	[ "$(s17calls th)" = 0 ] && [ "$(s17review_n th 17)" = 0 ] && [ ! -e "$(s17state th)/review/17/session.pid" ]
 }
 pause_stopped() {
@@ -193,19 +199,21 @@ s17okw pause "S17-AC-5 setup: while review.stop exists the triage unit still sta
 s17okw pause "S17-AC-5 setup: while review.stop exists the node unit still starts" 30 log_has pause 'started A01 '
 s17okw live "S17-AC-3 setup: candidates checks the PRs with live sessions" 30 candidate_pass_done live
 s17ok live "S17-AC-3: a live node session (node/S51, PR on node/S51-alpha) and a live feedback session (pr/15) each start no review session and post nothing" live_waits
-s17ok th "S17-AC-2: under a throttle hold the review session does not start (no session, nothing posted)" th_waits
+s17okw th "S17-AC-2 setup: PR 17 is prepared and pending under the throttle" 30 th_pending
 s17ok pause "S17-AC-5: with review.stop the reviewer starts no pass (no candidates call, no review dir, no prepare, nothing posted)" pause_stopped
 
 # Keep the held pass's watchdog independent of waits in the other fixtures.
 s17loop one SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
 s17okw one "S17-AC-2 setup: the first review pass is running (candidates started)" 30 pass_has one candidates-start
-s17ticks 1 one || fail "S17-AC-2 setup: one loop ticked while the pass was running"
+# The heartbeat precedes review_tick. Two changes enclose a full tick in each loop.
+s17ticks 2 one th || fail "S17-AC-2 setup: one and th each completed a tick while held"
 s17ok one "S17-AC-2: a pass still running when later ticks come is not started twice (one candidates call, none finished, no prepare, nothing started)" one_pass_running_once
 : >"$S17/one/pass.gate"
 
 # Release the remaining holds.
 rm -f "$(s17state live)/node/S51/session.pid"
 kill "$l1" 2>/dev/null
+s17ok th "S17-AC-2: under a throttle hold the review session does not start (no session, nothing posted)" th_waits
 printf '{"windows": {"five_hour": {"resetsAt": %s, "utilization": 0.0, "status": "allowed"}}}\n' $(( $(date +%s) + 3600 )) >"$S17/th/data/state/usage.json"
 rm -f "$S17/pause/data/state/review.stop"
 
