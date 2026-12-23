@@ -1072,10 +1072,10 @@ capacity() {
 # gives capacity.py select --kind, so a profile whose harness lacks roles is passed over for node, followup, update and feedback. Unset
 # (the throttle's selection), no --kind is given and the selection is as before.
 cap_sel() { cap_sel_in "$cap_order" "$@"; }
-# cap_sel_in <profiles> <claim key> [priority [held]]: cap_sel over that order (S19-AC-4: a session's own profile is selected alone first). A profile
+# cap_sel_in <profiles> <claim key> [priority [held|resume]]: cap_sel over that order (S19-AC-4: a session's own profile is selected alone first). A profile
 # whose auth hold stands is left out of the order it gives capacity.py (S19-AC-14): with none left, no selection is asked and the reason is said.
 cap_sel_in() {
-	local order=$1 pr=() ho=() kd=() p keep=''
+	local order=$1 pr=() ho=() kd=() p keep='' pool_file=''
 	shift
 	for p in ${order//,/ }; do auth_held "$p" || keep=${keep:+$keep,}$p; done
 	if [ -z "$keep" ]; then cap_prof='' cap_why='every profile of the order is held by an auth error until its credential file changes'; return 1; fi
@@ -1084,20 +1084,43 @@ cap_sel_in() {
 	[ "${3:-}" != held ] || ho=(--holder "$$")
 	[ -z "${cap_kind:-}" ] || kd=(--kind "$cap_kind")   # S28: the session kind of this selection
 	cap_prof='' cap_why=''
+	# With only the catalog to choose from, a legacy conversation has no route
+	# to identify its reservation after a policy change. Keep the selected pool.
+	if [ "${3:-}" = resume ] && [ "$route_on" = 1 ] && { [ -z "$cap_order" ] || [ "$implicit_codex" = 1 ]; } &&
+		[ ! -e "$1/route.json" ]; then
+		pool_file=$1/resume.pool
+		if [ -e "$pool_file" ] && { [ ! -f "$pool_file" ] || [ ! -w "$pool_file" ]; }; then
+			cap_why='cannot record the resume pool'; return 1
+		fi
+	fi
 	capacity select --profiles "$order" --claim "$1" "${pr[@]}" "${ho[@]}" "${kd[@]}" || { cap_why='capacity.py failed'; return 1; }
 	case $cap_out in
 	"none: "*) cap_why=${cap_out#none: }; return 1 ;;
 	esac
 	[[ $cap_out =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { cap_why='capacity.py gave no profile'; return 1; }
 	cap_prof=$cap_out
+	if [ -n "$pool_file" ]; then
+		printf '%s\n' "$cap_prof" >"$pool_file" || { cap_why='cannot record the resume pool'; return 1; }
+	fi
 }
 # cap_release <claim key> <profile>: the claim and its reservation are dropped (nothing started).
 cap_release() { capacity release --profile "$2" --claim "$1"; }
 # A fresh launch replaces the log before publishing its first attempt marker.
 # Stage both redirections in the parent before preemption. A refused turn leaves
 # the previous log, stderr and context markers together. Role starts use one step.
+# A resume opens both append destinations before claiming or stopping anything.
 fresh_log() {
 	local d=$1 step=${2:-both}
+	if [ "$step" = append ]; then
+		if { [ ! -e "$d/session.pid" ] || { [ -f "$d/session.pid" ] && [ -w "$d/session.pid" ]; }; } &&
+			{ [ ! -e "$d/session.stderr" ] || [ -f "$d/session.stderr" ]; } &&
+			{ [ ! -e "$d/session.jsonl" ] || [ -f "$d/session.jsonl" ]; } &&
+			exec {errfd}>>"$d/session.stderr"; then
+			exec {outfd}>>"$d/session.jsonl" && return 0
+			exec {errfd}>&-
+		fi
+		say "could not open session logs to resume $(task_name "$d")"; return 1
+	fi
 	if [ -d "$d/session.jsonl" ] || [ -d "$d/codex-quota-contexts" ] ||
 		{ [ "$step" != both ] && { [ -d "$d/session.pid" ] || [ -d "$d/session.stderr" ]; }; }; then
 		say "could not prepare session log for $(task_name "$d")"; return 1
@@ -1603,10 +1626,16 @@ ended_body() {
 	fi
 	rm -f "$d/session.pid"
 	hp=''
-	# Catalog-only resumes claim the recorded pool even for an older session without route.json.
-	if [ -n "$cap_order" ] || [ -e "$d/route.json" ] || { [ "$route_on" = 1 ] && [ -e "$d/resume.starts" ]; }; then
+	# A catalog-only resume can outlive the policy that admitted it.
+	if [ -f "$d/resume.pool" ] && [ -s "$d/resume.pool" ]; then
+		hp=$(cat "$d/resume.pool")
+	elif [ -n "$cap_order" ] || [ -e "$d/route.json" ] || { [ "$route_on" = 1 ] && [ -e "$d/resume.starts" ]; }; then
 		if [ -e "$d/route.json" ]; then hp=$(cat "$d/profile" 2>/dev/null); else hp=$(hev profile "$d" 2>/dev/null); fi   # the session's profile, asked once for this end
-		cap_end "$d" "${hp:-anthropic}" "$d"   # the session's claim is settled on its profile (T06); its hev run brings events.jsonl up to date
+		hp=${hp:-anthropic}
+	fi
+	if [ -n "$hp" ]; then
+		cap_end "$d" "$hp" "$d"   # its hev run brings events.jsonl up to date
+		rm -f "$d/resume.pool"
 	fi
 	oo=$(oom_note "$d")
 	if [ -e "$d/resume.starts" ]; then
@@ -1846,7 +1875,7 @@ stop_idle() {
 # No other eligible profile: the session stays as it is, one status line per streak. A reset ahead is never a waiting unit (the stop
 # needs no turn; the restart does). One profile in the order: nothing before the reset, as before.
 resume_idle() {
-	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp kd rl order
+	local saw=$1 only=${2:-} k f d p id rs reset sid a wt nl e name pr why sp mrole new pre rsp kd rl order outfd errfd
 	# Every running session's unit exists this tick, its scope gate asked or not: the early returns below (a throttled
 	# tick without the queue, a policy hold) then keep a held unit's streak. live is the tick's pass over the
 	# session.pid files (tick_run), so this adds no process.
@@ -1890,6 +1919,9 @@ resume_idle() {
 		scope_check "$k" "$name" "resume|$d" || continue
 		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles (S28: roles_held never holds an idle session; its own profile and kind decide below)
 		if [ "$ramp" = 1 ] && [ -z "$only" ] && [ "$pre" = 0 ] && has_cap resume; then
+			# Do not ask for a turn the session cannot use. Check again at the grant.
+			fresh_log "$d" append || continue
+			exec {outfd}>&- {errfd}>&-
 			want "$k" resumed - "$d" "resume|$d"
 			continue
 		fi
@@ -1935,6 +1967,10 @@ resume_idle() {
 			[ -n "$only" ] && return 1
 			continue
 		fi
+		if [ "$pre" = 0 ] && ! fresh_log "$d" append; then
+			[ -n "$only" ] && return 1
+			continue
+		fi
 		# S19-AC-2, S19-AC-4: with profiles the first eligible profile of the order is selected (cap_sel, claimed under the unit's folder). When it
 		# is the session's own, S06's resume below goes on (the claim the session has stays). When it is another one, the session's own profile
 		# is asked alone (cap_sel_in): while that is eligible the conversation goes on there; else the session is stopped as a limit exit (its
@@ -1945,7 +1981,8 @@ resume_idle() {
 				order=${cap_order:-$sp}
 				# The implicit default is not a failover order. A routed conversation stays on its catalog pool.
 				if [ "$implicit_codex" = 1 ] && [ "$route_on" = 1 ]; then order=$sp; fi
-				if ! cap_kind=$kd cap_sel_in "$order" "$d"; then
+				if ! cap_kind=$kd cap_sel_in "$order" "$d" '' resume; then
+					exec {outfd}>&- {errfd}>&-
 					[ "${cap_said[resume|$d]:-}" = "$cap_why" ] || { cap_said[resume|$d]=$cap_why; say "$saw; $name was idle by the usage limit on $sp: not resumed, no profile can take it: $cap_why"; }
 					[ -n "$only" ] && return 1
 					continue
@@ -1958,6 +1995,7 @@ resume_idle() {
 				fi
 			fi
 			if [ -n "$new" ]; then
+				[ "$pre" = 1 ] || exec {outfd}>&- {errfd}>&-
 				stop_idle "$d" "$p" || { note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue; }
 				wait "$p" 2>/dev/null
 				nl=()
@@ -1974,12 +2012,16 @@ resume_idle() {
 		unset "pol_unit_said[$d]"
 		mapfile -d '' -t a <"/proc/$p/cmdline"
 		wt=$(readlink "/proc/$p/cwd")
-		stop_idle "$d" "$p" || { note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue; }
+		stop_idle "$d" "$p" || {
+			exec {outfd}>&- {errfd}>&-
+			note "$saw; session $name (pid $p) survived SIGKILL"; [ -n "$only" ] && return 1; continue
+		}
 		wait "$p" 2>/dev/null
 		nl=()
 		for e in "${live[@]}"; do [ "${e#* }" = "$id" ] || nl+=("$e"); done
 		live=("${nl[@]}")
 		if ! has_cap resume || [ "$sid" = - ] || [ -z "${a[4]:-}" ] || [ ! -d "$wt" ]; then
+			exec {outfd}>&- {errfd}>&-
 			if ! has_cap resume; then why='the harness cannot resume; it restarts as a new start'
 			elif [ "$sid" = - ]; then why='no session id in its log'
 			elif [ -z "${a[4]:-}" ]; then why='its command line could not be read'
@@ -1999,8 +2041,9 @@ resume_idle() {
 		rsp=(); if [ -n "$cap_order" ] || [ "$route_on" = 1 ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
 		role_env "$d" "$(route_kind "$d")"   # S33: and keeps the role words its start gives (role_env)
 		quota_context_record "$d" "$sp" "$(cat "$d/resume.starts" 2>/dev/null)"
-		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "${a[3]}" "${a[4]}" "$sid" </dev/null 9>&- >&"$outfd" 2>&"$errfd" {outfd}>&- {errfd}>&- &
 		pr=$!
+		exec {outfd}>&- {errfd}>&-
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
 		say "$saw; resuming session $name (pid $pr) after the usage limit: the window reset at $(date -u -d "@$reset" +%H:%M:%S) UTC (epoch $reset); start not counted${turn_note:+; $turn_note}"
@@ -2022,7 +2065,7 @@ declare -A rsaid=()   # the paused sessions whose resume waits: one status line 
 # resume_wait <saw> <dir> <name> <unit> <text>: the resume of a paused session waits (one status line per streak)
 resume_wait() { [ -n "${rsaid[$2]:-}" ] || { rsaid[$2]=1; say "$1; session $3 paused for $4 waits to resume: $5"; }; }
 resume_paused() {
-	local saw=$1 f k id d name sp wt prompt mrole pr unit ep sid trc rsp rl
+	local saw=$1 f k id d name sp wt prompt mrole pr unit ep sid trc rsp rl outfd errfd
 	local -a plist=()
 	for f in "$state"/node/*/paused "$state"/issue/*/paused "$state"/pr/*/paused "$state"/adopt/*/paused; do
 		[ -e "$f" ] || continue
@@ -2064,12 +2107,15 @@ resume_paused() {
 		if [ -n "$cap_order" ] && [ -e "$HOME/.config/noodlebot/models.json" ] && ! mcheck "$HOME/.config/noodlebot/models.json" "$sp" >/dev/null 2>&1; then
 			pol_held "$d" "$sp" "$(unit_role "$d")" "$saw; session $name is paused and is not resumed"; continue
 		fi
-		if { [ -n "$cap_order" ] || [ "$route_on" = 1 ]; } && ! cap_kind=$(unit_kind "$d") cap_sel_in "$sp" "$d" priority; then
+		fresh_log "$d" append || continue
+		if { [ -n "$cap_order" ] || [ "$route_on" = 1 ]; } && ! cap_kind=$(unit_kind "$d") cap_sel_in "$sp" "$d" priority resume; then
+			exec {outfd}>&- {errfd}>&-
 			resume_wait "$saw" "$d" "$name" "$unit" "$cap_why"; continue
 		fi
 		if [ "$ramp" = 1 ]; then
 			nt_took "$k"; trc=$?
 			if [ "$trc" != 0 ]; then
+				exec {outfd}>&- {errfd}>&-
 				# T09: a refused resume keeps the claim the pause left (cap_sel_in re-made it under this key): no cap_release on this path
 				if [ "$trc" = 3 ]; then resume_wait "$saw" "$d" "$name" "$unit" "$(printf '%s' "$ntout" | tr '\n' ' ' | sed 's/ *$//') (machine budget)"
 				else note "$saw; session $name paused for $unit: turn.py took failed ($(printf '%s' "$ntout" | tr '\n' ' '))"; fi
@@ -2083,8 +2129,9 @@ resume_paused() {
 		rsp=(); if [ -n "$cap_order" ] || [ "$route_on" = 1 ] || [ -e "$d/route.json" ]; then rsp=("SCHED_PROFILE=$sp"); fi   # S32: a routed session resumes on its own pool
 		role_env "$d" "$(route_kind "$d")"   # S33: and keeps the role words its start gives (role_env)
 		quota_context_record "$d" "$sp" "$(cat "$d/resume.starts" 2>/dev/null)"
-		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >>"$d/session.jsonl" 2>>"$d/session.stderr" &
+		env "${rsp[@]}" "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$d" "$prompt" "$sid" </dev/null 9>&- >&"$outfd" 2>&"$errfd" {outfd}>&- {errfd}>&- &
 		pr=$!
+		exec {outfd}>&- {errfd}>&-
 		echo "$pr" >"$d/session.pid"
 		live+=("$pr $id")
 		rm -f "$d/paused" "$d/paused.run"; unset "rsaid[$d]"
@@ -2305,7 +2352,7 @@ refusal_end() {
 # the give-back are the same. Without route_on the start is as above, with no route.json.
 launch() {
 	local mrole=${4:-} oldprof pri=${launch_priority:-} rk='' rl=() replacement=''
-	local outfd='' errfd='' job=()
+	local outfd='' errfd='' job=() gate=''
 	lprof='' lnote=''
 	# Scope the candidate to this selection, including the router's calls to capacity.py.
 	# The loop holds the replacement claim until the staged PID becomes session.pid.
@@ -2344,9 +2391,16 @@ launch() {
 		fi
 		unset "pol_unit_said[$2]"
 	fi
+	[ -e "$HOME/.config/noodlebot/models.json" ] || mrole=
+	# 9>&-: the session must not hold the loop's lock.
+	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (role_env; rk is set only under route_on)
+	role_env "$2" "$rk"
+	job=(env ${lprof:+SCHED_PROFILE=$lprof} "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3")
 	# Prepare the log before displacing a session or taking its machine turn.
+	# A replacement publishes its PID in nt_slot before replacing the old evidence.
 	if ! fresh_log "$2" stage || { [ -n "$replacement" ] && ! nt_slot "${2##*/}" "$6" "$7"; } ||
 		! fresh_log "$2" publish; then
+		if [ -n "$gate" ]; then exec {gate}>&-; wait "$pid" 2>/dev/null; fi
 		[ -z "$outfd" ] || exec {outfd}>&-
 		[ -z "$errfd" ] || exec {errfd}>&-
 		rm -f "$2/session.jsonl.tmp" "$2/session.stderr.tmp" 2>/dev/null
@@ -2354,30 +2408,23 @@ launch() {
 		return 1
 	fi
 	profile_block "$2" "$oldprof" "$lprof"   # S19-AC-4: the node prompt's profile-switch block: kept for a switch of profile only
-	rm -f "$2/session.rc" "$2/session.unit" "$2/resumed" "$2/resume.starts" "$2/resume.size" "$2/force-limit" "$2/session.kind" "$2/claim.starts" "$2/model.role"
-	if [ -n "$mrole" ] && [ -e "$HOME/.config/noodlebot/models.json" ]; then echo "$mrole" >"$2/model.role"; else mrole=; fi
+	rm -f "$2/session.rc" "$2/session.unit" "$2/resumed" "$2/resume.starts" "$2/resume.pool" "$2/resume.size" "$2/force-limit" "$2/session.kind" "$2/claim.starts" "$2/model.role"
+	[ -z "$mrole" ] || echo "$mrole" >"$2/model.role"
 	# with a claim (T06): the starts of the unit's earlier sessions that its log still holds (a backend may keep their events; a fresh start
 	# of Claude Code's clears them), counted once the raw log is emptied as the start below empties it, so that its end settles this
 	# session's attempts only (cap_end)
 	[ -z "$lprof" ] || hev starts "$2" >"$2/claim.starts" 2>/dev/null
-	# 9>&-: the session must not hold the loop's lock.
-	# S33: a role-dispatching session of a routed start names its unit folder and the run's roles.py (role_env; rk is set only under route_on)
-	role_env "$2" "$rk"
 	quota_context_record "$2" "$lprof"
-	job=(env ${lprof:+SCHED_PROFILE=$lprof} "${rl[@]}" SCHED_UNITS=$units SCHED_MODEL_ROLE=$mrole NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$1" "$2" "$3")
 	if [ -n "$replacement" ]; then
-		# Publish from a child whose argv already names run-session.sh. A failed
-		# rename cannot start the harness, and EOF tells the parent to give back the turn.
-		if ! read -r pid < <(exec bash -c '
-			echo "$$" >"$1" && mv -fT "$1" "$2/session.pid" && echo "$$" || exit 1
-			shift 2
-			exec "$@" >&3 3>&-
-		' bash "$nt_pending" "$2" "${job[@]}" </dev/null 9>&- 3>&"$outfd" 2>&"$errfd" {outfd}>&- {errfd}>&-); then
-			exec {outfd}>&- {errfd}>&-
-			say "could not publish session pid for ${2##*/}"
+		# Only the loop can commit the launch. Closing the pipe without a word aborts it.
+		if ! (echo start >&"$gate"); then
+			exec {gate}>&- {outfd}>&- {errfd}>&-
+			rm -f "$2/session.pid"
+			say "could not start session for ${2##*/}"
 			if [ -n "$lprof" ]; then rm -f "$2/profile" "$2/route.json"; cap_release "$2" "$lprof"; fi
 			return 1
 		fi
+		exec {gate}>&-
 	else
 		"${job[@]}" </dev/null 9>&- >&"$outfd" 2>&"$errfd" {outfd}>&- {errfd}>&- &
 		pid=$!
@@ -4055,7 +4102,7 @@ nt_took() {
 }
 # nt_slot <ID> <candidate> <what>: the start has passed launch's checks. Pause once, then compete for the freed slot.
 nt_slot() {
-	local trc
+	local trc dir=${nt_pending%/*} lock=$root/state/capacities.lock
 	nt_pause "$@" || return 1
 	# The session has stopped. Keep its PID file through the machine count so
 	# turn.py can distinguish its recent start from a still-pending grant.
@@ -4067,6 +4114,25 @@ nt_slot() {
 		say "$saw; $1: priority start: turn.py took failed ($(printf '%s' "$ntout" | tr '\n' ' ')); nothing started, it keeps waiting"; return 1
 	fi
 	nt_turn=1
+	[ -n "$lprof" ] || lock=/dev/null   # no pool claim without profiles or routing
+	# Take the ledger lock while the claim's owner is still alive. The waiting
+	# child inherits it until exec, so orphan cleanup cannot race the PID rename.
+	# If the loop dies, mv closes the last writer of the pipe when it finishes.
+	# Restore the staged name on EOF so capacity.py can reclaim the reservation.
+	{
+		{ [ -z "$lprof" ] || flock -w 60 7; } &&
+		exec {gate}> >(exec bash -c '
+			if ! read -r start; then
+				if [ -f "$2/session.pid" ] && read -r p <"$2/session.pid" && [ "$p" = "$$" ]; then
+					mv -fT "$2/session.pid" "$1"
+				fi
+				exit 1
+			fi
+			shift 2
+			exec "$@" </dev/null 7>&- 9>&-
+		' bash "$nt_pending" "$dir" "${job[@]}" >&"$outfd" 2>&"$errfd" {outfd}>&- {errfd}>&-) &&
+		pid=$! && echo "$pid" >"$nt_pending" && mv -fT "$nt_pending" "$dir/session.pid"
+	} 7>>"$lock" || { say "could not publish session pid for $1"; return 1; }
 }
 # nt_start <ID> <name> <saw> <kind> <what>: return 1 if there is no candidate, otherwise handle the start or its wait.
 nt_start() {
