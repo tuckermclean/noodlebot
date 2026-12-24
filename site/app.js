@@ -2,7 +2,10 @@
 // Importable without a DOM: `document` is touched only in mount().
 import { createPoller } from './poll.js';
 import { parseViewState, buildHash } from './explorer/view.js';
-import { escapeHtml, renderRepos, renderThrottle, renderActivity, renderRepo, page, shell } from './views.js';
+import {
+  escapeHtml, renderRepos, renderThrottle, renderActivity, renderRepo, renderModels, statsRows, modelsRange, modelsHash,
+  isDay, page, shell,
+} from './views.js';
 
 export function resolveGist({ search, config }) {
   const q = new URLSearchParams(search || '').get('gist');
@@ -16,6 +19,12 @@ export function parseRoute(hash) {
   const [path, query = ''] = h.replace(/^#/, '').split('?');
   if (path === '' || path === '/') return { name: 'repos' };
   if (path === '/throttle') return { name: 'throttle' };
+  if (path === '/models') {
+    const q = new URLSearchParams(query);
+    const route = { name: 'models' };
+    for (const k of ['repo', 'from', 'to']) if (q.get(k)) route[k] = q.get(k);
+    return route;
+  }
   if (path === '/activity') {
     const repo = new URLSearchParams(query).get('repo');
     return repo ? { name: 'activity', repo } : { name: 'activity' };
@@ -80,11 +89,11 @@ export function createApp({ location, fetch, now, hidden }) {
       const view = route.name === 'not-found' ? 'not-found' : route.name;
       return shell(view, { stale: true, notice }, `<p>${st.status === 'schema' ? '' : `No data yet${msg}.`}</p>`);
     }
-    const ctx = { now: now(), lastSuccess: st.lastSuccess, prev: app.prev, changedAt: app.changedAt, repo: route.repo, view: parseViewState(location.hash), notice, ...(app.sort || {}) };
+    const ctx = { now: now(), lastSuccess: st.lastSuccess, prev: app.prev, changedAt: app.changedAt, repo: route.repo, query: route, view: parseViewState(location.hash), notice, ...(app.sort || {}) };
     if (route.name === 'not-found') {
       return page('not-found', st.data, ctx, `<p>No such page: ${escapeHtml(location.hash)}</p>`);
     }
-    const view = { repos: renderRepos, throttle: renderThrottle, activity: renderActivity, repo: renderRepo }[route.name];
+    const view = { repos: renderRepos, throttle: renderThrottle, activity: renderActivity, repo: renderRepo, models: renderModels }[route.name];
     return view(st.data, ctx);
   };
 
@@ -130,6 +139,27 @@ export function mount(doc = document, win = window) {
     clearSelection();
   });
   doc.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') clearSelection(); });
+  // a date of the Models & attempts view (W07): its day goes into the route's query; the other end of the range moves
+  // with it when the range would otherwise be empty
+  root.addEventListener('change', (ev) => {
+    const t = ev.target;
+    const input = t && t.closest && t.closest('input[type="date"]');
+    const route = parseRoute(win.location.hash);
+    const rows = statsRows(app.poller && app.poller.state.data && app.poller.state.data.files['stats.json']);
+    if (!input || route.name !== 'models' || !rows.length || !isDay(input.value)) return;
+    let { from, to } = modelsRange(rows, route, Date.now());
+    if (input.name === 'from') {
+      from = input.value;
+      if (from > to) to = from;
+    } else if (input.name === 'to') {
+      to = input.value;
+      if (to < from) from = to;
+    } else {
+      return;
+    }
+    win.location.hash = modelsHash(route.repo, from, to);
+    draw();
+  });
   win.addEventListener('hashchange', draw);
   doc.addEventListener('visibilitychange', async () => { await app.tick(); draw(); });
   draw();
