@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | T06 | none | M |
+| now | T06 | W08 | M |
 
 **Owns:** in `scheduler/capacity.py`, the monthly budget (reading `~/.config/noodlebot/budget`, the month's spend kept
 per calendar month in UTC in `capacities.json`, and the admission check across every metered profile); in
