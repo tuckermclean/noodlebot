@@ -1,6 +1,9 @@
 #!/bin/sh
 # A fake `codex` for the S25 tests (scheduler/harness-s25.test.sh); see README.md in this folder.
 case ${1:-} in
+app-server)
+	exec python3 -I "$(dirname "$(readlink -f "$0")")/../../S45/app-server.py" "$@"
+	;;
 login)
 	m=$(cat "${CODEX_HOME:-/nonexistent}/fake-login" 2>/dev/null) || m=
 	case $m in

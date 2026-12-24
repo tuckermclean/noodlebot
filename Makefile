@@ -18,6 +18,7 @@ TESTS = \
 	scheduler/report-review.test.sh \
 	scheduler/report-regress.test.sh \
 	scheduler/report-g03.test.sh \
+	scheduler/report-c04.test.sh \
 	scheduler/loop-g03-skills.test.sh \
 	scheduler/report-g02.test.sh \
 	scheduler/report-queue.test.sh \
@@ -332,6 +333,7 @@ TESTS = \
 	scheduler/harness-s16.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
+	scheduler/attempt_stats.test.sh \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
@@ -431,7 +433,8 @@ TESTS = \
 	scheduler/loop-independence-preserve.test.sh \
 	scheduler/loop-d32-deferral.test.sh \
 	container/entrypoint.test.sh \
-	container/container.test.sh
+	container/container.test.sh \
+	scheduler/loop-s45.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)
