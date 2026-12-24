@@ -18,6 +18,7 @@ TESTS = \
 	scheduler/report-review.test.sh \
 	scheduler/report-regress.test.sh \
 	scheduler/report-g03.test.sh \
+	scheduler/report-c04.test.sh \
 	scheduler/loop-g03-skills.test.sh \
 	scheduler/report-g02.test.sh \
 	scheduler/report-queue.test.sh \
@@ -332,6 +333,7 @@ TESTS = \
 	scheduler/harness-s16.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
+	scheduler/attempt_stats.test.sh \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
