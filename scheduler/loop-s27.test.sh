@@ -24,18 +24,23 @@ skipped() { t6logn "$(t6st "$1" "$2")" "($3.*small-model start|small-model start
 NOW=$(date +%s)
 R5=$((NOW + 4 * 3600))   # the five-hour reset of every reading (four hours away)
 RC=$(t6root c) RA=$(t6root a) RB=$(t6root b)
-# The profile at 95% of its five-hour window is projected past the 90% limit: a soft hold; the reading is an hour old (the default
-# USAGE_PROBE_AGE is 900 s). Three worlds, one root each (one probe in all per USAGE_PROBE_EVERY across the machine of a root).
+# Both 95% and 80% with four hours remaining project past 90%. Cases C and A use an hour-old reading and the default
+# probe age. Case B gives the new quota reading time to age past its shorter probe threshold.
 t6profile s27c HARNESS=fake
 t6profile s27a HARNESS=fake
 printf '%s\n' HARNESS=codex >"$HOME/.config/noodlebot/profiles/s27b"   # a codex profile of a subscription login: no AUTH, no TOKEN_FILE
 t6reading "$RC" zu/node/S1 s27c 0.95 "$R5" allowed 3600
 t6reading "$RA" zu/node/S1 s27a 0.95 "$R5" allowed 3600
-t6reading "$RB" zu/node/S1 s27b 0.95 "$R5" allowed 3600
+t6reading "$RB" zu/node/S1 s27b 0.80 "$R5" allowed 3600
+# Case B needs a usable read below actual reserve but above projected reserve.
+mkdir -p "$T06/s45-bin" "$T06/s45-login" || exit 1
+ln -s "$src/testdata/harness/codex/codex" "$T06/s45-bin/codex" || exit 1
+printf 'chatgpt\n' >"$T06/s45-login/fake-login"
 
 t6loop "$RC" ctl SCHED_PROFILES=s27c
 t6loop "$RA" nosm SCHED_PROFILES=s27a FAKE_HARNESS_SMALL=0
-t6loop "$RB" cdx SCHED_PROFILES=s27b
+t6loop "$RB" cdx SCHED_PROFILES=s27b S45_PERCENT=80 S45_RESET_IN=14460 USAGE_PROBE_AGE=1 \
+	"PATH=$T06/s45-bin:$bin06:$PATH" "CODEX_HOME=$T06/s45-login"
 DL=$(($(date +%s) + 20))
 
 control_probes() { ge_probes ctl 1 && [ "$(probed_lines "$RC" ctl)" -ge 1 ]; }   # the control: the same hold, a harness with the small start: a probe

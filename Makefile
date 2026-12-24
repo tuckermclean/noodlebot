@@ -431,7 +431,8 @@ TESTS = \
 	scheduler/loop-independence-preserve.test.sh \
 	scheduler/loop-d32-deferral.test.sh \
 	container/entrypoint.test.sh \
-	container/container.test.sh
+	container/container.test.sh \
+	scheduler/loop-s45.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)
