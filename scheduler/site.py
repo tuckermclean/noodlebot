@@ -55,7 +55,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 import harness   # the one interface to the agent harness (S08)
 import forge   # the one interface to the code forge (G04)
-import attempt_stats   # C04's figures: stats.json's counters are built with its formulas (W07)
 URL = re.compile(r"https?://[^\s<>\"')\]]+")
 PATH = re.compile(r"(?<![\w.~-])/[\w.@+-]+(?:/[\w.@+-]*)+")
 TOKEN = re.compile(r"(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-ant-)[\w-]*")
@@ -648,6 +647,7 @@ STATS_DAYS = 90  # the local days of stats.json, today included
 def stats_row(repo, day, role, model, f):
     """One repository's counters of one role and model on one local day, from C04's Figures f (attempt_stats.py).
     Only counts and the model name go in; the model name is the one string a ledger gives, filtered and cut."""
+    import attempt_stats
     if role == "implementer":
         attempts = {str(n): {"total": f.total[n], "green": f.green[n]} for n in attempt_stats.ATTEMPTS}
         fail = {"total": f.attempts, **{r: f.fail[r] for r in attempt_stats.FAIL_REASONS}}
@@ -669,6 +669,7 @@ def stats_file(root, repos, published, now):
     per role and model. The formulas are attempt_stats' (count_repo), run for one day at a time over the parsed ledger,
     so the days add up to its figures over any range. None when no public ledger has a line. The ledgers are read as
     attempt_stats.stats() reads them (links, ownership, unreadable files)."""
+    import attempt_stats   # here, not at the top: without it only stats.json is missing, and publish still runs
     snapshots, owners, unreadable = attempt_stats.open_ledgers(
         {r: attempt_stats.ledger_path(root, r) for r in repos}, set(published))
     today = datetime.datetime.fromtimestamp(now).date()
