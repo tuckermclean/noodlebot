@@ -36,7 +36,7 @@ function server(stats) {
   return { clk, fetch: fakeFetch(() => ({ status: 200, body }), clk) };
 }
 
-async function page(hash, stats = STATS) {
+async function page(hash, stats) {
   const { createApp } = await import('../app.js');
   const { clk, fetch } = server(stats);
   const location = { search: '?gist=g1', hash };
@@ -45,7 +45,7 @@ async function page(hash, stats = STATS) {
   return { app, location };
 }
 
-const render = async (hash, stats) => (await page(hash, stats)).app.render();
+const render = async (hash, ...args) => (await page(hash, args.length ? args[0] : STATS)).app.render();
 
 const tableOf = (html, role) => all(parse(html), (e) => e.tag === 'table' && e.attrs['data-role'] === role)[0];
 function cell(html, model, figure) {
