@@ -248,3 +248,32 @@ for (const commit of ['focusout', 'Enter']) {
     }
   });
 }
+
+const range = (html) => [dateInput(html, 'from')?.attrs.value, dateInput(html, 'to')?.attrs.value];
+
+// The page's clock is a UTC day behind the newest published day (the publisher's local day is ahead of UTC).
+test('W07-AC-4 with no to in the query the range ends on the newest published day, not the browser UTC date', async () => {
+  const { createApp } = await import('../app.js');
+  const { fetch, clk } = server(STATS);
+  clk.advance(Date.UTC(2026, 10, 18, 23, 30, 0) - NOW);
+  const app = createApp({ location: { search: '?gist=g1', hash: '#/models' }, fetch, now: clk.now, hidden: clk.hidden });
+  await app.start();
+  const html = app.render();
+  assert.deepEqual(range(html), ['2026-11-13', '2026-11-19']);
+  figures(html, LAST_7_ALL_REPOS);
+});
+
+// Published days from 2026-09-30 to 2026-12-01, so a nonexistent date in October or November lies between them.
+const WIDE = { ...STATS, rows: [...STATS.rows, { ...STATS.rows[0], day: '2026-09-30' }, { ...STATS.rows[0], day: '2026-12-01' }] };
+for (const [query_, want] of [
+  ['to=2026-10-99', ['2026-11-25', '2026-12-01']],
+  ['to=2026-11-99', ['2026-11-25', '2026-12-01']],
+  ['to=2026-11-31', ['2026-11-25', '2026-12-01']],
+  ['from=2026-10-99&to=2026-11-19', ['2026-11-13', '2026-11-19']],
+]) {
+  test(`W07-AC-4 a date that does not exist is ignored: ${query_}`, async () => {
+    let html;
+    await assert.doesNotReject(async () => { html = await render(`#/models?${query_}`, WIDE); });
+    assert.deepEqual(range(html), want);
+  });
+}
