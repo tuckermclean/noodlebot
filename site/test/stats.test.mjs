@@ -188,3 +188,63 @@ test('W07-AC-5 the repositories, throttle and activity views render the same wit
     for (const stats of [{ rows: [] }, STATS]) assert.equal(await render(hash, stats), without, hash);
   }
 });
+
+// A date typed on the keyboard changes the input's value after each segment's keystroke. Events sent, to the listeners
+// on #app and the document alike: per keystroke `keydown`, `input`, `change`; then the interval callback with the clock
+// moved on; then `focusout`, or a `keydown` with key 'Enter'.
+for (const commit of ['focusout', 'Enter']) {
+  test(`W07-AC-4 typing a date in the view keeps the input until ${commit}`, async () => {
+    const { mount } = await import('../app.js');
+    const { clk, fetch } = server(STATS);
+    const listeners = [];
+    const listen = (type, fn) => listeners.push([type, fn]);
+    let html = '', writes = 0, timer;
+    const root = {
+      get innerHTML() { return html; }, set innerHTML(v) { html = v; writes += 1; },
+      addEventListener: listen, querySelector: () => null,
+    };
+    const doc = { hidden: false, activeElement: null, getElementById: () => root, addEventListener: listen };
+    const start = '#/models?repo=acme/alpha';
+    const location = { search: '?gist=g1', hash: start };
+    const win = { location, fetch, addEventListener: listen, setInterval: (fn) => { timer = fn; return 0; } };
+    const realNow = Date.now;
+    Date.now = clk.now;
+    try {
+      const app = mount(doc, win);
+      await new Promise((r) => setTimeout(r, 20));
+      const attrs = { type: 'date', name: 'from', value: '2026-11-13' };
+      const target = { ...attrs, tagName: 'INPUT', getAttribute: (n) => attrs[n] ?? null };
+      target.closest = (sel) => (/input|name|date/.test(sel) ? target : null);
+      target.matches = (sel) => target.closest(sel) === target;
+      const send = async (type, more = {}) => {
+        for (const [t, fn] of listeners) if (t === type) await fn({ type, target, preventDefault: () => {}, ...more });
+      };
+      doc.activeElement = target;
+      const before = writes;
+      for (const [key, value] of [['1', '2026-11-01'], ['1', '2026-11-11']]) { // day 11, one digit at a time
+        await send('keydown', { key });
+        target.value = value;
+        await send('input');
+        await send('change');
+        assert.equal(location.hash, start, `typed ${value}: the route stays while typing`);
+        assert.equal(writes, before, `typed ${value}: the view is not rewritten`);
+      }
+      clk.advance(5 * 60 * 1000);
+      await timer();
+      assert.notEqual(app.render(), html, 'the clock moved on enough to change the page');
+      assert.equal(writes, before, 'the periodic redraw leaves #app alone while typing');
+      if (commit === 'Enter') {
+        await send('keydown', { key: 'Enter' });
+      } else {
+        doc.activeElement = null;
+        await send('focusout', { relatedTarget: null });
+      }
+      const q = query(location.hash);
+      assert.deepEqual([q.get('from'), q.get('repo')], ['2026-11-11', 'acme/alpha'], `${commit} writes the typed date`);
+      await send('hashchange');
+      assert.equal(dateInput(html, 'from')?.attrs.value, '2026-11-11', `${commit}: the view shows the typed date`);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+}
