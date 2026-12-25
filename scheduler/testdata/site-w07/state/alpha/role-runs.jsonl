@@ -1,0 +1,18 @@
+{"kind": "run", "node": "N00", "slice": 1, "attempt": 1, "role": "implementer", "model": "haiku", "outcome": "green", "started": "2026-08-01T10:00:00Z", "review": null, "label": "LABEL-SECRET-N00-1", "session": "SESSION-ID-N00-1-1"}
+{"kind": "slice", "node": "N00", "slice": 1, "outcome": "passed", "cost_usd": 9.0, "passed_at": 1}
+{"kind": "run", "node": "N01", "slice": 1, "attempt": 1, "role": "tester", "model": "sonnet", "outcome": "red_ok", "started": "2026-11-10T08:00:00Z", "review": null, "label": "LABEL-SECRET-N01-1", "session": "SESSION-ID-N01-1-1"}
+{"kind": "run", "node": "N01", "slice": 1, "attempt": 1, "role": "implementer", "model": "haiku", "outcome": "gate_failed", "started": "2026-11-10T09:00:00Z", "review": null, "label": "LABEL-SECRET-N01-1", "session": "SESSION-ID-N01-1-1"}
+{"kind": "run", "node": "N01", "slice": 1, "attempt": 2, "role": "implementer", "model": "haiku", "outcome": "green", "started": "2026-11-10T10:00:00Z", "review": null, "label": "LABEL-SECRET-N01-2", "session": "SESSION-ID-N01-1-2"}
+{"kind": "run", "node": "N01", "slice": 1, "attempt": 2, "role": "reviewer", "model": "opus", "outcome": "approve", "started": "2026-11-10T11:00:00Z", "review": "slice", "label": "LABEL-SECRET-N01-2", "session": "SESSION-ID-N01-1-2"}
+{"kind": "slice", "node": "N01", "slice": 1, "outcome": "passed", "cost_usd": 0.5, "passed_at": 2}
+{"kind": "run", "node": "N01", "slice": 2, "attempt": 1, "role": "implementer", "model": "haiku", "outcome": "review_rejected", "started": "2026-11-10T23:30:00Z", "review": null, "label": "LABEL-SECRET-N01-1", "session": "SESSION-ID-N01-2-1"}
+{"kind": "run", "node": "N01", "slice": 2, "attempt": 1, "role": "reviewer", "model": "opus", "outcome": "request_changes", "started": "2026-11-11T08:00:00Z", "review": "slice", "label": "LABEL-SECRET-N01-1", "session": "SESSION-ID-N01-2-1"}
+{"kind": "run", "node": "N01", "slice": 2, "attempt": 2, "role": "implementer", "model": "haiku", "outcome": "abandoned", "started": "2026-11-11T09:00:00Z", "review": null, "label": "LABEL-SECRET-N01-2", "session": "SESSION-ID-N01-2-2"}
+{"kind": "run", "node": "N01", "slice": 2, "attempt": 3, "role": "implementer", "model": "sonnet", "outcome": "gate_failed", "started": "2026-11-12T08:00:00Z", "review": null, "label": "LABEL-SECRET-N01-3", "session": "SESSION-ID-N01-2-3"}
+{"kind": "run", "node": "N01", "slice": 2, "attempt": 4, "role": "implementer", "model": "opus", "outcome": "green", "started": "2026-11-12T09:00:00Z", "review": null, "label": "LABEL-SECRET-N01-4", "session": "SESSION-ID-N01-2-4"}
+{"kind": "slice", "node": "N01", "slice": 2, "outcome": "passed", "cost_usd": null, "passed_at": 4}
+{"kind": "run", "node": "N02", "slice": 1, "attempt": 1, "role": "implementer", "model": "sonnet", "outcome": "green", "started": "2026-11-14T09:00:00Z", "review": null, "label": "LABEL-SECRET-N02-1", "session": "SESSION-ID-N02-1-1"}
+{"kind": "run", "node": "N02", "slice": 1, "attempt": 1, "role": "reviewer", "model": "opus", "outcome": "approve", "started": "2026-11-14T10:00:00Z", "review": "slice", "label": "LABEL-SECRET-N02-1", "session": "SESSION-ID-N02-1-1"}
+{"kind": "slice", "node": "N02", "slice": 1, "outcome": "passed", "cost_usd": 1.5, "passed_at": 1}
+{"kind": "run", "node": "N02", "slice": 2, "attempt": 1, "role": "implementer", "model": "sonnet", "outcome": "gate_failed", "started": "2026-11-18T09:00:00Z", "review": null, "label": "LABEL-SECRET-N02-1", "session": "SESSION-ID-N02-2-1"}
+{"kind": "slice", "node": "N02", "slice": 2, "outcome": "stopped", "cost_usd": null}
