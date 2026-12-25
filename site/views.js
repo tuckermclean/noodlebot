@@ -245,8 +245,13 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ATTEMPTS = ['1', '2', '3', '4'];
 const NONE = '<span class="none">—</span>'; // a count of 0 shows a dash, never 0%
-export const isDay = (v) => typeof v === 'string' && DAY.test(v);
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+// a YYYY-MM-DD date that exists: Date.parse gives NaN for some of the others (11-99) and may roll others over (11-31)
+export const isDay = (v) => {
+  if (typeof v !== 'string' || !DAY.test(v)) return false;
+  const ms = Date.parse(`${v}T00:00:00Z`);
+  return Number.isFinite(ms) && dayOf(ms) === v;
+};
 const shiftDay = (day, n) => dayOf(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS);
 const num = (v) => (Number.isFinite(v) ? v : 0);
 
@@ -256,13 +261,14 @@ export function statsRows(stats) {
 }
 
 // The range the view shows: from and to (YYYY-MM-DD, both ends included) from the query, within the published days (the
-// first and last day of the rows) and turned round when from comes after to. The defaults: to today (the UTC date of the
-// page's clock) and from six days before it, each as far as the published days go.
-export function modelsRange(rows, query, nowMs) {
+// first and last day of the rows) and turned round when from comes after to. The defaults: to the newest published day
+// (never the browser's date: the days are the publisher's local days) and from six days before to, as far as the
+// published days go.
+export function modelsRange(rows, query) {
   const days = rows.map((r) => r.day).sort();
   const min = days[0], max = days[days.length - 1];
   const clamp = (d) => (d < min ? min : d > max ? max : d);
-  let to = clamp(isDay(query.to) ? query.to : dayOf(nowMs));
+  let to = isDay(query.to) ? clamp(query.to) : max;
   let from = clamp(isDay(query.from) ? query.from : shiftDay(to, -6));
   if (from > to) [from, to] = [to, from];
   return { min, max, from, to };
@@ -346,7 +352,7 @@ export function renderModels(data, ctx) {
   if (!rows.length) {
     return page('models', data, ctx, '<h1>Models &amp; attempts</h1><p>No data yet: the gist has no role-run counters (stats.json).</p>');
   }
-  const range = modelsRange(rows, ctx.query || {}, ctx.now);
+  const range = modelsRange(rows, ctx.query || {});
   const repos = [...new Set(rows.map((r) => r.repo))].sort();
   const repo = ctx.repo || null;
   const chosen = repo ? rows.filter((r) => r.repo === repo) : rows;

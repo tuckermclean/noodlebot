@@ -152,7 +152,7 @@ export function mount(doc = document, win = window) {
     const route = parseRoute(win.location.hash);
     const rows = statsRows(app.poller && app.poller.state.data && app.poller.state.data.files['stats.json']);
     if (route.name !== 'models' || !rows.length || !isDay(input.value)) return;
-    let { from, to } = modelsRange(rows, route, Date.now());
+    let { from, to } = modelsRange(rows, route);
     if (input.name === 'from') {
       from = input.value;
       if (from > to) to = from;
