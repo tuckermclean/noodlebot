@@ -108,13 +108,20 @@ export function mount(doc = document, win = window) {
     location: win.location, fetch: (u, i) => win.fetch(u, i), now: () => Date.now(), hidden: () => doc.hidden,
   });
   let last = null;
+  // a date of the Models & attempts view being typed (W07): until it is committed, nothing rewrites #app
+  let typing = null, byKey = false;
+  const dateOf = (t) => t && t.closest && t.closest('input[type="date"]');
   const draw = () => {
+    if (typing) return;
     const html = app.render();
     if (html === last) return;
     last = html;
     const old = root.querySelector && root.querySelector('.explorer-scroll');
     const left = old ? old.scrollLeft : 0, top = old ? old.scrollTop : 0;
+    const focused = dateOf(doc.activeElement);
     root.innerHTML = html;
+    const date = focused && root.querySelector && root.querySelector(`input[type="date"][name="${focused.getAttribute('name')}"]`);
+    if (date) date.focus();
     const cur = old && root.querySelector('.explorer-scroll');
     if (cur) { cur.scrollLeft = left; cur.scrollTop = top; }
   };
@@ -141,12 +148,10 @@ export function mount(doc = document, win = window) {
   doc.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') clearSelection(); });
   // a date of the Models & attempts view (W07): its day goes into the route's query; the other end of the range moves
   // with it when the range would otherwise be empty
-  root.addEventListener('change', (ev) => {
-    const t = ev.target;
-    const input = t && t.closest && t.closest('input[type="date"]');
+  const setDate = (input) => {
     const route = parseRoute(win.location.hash);
     const rows = statsRows(app.poller && app.poller.state.data && app.poller.state.data.files['stats.json']);
-    if (!input || route.name !== 'models' || !rows.length || !isDay(input.value)) return;
+    if (route.name !== 'models' || !rows.length || !isDay(input.value)) return;
     let { from, to } = modelsRange(rows, route, Date.now());
     if (input.name === 'from') {
       from = input.value;
@@ -158,9 +163,32 @@ export function mount(doc = document, win = window) {
       return;
     }
     win.location.hash = modelsHash(route.repo, from, to);
+  };
+  // a typed date changes at each keystroke, so it is committed on Enter or when the input loses the focus
+  const commit = () => {
+    const input = typing;
+    typing = null;
+    last = null; // the next draw rewrites the view, also over a date that was not usable
+    setDate(input);
+  };
+  root.addEventListener('keydown', (ev) => {
+    const input = dateOf(ev.target);
+    if (!input) return;
+    if (ev.key === 'Enter' && typing === input) commit();
+    byKey = !ev.altKey && /^([0-9]|ArrowUp|ArrowDown|PageUp|PageDown|Home|End|Backspace|Delete)$/.test(ev.key);
+    if (byKey) typing = input;
+  });
+  root.addEventListener('pointerdown', () => { byKey = false; });
+  root.addEventListener('focusout', (ev) => { if (typing && ev.target === typing) commit(); });
+  // any other change (the calendar picker) is committed at once
+  root.addEventListener('change', (ev) => {
+    const input = dateOf(ev.target);
+    if (!input || (byKey && input === typing)) return;
+    typing = null;
+    setDate(input);
     draw();
   });
-  win.addEventListener('hashchange', draw);
+  win.addEventListener('hashchange', () => { typing = null; draw(); });
   doc.addEventListener('visibilitychange', async () => { await app.tick(); draw(); });
   draw();
   app.start().then(draw);
