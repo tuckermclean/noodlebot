@@ -89,7 +89,7 @@ its own and its `start` is kept by a rebuild too.
 
 ### Claude usage readings (S57)
 
-The source of a Claude usage reading is the `rate_limit_event` line in the session log. Its windows are in `rate_limit_info.unifiedWindows`: one entry for each window (`five_hour`, `seven_day`), with `utilization` and `resetsAt`. The reading is observed at the line's `written_at`, because the current format has no `timestamp`. Only Anthropic-served sessions emit these events. The sessions seen on the `deepseek` profile, which sets a `BASE_URL`, emitted none; whether other non-Anthropic endpoints emit them is unverified. While all work runs on such a profile, the readings age and then expire, and both status views say there is no current reading. No probe or replacement source is needed.
+The source of a Claude usage reading is the `rate_limit_event` line in the session log. Its windows are in `rate_limit_info.unifiedWindows`: one entry for each window (`five_hour`, `seven_day`), with `utilization` and `resetsAt`. The reading is observed at the line's `written_at`, because the current format has no `timestamp`. In the recorded sessions, only Anthropic-served ones emitted these events. The sessions seen on the `deepseek` profile, which sets a `BASE_URL`, emitted none; whether other non-Anthropic endpoints emit them is unverified. While all work runs on such a profile, the readings age and then expire, and both status views say there is no current reading. No probe or replacement source is needed.
 
 ### `small-start` and `small` (S09)
 

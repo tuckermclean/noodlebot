@@ -829,7 +829,8 @@ def no_reading_text(w, t, when):
 def is_claude_pool(name, r=None):
     """Whether profile NAME is a Claude pool (S57-AC-3): the built-in anthropic always; otherwise not a Codex profile (its
     capacity record has no quota_applies, and it is not capacity.codex_harness: the built-in codex or a file whose HARNESS
-    is codex) and whose profile file sets no BASE_URL (capacity.profile_keys, read through harness as capacity reads it)."""
+    is codex) and whose profile file sets no BASE_URL (capacity.profile_keys, read through harness as capacity reads it),
+    an empty BASE_URL counting as unset, as the backend reads it."""
     if name == "anthropic":
         return True
     if not isinstance(r, dict) or r.get("quota_applies"):
@@ -840,7 +841,7 @@ def is_claude_pool(name, r=None):
         keys = harness._profile_settings(name) if harness is not None else {}
     except Exception:
         keys = {}
-    return name != "codex" and keys.get("HARNESS") != "codex" and "BASE_URL" not in keys
+    return name != "codex" and keys.get("HARNESS") != "codex" and not keys.get("BASE_URL")
 
 
 def profile_record(state, name):
