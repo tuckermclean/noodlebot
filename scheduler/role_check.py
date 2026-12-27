@@ -67,6 +67,7 @@ Run it as python3 -I role_check.py.
 """
 import argparse
 import base64
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -78,7 +79,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 COMPLETE = "complete"
 RECORD = "record.json"
@@ -652,6 +653,7 @@ def restore(wt, d):
     no git command: the failure is named, exit 1. A path that cannot be removed does not stop the rest: the failures are named,
     exit 1."""
     rec = load(d)
+    open_up_tree(wt)  # before anything is listed or removed
     try:
         put_back_dotgit(wt, rec, d)  # before any git command: from here on git reads the worktree's own .git
     except (Failure, OSError) as e:
@@ -683,7 +685,7 @@ def restore(wt, d):
                 mtime = rec["ignored"][path][1]
                 if not note_matches(wt, path, data) or os.lstat(os.path.join(wt, path)).st_mtime_ns != mtime:
                     parts = note_parts(path)
-                    clear_note_place(wt, parts, parents=True)
+                    clear_note_place(wt, parts)
                     write_relative(wt, parts, data, mode, replace_link=True, mtime_ns=mtime)
             except (Failure, OSError, ValueError) as e:
                 failed.append(f"{path}: {e}")
@@ -761,68 +763,91 @@ def read_relative(root, parts):
         os.close(parent)
 
 
-def folder_tree_only(parent, name):
-    """True when name, in the folder parent (a directory fd), is a folder that holds nothing but folders, all the way down.
-    Each folder is opened without following a link and without blocking, so a file, a link or a FIFO is no folder, and none
-    is opened."""
+def open_up(name, dir_fd=None):
+    """Gives the owner read, write and search on the folder name (in the folder dir_fd) where a session took them away. The
+    folder is opened as a path only, without following a link, and changed through that descriptor, so nothing else is."""
+    fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    except OSError:
-        return False
-    try:
-        return all(folder_tree_only(fd, entry) for entry in os.listdir(fd))
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if mode & stat.S_IRWXU != stat.S_IRWXU:
+            os.chmod("/proc/self/fd/%d" % fd, mode | stat.S_IRWXU)
     finally:
         os.close(fd)
 
 
+def open_up_tree(wt):
+    """open_up on every folder of the worktree, the root's own .git apart, each before it is listed, so that the restore
+    sees and can remove what a session left in them. A folder that cannot be changed is left for the restore to name."""
+    with suppress(OSError):
+        open_up(wt)
+    for root, dirs, _files in os.walk(wt):
+        if root == wt and ".git" in dirs:
+            dirs.remove(".git")
+        for name in dirs:
+            path = os.path.join(root, name)
+            if not os.path.islink(path):
+                with suppress(OSError):
+                    open_up(path)
+
+
 def remove_folder_tree(parent, name):
-    """Removes the folder name, in the folder parent (a directory fd), and the folders in it, bottom-up: each folder is
-    opened without following a link and removed by rmdir relative to its parent's fd. Only for a tree that folder_tree_only
-    has passed."""
+    """Removes the folder name, in the folder parent (a directory fd), and what stands in it, bottom-up: folders, and the
+    FIFOs, sockets and links in them, which are unlinked, never opened or followed. A regular file is never removed: it is a
+    Failure. An empty folder goes by rmdir, whatever its permissions."""
+    try:
+        os.rmdir(name, dir_fd=parent)
+        return
+    except OSError as e:
+        if e.errno != errno.ENOTEMPTY:
+            raise
+    open_up(name, parent)
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     try:
         for entry in os.listdir(fd):
-            remove_folder_tree(fd, entry)
+            st = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                remove_folder_tree(fd, entry)
+            elif stat.S_ISREG(st.st_mode):
+                raise Failure("a folder that holds a file stands where the note is: the file is not removed")
+            else:
+                os.unlink(entry, dir_fd=fd)
     finally:
         os.close(fd)
     os.rmdir(name, dir_fd=parent)
 
 
-def clear_note_place(root, parts, parents=False):
-    """Clears what stands in place of the note at parts, below root, before the note is written there (S48: restore and the
-    publication both call it). The note's own place: an empty folder tree, nested ones too, is removed; a tree that holds
-    anything but folders is refused, never removed. A FIFO, a socket or another entry that is neither a folder, a regular file
-    nor a link is unlinked, never opened. A regular file and a link are left to the write, which replaces a regular file
-    atomically and a link only where it may. With parents (restore of a snapshot-backed note), a folder above the note that
-    stands as something other than a folder is unlinked, a file the role made there included, and the walk stops: the write
-    makes the folders again. A link above the note is refused and never followed."""
-    fd = open_root(root)
+def clear_note_place(root, parts):
+    """Clears what stands in the way of the note at parts, below root, before the note is written there (S48: restore and the
+    publication both call it). The folders above the note, and the root, get their owner's permissions back. A FIFO, a
+    socket or another entry that is neither a folder, a regular file nor a link is unlinked, never opened, at the note's place
+    or above it. A folder at the note's place is removed by remove_folder_tree. A regular file or a link above the note is
+    refused; at the note's place they are left to the write, which replaces a regular file atomically and a link only where
+    it may."""
     try:
-        for part in parts[:-1]:
+        open_up(root)
+        fd = open_root(root)
+    except OSError as e:
+        raise Failure("cannot clear the place of %s: %s" % ("/".join(parts), e.strerror or e))
+    try:
+        for n, part in enumerate(parts):
             try:
                 st = os.stat(part, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 return  # nothing stands there: the write makes the folders
+            leaf = n == len(parts) - 1
             if stat.S_ISDIR(st.st_mode):
+                if leaf:
+                    remove_folder_tree(fd, part)
+                    return
+                open_up(part, fd)
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 os.close(fd)
                 fd = child
-            elif parents and not stat.S_ISLNK(st.st_mode):
+            elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
                 os.unlink(part, dir_fd=fd)
                 return
-            else:
+            elif not leaf:
                 raise Failure("unsafe note path: %s" % part)
-        leaf = parts[-1]
-        try:
-            st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            return
-        if stat.S_ISDIR(st.st_mode):
-            if not folder_tree_only(fd, leaf):
-                raise Failure("a folder that holds something other than folders stands where the note is: it is not removed")
-            remove_folder_tree(fd, leaf)
-        elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
-            os.unlink(leaf, dir_fd=fd)
     except OSError as e:
         raise Failure("cannot clear the place of %s: %s" % ("/".join(parts), e.strerror or e))
     finally:
@@ -971,7 +996,7 @@ def publish_notes(wt, request):
         for path, encoded in store["notes"].items():
             try:
                 parts = note_parts(path)
-                clear_note_place(wt, parts)  # an empty folder tree or a FIFO in place of the note does not block its publication
+                clear_note_place(wt, parts)  # folders, FIFOs, sockets and lost permissions do not block its publication
                 # Replace a link at a formerly regular note without opening its target.
                 write_relative(wt, parts, base64.b64decode(encoded, validate=True), 0o666,
                                replace_link=path in (store["baseline"] or {}))
