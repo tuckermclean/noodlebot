@@ -1,0 +1,5 @@
+{"kind": "run", "node": "B01", "slice": 1, "attempt": 1, "role": "implementer", "model": "haiku", "outcome": "green", "started": "2026-11-17T09:00:00Z", "review": null, "label": "LABEL-SECRET-B01-1", "session": "SESSION-ID-B01-1-1"}
+{"kind": "slice", "node": "B01", "slice": 1, "outcome": "passed", "cost_usd": 0.2, "passed_at": 1}
+{"kind": "run", "node": "B01", "slice": 2, "attempt": 1, "role": "implementer", "model": "haiku", "outcome": "gate_failed", "started": "2026-11-19T08:00:00Z", "review": null, "label": "LABEL-SECRET-B01-1", "session": "SESSION-ID-B01-2-1"}
+{"kind": "run", "node": "B01", "slice": 2, "attempt": 2, "role": "implementer", "model": "haiku", "outcome": "green", "started": "2026-11-19T09:00:00Z", "review": null, "label": "LABEL-SECRET-B01-2", "session": "SESSION-ID-B01-2-2"}
+{"kind": "slice", "node": "B01", "slice": 2, "outcome": "passed", "cost_usd": 0.4, "passed_at": 2}
