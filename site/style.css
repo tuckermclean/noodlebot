@@ -102,6 +102,9 @@ ul { padding-left: var(--space-5); }
 .site-header nav a { text-decoration: none; padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill); color: var(--muted); }
 .site-header nav a:hover { background: var(--surface-2); color: var(--text); }
 .site-header nav a[aria-current="page"] { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.site-header .page-link { text-decoration: none; padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill); color: var(--muted); }
+.site-header .page-link:hover { background: var(--surface-2); color: var(--text); }
+.site-header .page-link[aria-current="page"] { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
 .pill { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-1) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface); font-size: var(--fs-sm); color: var(--muted); }
 .pill .dot { width: 0.55rem; height: 0.55rem; border-radius: var(--radius-round); background: var(--state-ready); }
 .pill[data-live="stale"] { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
@@ -206,6 +209,15 @@ svg [data-new="true"] .box { stroke: var(--accent); stroke-width: 3; }
   @keyframes new-fade { from { background-color: var(--selected); } to { background-color: transparent; } }
   @keyframes new-stroke { from { stroke-width: 6; } to { stroke-width: 3; } }
 }
+
+/* Models & attempts (W07): the range's dates, the notes, the figures (a dash is a count of 0) */
+.note { color: var(--muted); font-size: var(--fs-sm); }
+.range { margin: var(--space-2) 0; }
+.range label { margin-right: var(--space-3); }
+.range input[type="date"] { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-2); }
+.pct, .none { font-variant-numeric: tabular-nums; }
+.none { color: var(--muted); }
+td .count { margin: 0; }
 
 @media (max-width: 40rem) {
   #app { padding: 0 var(--space-3) var(--space-4); }

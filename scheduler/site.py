@@ -7,6 +7,8 @@ Writes to --out (replacing its contents), as sorted-key JSON without spaces:
   repo.<owner>.<name>.json  one per listed repository whose state/<name>/visibility holds "public"
   throttle.json             the plan's windows, the throttle line, the five-hour history
   activity.json             the last 100 status-log events, the triage issues, the deploy record
+  stats.json                the public repositories' role-run counters per local day, the last 90 days (W07); only
+                            when a public ledger has a line (scheduler/site-stats-schema.json names its keys and types)
 scheduler/site-schema.json names every key and type. Fields are chosen by name, never dumped; every
 string read from a file goes through text() (local paths and token-shaped strings removed), then the
 length cuts apply. A pr-open node has merge_ready and merge_why (report.json's merge record of its PR, its head and
@@ -34,6 +36,7 @@ warnings during a publish go to DIR/site/build.log; a fatal build error is the o
 """
 import argparse
 import collections
+import datetime
 import fcntl
 import glob
 import hashlib
@@ -494,7 +497,7 @@ def thin(samples, n=60):
     return [samples[round(k * (len(samples) - 1) / (n - 1))] for k in range(n)]
 
 
-def throttle_file(root, line):
+def throttle_file(root, line, now):
     usage = {}
     try:
         with open(os.path.join(root, "state", "usage.json"), encoding="utf-8") as f:
@@ -510,14 +513,25 @@ def throttle_file(root, line):
     for k in sorted(w) if isinstance(w, dict) else []:
         v = w[k]
         if isinstance(v, dict):
-            st = v.get("status")
-            wins.append({"name": text(str(k)), "utilization": num(v.get("utilization")), "resets_at": integ(v.get("resetsAt")),
-                         "status": cut(text(st), 60) if isinstance(st, str) else None})
+            reset = num(v.get("resetsAt"))
+            expired = reset is not None and reset <= now
+            st = None if expired else v.get("status")
+            try:
+                observed = integ(v.get("observed"))
+            except OverflowError:
+                observed = None
+            wins.append({"name": text(str(k)), "utilization": None if expired else num(v.get("utilization")),
+                         "resets_at": integ(reset), "status": cut(text(st), 60) if isinstance(st, str) else None,
+                         "observed_at": observed})
     samples = []
     sm = usage.get("samples5h")
-    for s in sm if isinstance(sm, list) else []:
-        if isinstance(s, list) and len(s) >= 2 and num(s[0]) is not None and num(s[1]) is not None:
-            samples.append({"t": int(s[0]), "u": s[1]})
+    five = w.get("five_hour") if isinstance(w, dict) else None
+    reset = num(five.get("resetsAt")) if isinstance(five, dict) else None
+    if reset is not None and reset > now and isinstance(sm, list):
+        for s in sm:
+            if isinstance(s, list) and len(s) >= 3 and num(s[0]) is not None and num(s[1]) is not None and \
+                    s[2] == reset and s[0] < reset and s[0] <= now:
+                samples.append({"t": int(s[0]), "u": s[1]})
     is_held, reason = False, None
     if line is not None:
         m = HOLD.match(line)
@@ -625,6 +639,61 @@ def finish_activity(root, events, deploys, tri, version):
                        "rejected": [text(r) for r in rej], "events": [e for _, e in dep]}}
 
 
+# ---- the stats file (W07)
+
+STATS_DAYS = 90  # the local days of stats.json, today included
+
+
+def stats_row(repo, day, role, model, f):
+    """One repository's counters of one role and model on one local day, from C04's Figures f (attempt_stats.py).
+    Only counts and the model name go in; the model name is the one string a ledger gives, filtered and cut."""
+    import attempt_stats
+    if role == "implementer":
+        attempts = {str(n): {"total": f.total[n], "green": f.green[n]} for n in attempt_stats.ATTEMPTS}
+        fail = {"total": f.attempts, **{r: f.fail[r] for r in attempt_stats.FAIL_REASONS}}
+        slices = {"count": f.slices, "passed": f.passed, "reached_4": f.reached4, "stopped": f.stopped}
+        cost = {"known": f.known, "unknown": f.passed - f.known, "usd": f.cost}
+        reviews = {"count": 0, "request_changes": 0}
+    else:
+        attempts = {str(n): {"total": 0, "green": 0} for n in attempt_stats.ATTEMPTS}
+        fail = {"total": 0, **{r: 0 for r in attempt_stats.FAIL_REASONS}}
+        slices = {"count": 0, "passed": 0, "reached_4": 0, "stopped": 0}
+        cost = {"known": 0, "unknown": 0, "usd": 0}
+        reviews = {"count": f.reviews, "request_changes": f.request_changes}
+    return {"repo": repo, "day": day.isoformat(), "role": role, "model": cut(text(model), 60), "attempts": attempts,
+            "fail": fail, "slices": slices, "cost": cost, "reviews": reviews}
+
+
+def stats_file(root, repos, published, now):
+    """stats.json: the counters of each public repository's role-run ledger per local day of the last STATS_DAYS days,
+    per role and model. The formulas are attempt_stats' (count_repo), run for one day at a time over the parsed ledger,
+    so the days add up to its figures over any range. None when no public ledger has a line. The ledgers are read as
+    attempt_stats.stats() reads them (links, ownership, unreadable files)."""
+    import attempt_stats   # here, not at the top: without it only stats.json is missing, and publish still runs
+    snapshots, owners, unreadable = attempt_stats.open_ledgers(
+        {r: attempt_stats.ledger_path(root, r) for r in repos}, set(published))
+    today = datetime.datetime.fromtimestamp(now).date()
+    days = [today - datetime.timedelta(days=k) for k in range(STATS_DAYS - 1, -1, -1)]
+    lined, rows = False, []
+    for key, (items, skipped) in snapshots.items():
+        owned, _ = attempt_stats.group_owned(items, owners[key])
+        for repo in sorted((set(published) & owners[key]) - unreadable):
+            lined = lined or bool(items or skipped)
+            if not owned.get(repo):
+                continue
+            for day in days:
+                groups = {}
+                attempt_stats.count_repo(groups, repo, owned[repo], day, day)
+                for (r, role, model), f in groups.items():
+                    if r == repo and model != attempt_stats.ALL and role in ("implementer", "reviewer") \
+                            and (f.attempts or f.slices or f.reviews):
+                        rows.append(stats_row(repo, day, role, model, f))
+    if not lined:
+        return None
+    rows.sort(key=lambda r: (r["repo"], r["day"], r["role"], r["model"]))
+    return jdump({"rows": rows})
+
+
 # ---- the command
 
 def read_repos(path):
@@ -664,8 +733,8 @@ def build(a):
         if len(p) > 1 and p not in LOCAL:
             LOCAL.append(p)
     LOCAL.sort(key=len, reverse=True)
-    published = []
-    for repo in read_repos(a.repos):
+    published, repos = [], read_repos(a.repos)
+    for repo in repos:
         v = read(os.path.join(root, "state", repo.split("/")[1], "visibility"), 64)
         if v is not None and v.strip() == "public":
             published.append(repo)
@@ -679,11 +748,17 @@ def build(a):
         except Exception as e:  # noqa: BLE001 - one repository's bad files do not stop the others
             log("%s: %s: %s" % (repo, type(e).__name__, e))
     try:
-        files["throttle.json"] = jdump(throttle_file(root, throttle))
+        files["throttle.json"] = jdump(throttle_file(root, throttle, a.now if a.now is not None else time.time()))
     except Exception as e:  # noqa: BLE001
         log("throttle.json: %s: %s" % (type(e).__name__, e))
         files["throttle.json"] = jdump({"windows": [], "updated": None, "held": False, "reason": None, "history": []})
     files["activity.json"] = jdump(activity_file(root, published))
+    try:
+        counters = stats_file(root, repos, published, a.now if a.now is not None else time.time())
+        if counters is not None:
+            files["stats.json"] = counters
+    except Exception as e:  # noqa: BLE001 - a bad ledger gives no stats.json; the other files are built as before
+        log("stats.json: %s: %s" % (type(e).__name__, e))
     write_out(a.out, files)
     return files
 
@@ -710,7 +785,8 @@ def forge_patch(a, gist, body_path):
 def publish(a):
     root = os.path.abspath(a.data_root)
     site = os.path.join(root, "site")
-    now = a.now if a.now is not None else int(time.time())
+    build_now = a.now if a.now is not None else time.time()
+    now = int(build_now)
     try:
         os.makedirs(site, exist_ok=True)
         lk = open(os.path.join(site, "lock"), "a")
@@ -721,7 +797,7 @@ def publish(a):
         log("cannot lock %s: %s" % (site, e))
         return 1
     a.out = os.path.join(site, "out")
-    a.now = now
+    a.now = build_now
     try:
         LOGFILE[0] = open(os.path.join(site, "build.log"), "w", encoding="utf-8")
     except OSError:
