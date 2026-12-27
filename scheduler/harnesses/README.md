@@ -89,7 +89,18 @@ its own and its `start` is kept by a rebuild too.
 
 ### Claude usage readings (S57)
 
-The source of a Claude usage reading is the `rate_limit_event` line in the session log. Its windows are in `rate_limit_info.unifiedWindows`: one entry for each window (`five_hour`, `seven_day`), with `utilization` and `resetsAt`. The reading is observed at the line's `written_at`, because the current format has no `timestamp`. In the recorded sessions, only Anthropic-served ones emitted these events. The sessions seen on the `deepseek` profile, which sets a `BASE_URL`, emitted none; whether other non-Anthropic endpoints emit them is unverified. While all work runs on such a profile, the readings age and then expire, and both status views say there is no current reading. No probe or replacement source is needed.
+The source of a Claude usage reading is the `rate_limit_event` line in the session log. Its windows are in `rate_limit_info.unifiedWindows`: one entry for each window (`five_hour`, `seven_day`), with `utilization` and `resetsAt`. The reading is observed at the line's `written_at`, because the current format has no `timestamp`. In the recorded sessions, only Anthropic-served ones emitted these events. The sessions seen on the `deepseek` profile, which sets a `BASE_URL`, emitted none; whether other non-Anthropic endpoints emit them is unverified. While all work runs on such a profile, the readings age and then expire, and both status views say there is no current reading.
+
+A current event can omit a window: 3 of 4,013 recorded events held only `seven_day`. The omitted window keeps its last reading until its reset.
+
+**Capture plan when there is no current reading.** The loop's own usage probe (`probe_step`) starts only under a soft hold, so it does not run once the windows have expired, and nothing captures a reading automatically. To get one before Claude takes overflow work, the operator runs one probe from the checkout, as the loop's user, with `<name>` the loop's runtime name:
+
+```sh
+d=${NOODLEBOT_DATA:-$HOME/.local/share/noodlebot}/state/<name>/probe/$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$d" && env SCHED_PROFILE=anthropic python3 -I -B scheduler/harness.py small-start "$d" scheduler/usage-probe.md >"$d/session.jsonl" 2>"$d/session.stderr"
+```
+
+The next usage check reads it. Cost: one small-model turn with no tools, counted against the Claude plan's quota. Two recorded one-turn pickup runs (CLI 2.1.333) each used about 5,100 input tokens, mostly cache creation, and 250 to 650 output tokens, about $0.001 at list price, and each emitted one event with both windows. Availability: whenever the Claude login works; it needs no other Claude work. This command has not been run on CLI 2.1.356.
 
 ### `small-start` and `small` (S09)
 
