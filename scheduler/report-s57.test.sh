@@ -169,6 +169,21 @@ is "$tmp/sec-ds" '**5-hour**' '- **5-hour** `███████████�
 is "$tmp/sec-ds" '**7-day**' '- **7-day** `████████░░░░░░░░░░░░` 40%, resets 2026-06-02 12:00 UTC (50% of the week gone)' "$what: the status issue's 7-day line"
 is "$tmp/screen-ds" 'usage:' 'usage:   5-hour 62% (resets Wed 12:00, read 2h ago), projected 50%, 7-day 40% (resets Tue 12:00); throttle open' "$what: status.sh's usage: line"
 
+# An empty BASE_URL= line is an unset one to the backend (scheduler/harnesses/claude_code.py, scheduler/models.py), so that named
+# profile runs on Anthropic: a Claude pool.
+printf 'AUTH=oauth\nBASE_URL=\n' >"$home/.config/noodlebot/profiles/blank"
+while read -r c w5 w7 what; do
+	_w=$(win5 "$w5")
+	[ "$w5" = - ] || [ "$w7" = - ] || _w="$_w, "
+	_w="{$_w$(win7 "$w7")}"
+	printf '{"profiles": {"blank": {"available": true, "cooldown_until": null, "refuse": [], "soft": [], "running": 0, "max_sessions": null, "metered": false, "windows": %s}}}\n' "$_w" >"$root/state/capacities.json"
+	views "$c" ''
+	profile "$c" blank "$(prof "$w5" "$w7")" "$what, a named profile with an empty BASE_URL"
+done <<'CASES'
+blankold E E both windows past their reset
+blanknone - - neither window
+CASES
+
 # No usage.json, and no capacity record either: both windows are missing. What the usage: line says of the throttle is left open.
 rm "$root/state/usage.json" "$root/state/capacities.json"
 views nofile ''
