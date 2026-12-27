@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "files": {
+    "stats": {"object": {
+      "rows": {"array": {"object": {
+        "repo": "string",
+        "day": "string",
+        "role": "string",
+        "model": "string",
+        "attempts": {"object": {
+          "1": {"object": {"total": "integer", "green": "integer"}},
+          "2": {"object": {"total": "integer", "green": "integer"}},
+          "3": {"object": {"total": "integer", "green": "integer"}},
+          "4": {"object": {"total": "integer", "green": "integer"}}
+        }},
+        "fail": {"object": {
+          "total": "integer",
+          "gate_failed": "integer",
+          "review_rejected": "integer",
+          "abandoned": "integer"
+        }},
+        "slices": {"object": {
+          "count": "integer",
+          "passed": "integer",
+          "reached_4": "integer",
+          "stopped": "integer"
+        }},
+        "cost": {"object": {"known": "integer", "unknown": "integer", "usd": "number"}},
+        "reviews": {"object": {"count": "integer", "request_changes": "integer"}}
+      }}}
+    }}
+  }
+}

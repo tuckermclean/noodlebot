@@ -33,12 +33,16 @@ const currentLink = (view) => (view === 'repo' ? 'repos' : view);
 const nav = (view) => `<nav aria-label="Pages">${NAV_LINKS.map(([href, text, id]) =>
   `<a href="${href}"${id === currentLink(view) ? ' aria-current="page"' : ''}>${text}</a>`).join('')}</nav>`;
 
+// The Models & attempts page (W07) is linked from the header beside the navigation, not in it: the navigation is the
+// three pages of W03 and W06.
+const modelsLink = (view) => `<a class="page-link" href="#/models"${view === 'models' ? ' aria-current="page"' : ''}>Models &amp; attempts</a>`;
+
 // The one shell every view sits in: a header (name, navigation, the data's age), a banner for a notice, the body.
 // `pill` is the age pill's HTML or ''. `notice` is a text (escaped here) or ''.
 export function shell(view, { stale = false, pill = '', notice = '' } = {}, body = '') {
   const banner = notice ? `<p class="notice" role="status">${e(notice)}</p>` : '';
   return `<div data-view="${e(view)}" data-stale="${stale}" class="shell">\n` +
-    `<header class="site-header"><span class="brand">noodlebot status</span>${nav(view)}${pill}</header>` +
+    `<header class="site-header"><span class="brand">noodlebot status</span>${nav(view)}${modelsLink(view)}${pill}</header>` +
     `${banner}<div class="view-body">${body}</div></div>`;
 }
 
@@ -233,4 +237,136 @@ export function renderRepo(data, ctx) {
     `${renderExplorer(r, view, changed)}` +
     table(`<tr>${head}</tr>${rows}`, ' data-table="nodes"');
   return page('repo', data, ctx, body);
+}
+
+// ---- Models & attempts (W07): the role runs' counters in stats.json (scheduler/site.py, C04's formulas) per role and
+// model, summed over the chosen repository and days. The sums are the figures of attempt_stats.py over the same rows.
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ATTEMPTS = ['1', '2', '3', '4'];
+const NONE = '<span class="none">—</span>'; // a count of 0 shows a dash, never 0%
+const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+// a YYYY-MM-DD date that exists: Date.parse gives NaN for some of the others (11-99) and may roll others over (11-31)
+export const isDay = (v) => {
+  if (typeof v !== 'string' || !DAY.test(v)) return false;
+  const ms = Date.parse(`${v}T00:00:00Z`);
+  return Number.isFinite(ms) && dayOf(ms) === v;
+};
+const shiftDay = (day, n) => dayOf(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS);
+const num = (v) => (Number.isFinite(v) ? v : 0);
+
+// stats.json's rows; none when the gist has no such file or a file with no row (no day)
+export function statsRows(stats) {
+  return stats && Array.isArray(stats.rows) ? stats.rows.filter((r) => r && isDay(r.day)) : [];
+}
+
+// The range the view shows: from and to (YYYY-MM-DD, both ends included) from the query, within the published days (the
+// first and last day of the rows) and turned round when from comes after to. The defaults: to the newest published day
+// (never the browser's date: the days are the publisher's local days) and from six days before to, as far as the
+// published days go.
+export function modelsRange(rows, query) {
+  const days = rows.map((r) => r.day).sort();
+  const min = days[0], max = days[days.length - 1];
+  const clamp = (d) => (d < min ? min : d > max ? max : d);
+  let to = isDay(query.to) ? clamp(query.to) : max;
+  let from = clamp(isDay(query.from) ? query.from : shiftDay(to, -6));
+  if (from > to) [from, to] = [to, from];
+  return { min, max, from, to };
+}
+
+// the address of the view: the repository (none: all of them) and the range
+export function modelsHash(repo, from, to) {
+  const r = repo ? `repo=${repo.split('/').map(encodeURIComponent).join('/')}&` : '';
+  return `#/models?${r}from=${from}&to=${to}`;
+}
+
+// the counters of some rows, summed (attempt_stats.py's group figures are the same sums)
+const zeroCounters = () => ({
+  attempts: Object.fromEntries(ATTEMPTS.map((n) => [n, { total: 0, green: 0 }])),
+  fail: { total: 0, gate_failed: 0, review_rejected: 0, abandoned: 0 },
+  slices: { count: 0, passed: 0, reached_4: 0, stopped: 0 },
+  cost: { known: 0, unknown: 0, usd: 0 },
+  reviews: { count: 0, request_changes: 0 },
+});
+export function sumRows(rows) {
+  const t = zeroCounters();
+  for (const r of rows) {
+    for (const n of ATTEMPTS) {
+      t.attempts[n].total += num(r.attempts?.[n]?.total);
+      t.attempts[n].green += num(r.attempts?.[n]?.green);
+    }
+    for (const part of ['fail', 'slices', 'cost', 'reviews']) {
+      for (const k of Object.keys(t[part])) t[part][k] += num(r[part]?.[k]);
+    }
+  }
+  return t;
+}
+
+// a rate with its counts, "n/d (p%)"; a zero denominator is a dash
+const rateCell = (n, d) => (d ? `${n}/${d} <span class="pct">(${((100 * n) / d).toFixed(1)}%)</span>` : NONE);
+// the mean cost of the passed slices with a known cost, with how many of the passed slices that is
+const costCell = (c, s) => (c.known
+  ? `$${(c.usd / c.known).toFixed(3)} <span class="count">(cost known for ${c.known} of ${s.passed} passed)</span>`
+  : `${NONE} <span class="count">(cost known for 0 of ${s.passed} passed)</span>`);
+
+const IMPLEMENTER_COLUMNS = [
+  ['first', 'First-attempt pass'], ['pass1', 'Pass at 1'], ['pass2', 'Pass at 2'], ['pass3', 'Pass at 3'],
+  ['pass4', 'Pass at 4'], ['fail_gate', 'Fail: gate'], ['fail_review', 'Fail: review'],
+  ['reached_4', 'Reached attempt 4'], ['stopped', 'Stopped to ask'], ['cost', 'Cost per completed slice'],
+];
+const REVIEWER_COLUMNS = [['reviews', 'Slice reviews'], ['request_changes', 'Request changes']];
+
+function implementerCells(rows) {
+  const t = sumRows(rows);
+  const a = t.attempts, f = t.fail, s = t.slices;
+  return [
+    ['first', rateCell(a['1'].green, a['1'].total)], ['pass1', rateCell(a['1'].green, a['1'].total)],
+    ['pass2', rateCell(a['2'].green, a['2'].total)], ['pass3', rateCell(a['3'].green, a['3'].total)],
+    ['pass4', rateCell(a['4'].green, a['4'].total)],
+    ['fail_gate', rateCell(f.gate_failed, f.total)], ['fail_review', rateCell(f.review_rejected, f.total)],
+    ['reached_4', rateCell(s.reached_4, s.count)], ['stopped', rateCell(s.stopped, s.count)],
+    ['cost', costCell(t.cost, s)],
+  ];
+}
+
+function reviewerCells(rows) {
+  const v = sumRows(rows).reviews;
+  return [['reviews', v.count ? String(v.count) : NONE], ['request_changes', rateCell(v.request_changes, v.count)]];
+}
+
+// one role's table: a row per model of the chosen rows, its figures over the range
+function roleTable(role, label, columns, cells, rows, range) {
+  const models = [...new Set(rows.filter((r) => r.role === role).map((r) => r.model))].sort();
+  if (!models.length) return '<p class="note">No role runs of this role in the chosen repository.</p>';
+  const body = models.map((m) => {
+    const inRange = rows.filter((r) => r.role === role && r.model === m && r.day >= range.from && r.day <= range.to);
+    const tds = cells(inRange).map(([name, html]) => `<td data-figure="${name}">${html}</td>`).join('');
+    return `<tr data-model="${e(m)}"><th scope="row">${e(m)}</th>${tds}</tr>`;
+  }).join('');
+  const head = `<tr><th scope="col">${label}</th>${columns.map(([, text]) => `<th scope="col">${text}</th>`).join('')}</tr>`;
+  return table(head + body, ` data-role="${role}"`);
+}
+
+export function renderModels(data, ctx) {
+  const rows = statsRows(data.files['stats.json']);
+  if (!rows.length) {
+    return page('models', data, ctx, '<h1>Models &amp; attempts</h1><p>No data yet: the gist has no role-run counters (stats.json).</p>');
+  }
+  const range = modelsRange(rows, ctx.query || {});
+  const repos = [...new Set(rows.map((r) => r.repo))].sort();
+  const repo = ctx.repo || null;
+  const chosen = repo ? rows.filter((r) => r.repo === repo) : rows;
+  const cur = (on) => (on ? ' aria-current="true"' : '');
+  const filter = `<p class="filter">repository: <a href="${e(modelsHash(null, range.from, range.to))}"${cur(!repo)}>all</a>` +
+    repos.map((r) => ` <a href="${e(modelsHash(r, range.from, range.to))}"${cur(repo === r)}>${e(r)}</a>`).join('') + '</p>';
+  const dates = `<p class="range">${[['from', 'From'], ['to', 'To']].map(([n, label]) =>
+    `<label>${label} <input type="date" name="${n}" value="${e(range[n])}" min="${e(range.min)}" max="${e(range.max)}"></label>`).join(' ')}</p>`;
+  const body = `<h1>Models &amp; attempts</h1>${filter}${dates}` +
+    `<p class="note">Local days ${e(range.from)} to ${e(range.to)}, ${repo ? e(repo) : 'all repositories'}. A slice counts on ` +
+    `its last run's day, under its first implementer attempt's model.</p>` +
+    `<section class="panel" data-section="implementer"><h2>Implementer</h2>` +
+    `${roleTable('implementer', 'Model', IMPLEMENTER_COLUMNS, implementerCells, chosen, range)}</section>` +
+    `<section class="panel" data-section="reviewer"><h2>Reviewer</h2>` +
+    `${roleTable('reviewer', 'Model (reviewed)', REVIEWER_COLUMNS, reviewerCells, chosen, range)}</section>`;
+  return page('models', data, ctx, body);
 }
