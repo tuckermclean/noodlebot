@@ -37,6 +37,10 @@ printf 'AUTH=api-key\nTOKEN_FILE=%s/key\n' "$w" >"$prof/fake"
 printf 'AUTH=api-key\nTOKEN_FILE=%s/key\nHARNESS=codex\n' "$w" >"$prof/poolcodex"
 T=$(date +%s)
 
+# Both binaries below delegate app-server to the synthetic subscription fixture.
+mkdir -p "$w/codex-home" || exit 1
+printf 'chatgpt\n' >"$w/codex-home/fake-login"
+export CODEX_HOME="$w/codex-home" S45_FAKE_CODEX="$src/testdata/harness/codex/codex"
 # Two fake `codex` commands on PATH: one whose hooks feature is enabled, one whose `features list` reports it false.
 mkbin() { mkdir -p "$1" || exit 1; }
 mkbin "$w/bin-hooks"
@@ -44,6 +48,7 @@ cat >"$w/bin-hooks/codex" <<'EOT'
 #!/bin/sh
 case "${1:-} ${2:-}" in
 "features list") printf 'hooks stable true\n'; exit 0 ;;
+"app-server "*) exec "$S45_FAKE_CODEX" "$@" ;;
 esac
 exit 2
 EOT
@@ -52,6 +57,7 @@ cat >"$w/bin-nohooks/codex" <<'EOT'
 #!/bin/sh
 case "${1:-} ${2:-}" in
 "features list") printf 'hooks stable false\n'; exit 0 ;;
+"app-server "*) exec "$S45_FAKE_CODEX" "$@" ;;
 esac
 exit 2
 EOT

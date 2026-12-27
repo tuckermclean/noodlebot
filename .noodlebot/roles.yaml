@@ -1,0 +1,11 @@
+# Which paths the role guard treats as tests and specs (plugin/hooks/guard.py).
+# A key that is present replaces its default, so `tests` repeats every default glob
+# and adds the site's browser tests. `specs` is left out and keeps its default.
+tests:
+  - "**/*.test.sh"
+  - "**/*_test.*"
+  - "**/test_*"
+  - "**/tests/**"
+  - "**/testdata/**"
+  - "**/fixtures/**"
+  - "site/test/*.test.mjs"
