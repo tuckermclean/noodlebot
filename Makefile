@@ -101,6 +101,7 @@ TESTS = \
 	scheduler/priority-t07.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/usage-t06.test.sh \
+	scheduler/usage-s57.test.sh \
 	scheduler/capacity.test.sh \
 	scheduler/capacity-s27.test.sh \
 	scheduler/capacity-s28.test.sh \

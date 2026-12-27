@@ -62,7 +62,8 @@ and the interface operation that serves it. Capabilities (`usage`, `resume`, `bg
 
 ## Event schema
 
-`events.jsonl`: one JSON object per line, always with `t` (the raw line's `timestamp` string verbatim, else null; never
+`events.jsonl`: one JSON object per line, always with `t` (the raw line's `timestamp` string verbatim, else null; for a
+`usage` event, the line's `written_at` string when it has no `timestamp` (S57); never
 the wall clock, so that a rebuild equals the live file) and `type`. A line with several blocks gives several events, in
 order. Readers must not rely on more fields than listed. The Claude Code backend writes each line as ASCII-escaped JSON (`\uXXXX`), so a lone
 surrogate of a cut string is written too; a raw line whose events cannot be made for any reason is one `garbled` event
@@ -85,6 +86,10 @@ its own and its `start` is kept by a rebuild too.
 | `cutoff` | none | session end with background tasks stopped by the CLI (last, once) |
 | `other` | none | well-formed line that gave no other event (so the last event is the last line) |
 | `garbled` | none | non-blank line that is no JSON object, or that cannot be read or translated (nested too deeply to parse, say); the last line is unknown |
+
+### Claude usage readings (S57)
+
+The source of a Claude usage reading is the `rate_limit_event` line in the session log. Its windows are in `rate_limit_info.unifiedWindows`: one entry for each window (`five_hour`, `seven_day`), with `utilization` and `resetsAt`. The reading is observed at the line's `written_at`, because the current format has no `timestamp`. Only Anthropic-served sessions emit these events. A profile with a `BASE_URL`, such as `deepseek`, emits none. While all work runs on such a profile, the readings age and then expire, and both status views say there is no current reading. No probe or replacement source is needed.
 
 ### `small-start` and `small` (S09)
 
