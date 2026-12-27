@@ -89,6 +89,7 @@ TESTS = \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
 	scheduler/report-t06.test.sh \
+	scheduler/report-s57.test.sh \
 	scheduler/status-t06.test.sh \
 	scheduler/readme-t06.test.sh \
 	scheduler/readme-t09.test.sh \

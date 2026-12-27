@@ -50,19 +50,23 @@ case $fout in *$'\n'*) prs=${fout#*$'\n'} ;; *) prs= ;; esac
 python3 -I -B -c '
 import json, sys, time
 try: u = json.load(open(sys.argv[1]))
-except Exception: sys.exit(0)
+except Exception: u = None
 sys.path.insert(0, sys.argv[2])
-import report   # read_ago: the reading age of a window, as the status issue shows it (T06-AC-2); profile_list: the capacity record
+import report   # read_ago, status_usage_window and selected_claude: the reading age and the wording of each window (T06-AC-2, S57-AC-3); profile_list: the capacity record
+t = report.now().timestamp()   # the clock is report.py'\''s ($NOODLEBOT_NOW), as the status issue uses (S57-AC-3)
+claude = report.selected_claude(sys.argv[3])
+if u is None and not claude: sys.exit(0)
+u = u or {}
 w = u.get("windows") or {}
-f = lambda k: "%.0f%% (resets %s%s)" % (w[k]["utilization"] * 100, time.strftime("%a %H:%M", time.localtime(w[k]["resetsAt"])), report.read_ago(w[k], time.time())) if k in w else "?"
 p = u.get("projected5h")
 lim = u.get("limits") or {}
-profiles = report.profile_list(sys.argv[3], time.time())
+profiles = report.profile_list(sys.argv[3], t)
 if profiles:   # with a capacity record the throttle follows the profiles, as the status issue shows it: open while one is eligible (T06-AC-8)
     thr = "open" if any(not why for _, _, why in profiles) else "HOLDING: no profile can start"   # the reasons of each profile are on its own line below: one screen line names a profile
 else:
     thr = "HOLDING: " + u["reason"] if u.get("hold") else "open"
-print("usage:   5-hour %s%s, 7-day %s; throttle %s" % (f("five_hour"), ", projected %.0f%%" % (p * 100) if p is not None else "", f("seven_day"), thr) +
+proj = ", projected %.0f%%" % (p * 100) if p is not None and (not claude or not report.window_unavailable(w.get("five_hour"), t)) else ""
+print("usage:   %s%s, %s; throttle %s" % (report.status_usage_window("5-hour", w.get("five_hour"), t, claude), proj, report.status_usage_window("7-day", w.get("seven_day"), t, claude), thr) +
       ((", weekly pace hold on (margin %.0f%%)" % (lim.get("seven_day_margin", 0.10) * 100) if lim["seven_day_pace"] else ", weekly pace hold off") if "seven_day_pace" in lim else ""))' "$(dirname "$state")/usage.json" "$here" "$state"
 # the monthly budget's line, as the status issue's Usage section shows it (T08-AC-4): above the profiles; none without the budget file
 python3 -I -B -c '
