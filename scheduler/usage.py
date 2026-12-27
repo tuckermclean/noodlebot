@@ -34,6 +34,7 @@ Prints one line: "open: ..." or "hold: <reason>"; exits 0 either way (1 only on 
 import datetime
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import sys
@@ -46,6 +47,8 @@ import harness   # the one interface to the agent harness (S08)
 
 FIVE_H, WEEK = 5 * 3600, 7 * 86400
 ANTHROPIC = "anthropic"   # the built-in profile: today's one account, every reading merging as before (S18)
+CODEX_QUOTA, CODEX_QUOTA_LOCK = "codex-quota", "codex-quota.lock"
+CODEX_QUOTA_REFRESH = 60.0
 
 
 def selected():
@@ -74,7 +77,40 @@ def observation(t, mtime):
     return mtime
 
 
-def readings(root, now):
+def quota_context_marks(d):
+    """The Codex login and start position recorded before each attempt."""
+    out = []
+    try:
+        with open(os.path.join(d, "codex-quota-contexts"), encoding="utf-8") as stream:
+            for line in stream:
+                fields = line.split()
+                if len(fields) not in (2, 3):
+                    continue
+                when, context, *position = fields
+                try:
+                    when = _quota_number(float(when))
+                    index = int(position[0]) if position else None
+                except (ValueError, OverflowError):
+                    continue
+                if (when is not None and (index is None or index >= 0)
+                        and len(context) == 64 and all(c in "0123456789abcdef" for c in context)):
+                    out.append((index, when, context))
+    except (OSError, UnicodeError):
+        pass
+    return out
+
+
+def quota_attempts(marks, events):
+    """Align old unnumbered markers when they account for every earlier start."""
+    attempts = {i: (when, context) for i, when, context in marks if i is not None}
+    legacy = [(when, context) for i, when, context in marks if i is None]
+    starts = sum(e.get("type") == "start" for e in events)
+    if len(legacy) == min(attempts, default=starts):
+        attempts.update(enumerate(legacy))
+    return attempts, starts
+
+
+def readings(root, now, quota_context=None):
     """{profile: {window: {"resetsAt", "utilization", "status", "observed"}}} from the sessions' usage events. Each
     reading is attributed to the attempt whose `start` event is the latest at or before it in its log (the event's
     profile), else to the session's profile file, else anthropic (S18-AC-10)."""
@@ -82,19 +118,40 @@ def readings(root, now):
     pats = [os.path.join(root, "*", k, "*") for k in ("node", "issue", "pr", "pickup", "adopt", "probe")]
     for d in [d for p in pats for d in glob.glob(p)]:
         try:
-            m = harness.log_stat(d).get("mtime")   # the raw log's age, not the events file's: the real clock
+            log = harness.log_stat(d)
+            m = log.get("mtime")   # the raw log's age, not the events file's: the real clock
             if m is None or m < time.time() - WEEK:
                 continue
+            attributed = quota_context is not None and harness.state_backend(d).NAME == "codex"
+            if attributed:
+                # Fresh starts replace the raw file before publishing index zero.
+                # Resumes append a marker and keep the same file and earlier indices.
+                generation = os.stat(log["path"])
             evs = harness.events(d, write=False, types={"usage", "start"})
+            if attributed:
+                marks = quota_context_marks(d)
+                if not os.path.samestat(generation, os.stat(log["path"])):
+                    continue
+                attempts, starts = quota_attempts(marks, evs)
+                m = generation.st_mtime
         except Exception:
             continue
+        index = -1
         prof, seen = profile_file(d), {}
         for e in evs:
             if e.get("type") == "start":
+                index += 1
                 prof = e.get("profile") or prof   # this attempt's profile, as the backend recorded it
             elif e.get("type") == "usage" and not e.get("info_bad"):
+                fallback = m
+                if attributed:
+                    when, context = attempts.get(index, (None, None))
+                    if context != quota_context:
+                        continue
+                    if index < starts - 1 or index + 1 in attempts:
+                        fallback = when
+                obs = observation(e.get("t"), fallback)
                 wins = seen.setdefault(e.get("profile") or prof, {})
-                obs = observation(e.get("t"), m)
                 for name, w in (e.get("windows") or {}).items():
                     r = reading_of(w, obs)
                     if r is not None:
@@ -250,6 +307,114 @@ def replace(path, state):
             os.unlink(tmp)
         except OSError:
             pass
+
+
+def codex_quota_context():
+    """A non-reversible cache key for the configured Codex login folder; never a display value."""
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("HOME", os.path.expanduser("~")), ".codex")
+    context = os.path.realpath(os.path.abspath(os.path.expanduser(home)))
+    return hashlib.sha256(os.fsencode(context)).hexdigest()
+
+
+def _codex_quota_paths(root):
+    """Cache and lock names scoped to the configured Codex login folder without publishing that folder."""
+    key = codex_quota_context()
+    return (os.path.join(root, "%s-%s.json" % (CODEX_QUOTA, key)),
+            os.path.join(root, "%s-%s" % (CODEX_QUOTA_LOCK, key)))
+
+
+def codex_quota_lock(root):
+    """The cross-loop lock for one Codex login context, separate from the capacity ledger lock."""
+    os.makedirs(root, exist_ok=True)
+    _, lock_path = _codex_quota_paths(root)
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _quota_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+def read_codex_quota(root):
+    """The sanitized atomically committed observation for this login context; unknown fields are never retained."""
+    try:
+        quota_path, _ = _codex_quota_paths(root)
+        with open(quota_path, encoding="utf-8") as stream:
+            raw = json.load(stream)
+    except (OSError, ValueError, TypeError):
+        raw = {}
+    attempted = _quota_number(raw.get("attempted")) if isinstance(raw, dict) else None
+    observed = _quota_number(raw.get("observed")) if isinstance(raw, dict) else None
+    windows = {}
+    source = raw.get("windows") if isinstance(raw, dict) else None
+    if observed is not None and isinstance(source, dict):
+        for key in ("five_hour", "seven_day"):
+            window = source.get(key)
+            if not isinstance(window, dict):
+                continue
+            reset = _quota_number(window.get("resetsAt"))
+            used = _quota_number(window.get("utilization"))
+            if reset is None or reset <= observed or used is None or not 0 <= used <= 1:
+                continue
+            windows[key] = {"resetsAt": int(reset) if reset.is_integer() else reset,
+                            "utilization": used, "observed": observed, "status": "allowed"}
+    if "five_hour" not in windows:
+        observed, windows = None, {}
+    error = raw.get("error") if isinstance(raw, dict) else None
+    if error not in (None, "timeout", "remote-error", "invalid-response", "unavailable"):
+        error = "unavailable"
+    return {"attempted": attempted, "observed": observed, "windows": windows, "error": error}
+
+
+def _write_codex_quota(root, state):
+    quota_path, _ = _codex_quota_paths(root)
+    fd, tmp = tempfile.mkstemp(prefix="codex-quota.", suffix=".tmp", dir=root)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(state, stream, separators=(",", ":"))
+        os.replace(tmp, quota_path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def refresh_codex_quota(root, now):
+    """Reuse a recent observation or make one serialized, bounded Codex read; retain normalized data only."""
+    fd = codex_quota_lock(root)
+    try:
+        cached = read_codex_quota(root)
+        if now is None:   # Measure real attempts after waiting for the previous reader.
+            now = time.time()
+        attempted = cached["attempted"]
+        if attempted is not None and now - attempted <= CODEX_QUOTA_REFRESH:
+            return cached
+        cached["attempted"] = now
+        _write_codex_quota(root, cached)   # the attempt is shared before the external process starts
+        try:
+            windows, error = harness.codex_quota(now)
+        except Exception:
+            windows, error = None, "unavailable"
+        if isinstance(windows, dict) and isinstance(windows.get("five_hour"), dict):
+            cached = {"attempted": now, "observed": now, "windows": windows, "error": None}
+        else:
+            cached["error"] = error if error in ("timeout", "remote-error", "invalid-response", "unavailable") else "unavailable"
+        _write_codex_quota(root, cached)
+        return read_codex_quota(root)
+    finally:
+        os.close(fd)
 
 
 def main():
