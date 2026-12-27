@@ -77,11 +77,12 @@ Each run:
      and CI on the head passed (the forge "has not said whether it merges cleanly" when mergeable is not MERGEABLE/CONFLICTING),
      else "still being worked on" with each reason (its run failed, question, conflict, head without a final review, verdict, CI);
      each open PR's review state from the local review records only (state/review/<N>/<head>/record.json and the S17
-     candidate snapshot state/review/<N>/candidate at the PR's current head: `reviewed at <sha>: approved` or `changes
-     requested`, or `waiting for a review[ of its new head]` with the reason settling, CI running, session live or queued;
+     candidate snapshot state/review/<N>/candidate or state/review/candidate.<N> at the PR's current head: `reviewed at
+     <sha>: approved` or `changes requested` (the recorded verdict for a COMMENT), or `waiting for a review[ of its new
+     head]` with the reason settling, CI running, session live, queued, draft PR, outside author or bot login unknown;
      queued only for in-scope heads, as is `state/review.log`'s applicable notice or `Reviewer: paused` for review.stop, and
      the reviewer's items under "Waiting on you": a frozen-line or owner-decision COMMENT or no-verdict note at the current
-     head, or G13's feedback/<N>.held rounds cap at it; report.json "review" holds each open PR's state, with no new forge calls);
+     head, or G13's feedback/<N>.held rounds cap at it, whatever the notice; report.json "review" holds each open PR's state, with no new forge calls);
      every running session and its latest narration, the deployed commit (HEAD of the live checkout, or of
      $NOODLEBOT_LIVE). Body edits do not notify; comments do. ($NOODLEBOT_NOW, an ISO local datetime, replaces
      the clock; for tests.)
@@ -1342,16 +1343,18 @@ def reviewed_other_head(state, n, head):
 
 
 def review_candidate(state, n, head):
-    """The S17 candidate state word when its sha is head, else ''."""
-    try:
-        with open(os.path.join(state, "review", str(n), "candidate"), encoding="utf-8") as f:
-            line = f.readline().strip()
-    except (OSError, ValueError):
-        return ""
-    parts = line.split(None, 1)
-    if len(parts) != 2 or parts[0].lower() != (head or "").lower():
-        return ""
-    return parts[1].strip()
+    """The S17 candidate state word when its sha is head, else ''. The flat review/candidate.<N> (a PR the review step will
+    not take) is read before review/<N>/candidate."""
+    for path in (("candidate.%s" % n,), (str(n), "candidate")):
+        try:
+            with open(os.path.join(state, "review", *path), encoding="utf-8") as f:
+                line = f.readline().strip()
+        except (OSError, ValueError):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == (head or "").lower():
+            return parts[1].strip()
+    return ""
 
 
 def review_in_scope(a, n, branch):
@@ -1380,8 +1383,6 @@ def review_state_of(a, pr, head):
             return "reviewed at %s: approved" % s7
         if ev == "REQUEST_CHANGES":
             return "reviewed at %s: changes requested" % s7
-        if ev == "COMMENT":
-            return "reviewed at %s: comment" % s7
         v = rec.get("verdict")
         return "reviewed at %s: %s" % (s7, "approved" if v == "approve" else
                                        "changes requested" if v == "request_changes" else "comment")
@@ -1435,9 +1436,7 @@ def review_held(state, n):
 
 def review_waiting(a):
     """The reviewer's items under "Waiting on you": a frozen-line or owner-decision COMMENT or a no-verdict note at the PR's
-    current head, and G13's rework-rounds hold at it."""
-    if not review_available(a):
-        return []
+    current head, and G13's rework-rounds hold at it. A token or login notice does not hide them: they wait on the owner."""
     state = a.state
     no_verdict, ready, code_unread, review_unread, fresh_unread = (reviewer_texts() + ("",) * 5)[:5]
     out = []
