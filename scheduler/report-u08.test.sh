@@ -66,6 +66,7 @@ cand 606 "$(cur 606)" eligible
 cand 607 "$(old 607)" 'CI running' # the snapshot of an older head: ignored
 comment 609 "Ready at $(cur 609) apart from the owner's approval of its frozen test lines."
 comment 610 "Needs the owner's decision at $(cur 610): drop the old flag; change the default."
+record 610 "$(cur 610)" posted request_changes COMMENT "Needs the owner's decision at $(cur 610): drop the old flag; change the default." # F3
 comment 611 "Not approved at $(cur 611): the base's AGENTS.md names no frozen paths, so the frozen-line count could not be made."
 comment 612 "Not approved at $(cur 612): the review's frozen-line count could not be read."
 comment 613 "Not approved at $(cur 613): the frozen-line count of its last Fresh review could not be read."
@@ -126,6 +127,9 @@ ok "U08-AC-1: report.json holds the approved state" jhas 601 "reviewed at $(s7 6
 ok "U08-AC-1: report.json holds the changes-requested state" jhas 602 "reviewed at $(s7 602): changes requested"
 ok "U08-AC-1: report.json holds the waiting state and its reason" jhas 604 'CI running'
 ok "U08-AC-1: report.json holds the queued state" jhas 608 queued
+ok "U08-AC-1: a posted COMMENT with verdict approve shows approved" shows 609 "reviewed at $(s7 609): approved"
+ok "U08-AC-1: a posted COMMENT with verdict request_changes shows changes requested" shows 610 "reviewed at $(s7 610): changes requested"
+ok "U08-AC-1: report.json holds the COMMENT's verdict" jhas 609 "reviewed at $(s7 609): approved"
 before=$(for n in 601 604 608; do jstate "$n"; done)
 
 echo "== U08-AC-2: the reviewer's items under Waiting on you"
@@ -157,6 +161,17 @@ for m in 'no reviewer App token; nothing reviewed' 'no reviewer App login; nothi
 	ok "U08-AC-3: says 'Reviewer: $m'" says "Reviewer: $m"
 	ok "U08-AC-3: ($m) no PR has a review state" nostates
 done
+# review a1 F2: a token or login notice removes the review states only; what waits on the owner stays listed
+held 615 "$(cur 615)" 3
+for m in 'no reviewer App token; nothing reviewed' 'no reviewer App login; nothing reviewed'; do
+	note "$m"
+	go
+	ok "U08-AC-2: ($m) the frozen-line COMMENT is still listed" waits 609 "reviewed at $(s7 609), $ready"
+	ok "U08-AC-2: ($m) the no-verdict note is still listed" waits 614 "the reviewer gave no verdict at $(s7 614)"
+	ok "U08-AC-2: ($m) the rounds hold is still listed" waits 615 "changes requested at $(s7 615) after 3 rework rounds; your comment or review starts the next"
+	ok "U08-AC-2: ($m) and still no PR has a review state" nostates
+done
+rm -f "$state/feedback/615.held"
 note "no bot login; only the owner's PRs are reviewed"
 go
 ok "U08-AC-3: says there is no bot login and only the owner's PRs are reviewed" says "Reviewer: no bot login (~/.config/noodlebot/login); only the owner's PRs are reviewed"

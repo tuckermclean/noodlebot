@@ -61,5 +61,49 @@ s17ok u8 "U08-AC-1: setup: report.py exits 0 and writes the status body" test "$
 s17ok u8 "U08-AC-1: the report shows PR 51's published reason at its current head (settling)" shows 51 settling
 s17ok u8 "U08-AC-1: the report ignores PR 52's snapshot of its old head: queued" shows 52 queued
 
+# Review a1 F1: the states of PRs the review step will not take are shown too, never as queued. A second loop with no bot
+# login (~/.config/noodlebot/login), no scope: PR 61 the owner's draft, PR 62 an outside user's, PR 63 a bot's (bot login
+# unknown), PR 64 the owner's, settling first and then turned draft at the same head. Only the report's text is pinned.
+s17new u9 || { echo "FAIL: setup: u9 run"; exit 1; }
+rm -f "$S17/u9/home/.config/noodlebot/units" "$S17/u9/home/.config/noodlebot/login"
+n=61
+for who in 'o 0 1' 'mallory 0 0' "$S17_BOT 1 0" 'o 0 0'; do
+	read -r login bot draft <<<"$who"
+	sha=$(s17branch u9 "feat/p$n" "p$n.txt" "p$n" "p$n") || { echo "FAIL: setup: u9 branch $n"; exit 1; }
+	s17pr u9 "$n" "feat/p$n" "$sha" "$login" "$bot" "$draft"
+	s17ci u9 "90$n" "feat/p$n" "$sha"
+	n=$((n + 1))
+done
+st9=$(s17state u9)
+passes() { [ "$(s17rev_n u9 candidates)" -ge "$1" ]; } # a pass has published once the next one has called candidates
+report9() { # one report run; its status body in $S17/u9/body
+	env HOME="$S17/u9/home" PATH="$S17/bin:$PATH" NOODLEBOT_DATA="$S17/u9/data" python3 -I "$src/report.py" \
+		--repo "fake:$S17/u9/forge" --state "$st9" --clone "$S17/u9/data/repos/forge" --owner o >"$S17/u9/report.out" 2>&1 || return 1
+	python3 -I - "$S17/u9/forge/issues.json" >"$S17/u9/body" <<'PY'
+import json, sys
+for i in json.load(open(sys.argv[1], encoding="utf-8")):
+    if str(i.get("title", "")).startswith("noodlebot log"):
+        print(i.get("body") or "")
+PY
+}
+line9() { grep -E "PR #$1([^0-9]|\$)" "$S17/u9/body" | grep -F 'waiting for a review'; }
+says9() { line9 "$1" | grep -qF -- "$2"; }                       # <pr> <state word>
+word9() { says9 "$1" "$2" && ! line9 "$1" | grep -qF queued; }    # <pr> <state word>: shown, and not as queued
+
+s17loop u9 SCHED_RAMP=0 SCHED_REVIEW_SETTLE=100000
+s17okw u9 "U08-AC-1: setup: the second loop ran 2 review passes" 10 passes 2
+s17ok u9 "U08-AC-1: setup: report.py exits 0 for the second loop" report9
+s17ok u9 "U08-AC-1: setup: PR 64 is first shown as settling" says9 64 settling
+s17pr u9 64 feat/p64 "$sha" o 0 1
+s17okw u9 "U08-AC-1: setup: 3 more review passes after PR 64 turned draft" 10 passes $(($(s17rev_n u9 candidates) + 3))
+s17stop u9
+s17ok u9 "U08-AC-1: setup: report.py exits 0 again" report9
+s17ok u9 "U08-AC-1: a draft PR shows 'draft PR', never queued" word9 61 'draft PR'
+s17ok u9 "U08-AC-1: an outside-author PR shows 'outside author', never queued" word9 62 'outside author'
+s17ok u9 "U08-AC-1: a bot PR with no bot login shows 'bot login unknown', never queued" word9 63 'bot login unknown'
+s17ok u9 "U08-AC-1: a settling PR turned draft at the same head shows 'draft PR'" word9 64 'draft PR'
+s17ok u9 "U08-AC-1: and no longer shows the old reason" sh -c "grep -E 'PR #64([^0-9]|\$)' '$S17/u9/body' >'$S17/u9/l64' && ! grep -qF settling '$S17/u9/l64'"
+s17ok u9 "U08-AC-1: the draft, outside-author and unknown-bot PRs get no review/<N> folder" test ! -e "$st9/review/61" -a ! -e "$st9/review/62" -a ! -e "$st9/review/63"
+
 [ "$fails" = 0 ] || { echo "FAIL: $fails check(s) failed"; exit 1; }
 echo "PASS: review-u08"
