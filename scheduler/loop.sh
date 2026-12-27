@@ -21,7 +21,9 @@
 # The review step (S17): with ~/.config/noodlebot/reviewer-token and a non-empty ~/.config/noodlebot/reviewer-login and no
 # $NOODLEBOT_DATA/state/review.stop, each tick starts one background pass unless one still runs (a lock under state/<name>/review/).
 # The pass runs reviewer.py candidates with --settle SCHED_REVIEW_SETTLE (default 600) and --bot-login from the first line of
-# ~/.config/noodlebot/login when it is non-empty, takes the first eligible PR in PR number order, runs reviewer.py prepare, and
+# ~/.config/noodlebot/login when it is non-empty, publishes each in-scope open PR's candidate state a review can wait for in
+# state/<name>/review/<N>/candidate (one line "<head sha> <state>", replaced by rename, for report.py), takes the first
+# eligible PR in PR number order, runs reviewer.py prepare, and
 # lists the unit review/<N> with the waiting units (started through the queue or directly, with the throttle's hold). The
 # review session starts read-only (SCHED_READ_ONLY=1; run-session.sh passes --read-only and exports no NOODLEBOT_FORGE* or token),
 # with the model role final_reviewer (S23). Its end copies the session log into the job folder review/<N>/<sha>/ and, when the
@@ -4446,13 +4448,15 @@ review_attempts() {
 # review_launch: start one background review pass unless one still runs (rv_pid, and a non-blocking flock on
 # state/<name>/review/pass.lock for a restarted loop or another process). review_tick calls it once the review step is on.
 # The pass runs reviewer.py candidates with --settle
-# and --bot-login (when the bot login is known), takes the first eligible PR in PR number order, skips a head already
-# prepared or a live review session, runs reviewer.py prepare and writes the pending unit (N, sha, job, worktree) for
-# review_tick. All reviewer.py calls carry the reviewer profile and its token script in their own environment; failures go
-# to state/<name>/review.log and start nothing. With the work scope (SCHED_SCOPE_ISSUES), each open PR is decided by
-# scope.py (--kind review) before candidates: candidates runs against a shadow state so an out-of-scope PR's seen file
-# never creates its state/review/<N> folder, out-of-scope PRs are skipped (marking their held line for review_tick), and
-# the first eligible in-scope PR is prepared.
+# and --bot-login (when the bot login is known), publishes each in-scope open PR's already computed review-waiting state
+# (eligible, settling, CI running, session live) in state/review/<N>/candidate ("<head sha> <state>", replaced by rename;
+# U08), takes the first eligible PR in PR number
+# order, skips a head already prepared or a live review session, runs reviewer.py prepare and writes the pending unit
+# (N, sha, job, worktree) for review_tick. All reviewer.py calls carry the reviewer profile and its token script in their own
+# environment; failures go to state/<name>/review.log and start nothing. With the work scope (SCHED_SCOPE_ISSUES), each open
+# PR is decided by scope.py (--kind review) before candidates: candidates runs against a shadow state so an out-of-scope
+# PR's seen file never creates its state/review/<N> folder, out-of-scope PRs are skipped (marking their held line for
+# review_tick, and getting no candidate snapshot), and the first eligible in-scope PR is prepared.
 rv_pid='' rv_pre='' rv_n=0
 declare -A rvheld=()
 review_launch() {
@@ -4509,6 +4513,21 @@ review_launch() {
 			rm -rf "$rvsh"; rvsh=''; trap - EXIT
 		fi
 		[ "$crc" = 0 ] || exit 0
+		# U08: publish each in-scope PR's already computed review-waiting candidate state for report.py, by rename (a reader
+		# sees the old line or the new one, never a partial one). A PR the review step will not take gains no review/<N> folder.
+		while IFS=$'\t' read -r cn csha cst; do
+			[ -n "${cn:-}" ] || continue
+			[ -n "${csha:-}" ] || continue
+			[ -n "${cst:-}" ] || continue
+			if [ "$scope_set" = 1 ] && [ -z "${inscope[$cn]:-}" ]; then continue; fi
+			case $cst in
+			eligible | settling | 'CI running' | 'session live') ;;
+			*) continue ;;  # a PR the review step will not take (draft, outside author, unknown bot login) gains no folder
+			esac
+			mkdir -p "$state/review/$cn" || continue
+			printf '%s %s\n' "$csha" "$cst" >"$state/review/$cn/candidate.tmp.$$" &&
+				mv -f "$state/review/$cn/candidate.tmp.$$" "$state/review/$cn/candidate"
+		done < <(printf '%s\n' "$out")
 		while IFS=$'\t' read -r cn csha cst; do
 			[ -n "${cn:-}" ] || continue
 			[ "$cst" = eligible ] || continue
