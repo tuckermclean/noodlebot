@@ -45,9 +45,11 @@ TESTS = \
 	scheduler/loop-s36-pid.test.sh \
 	scheduler/loop-s36-pid2.test.sh \
 	scheduler/loop-s48.test.sh \
+	scheduler/loop-s48-dir.test.sh \
 	scheduler/run-session-s36.test.sh \
 	scheduler/run-session-s47.test.sh \
 	scheduler/run-session-s48.test.sh \
+	scheduler/run-session-s48-dir.test.sh \
 	scheduler/role-check-s36b.test.sh \
 	scheduler/role-check-s36c.test.sh \
 	scheduler/role-check-s36d.test.sh \

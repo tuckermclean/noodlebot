@@ -40,9 +40,9 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   index. The nested .git entries the session made are removed first; the files it created
                                   (ignored ones too), the nested repositories and the symbolic links it made are removed, with
                                   the folders they leave empty; a path that cannot be removed does not stop the rest. A changed
-                                  ignored node note is restored from its snapshot bytes. Other pre-existing ignored files
-                                  keep only their size and mtime in the snapshot and are not restored. Exit 0,
-                                  or 1 with every failure named on stderr.
+                                  ignored node note is restored from its snapshot bytes, once clear_note_place has cleared what
+                                  stands in its place. Other pre-existing ignored files keep only their size and mtime in the
+                                  snapshot and are not restored. Exit 0, or 1 with every failure named on stderr.
 
 A linked worktree's `.git` file (its pointer to its own git directory) is saved by snapshot, compared by check before any
 other git command, and put back by restore before any other git command. Every git command ignores replace objects
@@ -682,7 +682,9 @@ def restore(wt, d):
                 data = base64.b64decode(encoded, validate=True)
                 mtime = rec["ignored"][path][1]
                 if not note_matches(wt, path, data) or os.lstat(os.path.join(wt, path)).st_mtime_ns != mtime:
-                    write_relative(wt, note_parts(path), data, mode, replace_link=True, mtime_ns=mtime)
+                    parts = note_parts(path)
+                    clear_note_place(wt, parts, parents=True)
+                    write_relative(wt, parts, data, mode, replace_link=True, mtime_ns=mtime)
             except (Failure, OSError, ValueError) as e:
                 failed.append(f"{path}: {e}")
         git(wt, "read-tree", rec["index"])  # the index last
@@ -757,6 +759,74 @@ def read_relative(root, parts):
         raise Failure("cannot read note destination %s: %s" % ("/".join(parts), e.strerror or e))
     finally:
         os.close(parent)
+
+
+def folder_tree_only(parent, name):
+    """True when name, in the folder parent (a directory fd), is a folder that holds nothing but folders, all the way down.
+    Each folder is opened without following a link and without blocking, so a file, a link or a FIFO is no folder, and none
+    is opened."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    except OSError:
+        return False
+    try:
+        return all(folder_tree_only(fd, entry) for entry in os.listdir(fd))
+    finally:
+        os.close(fd)
+
+
+def remove_folder_tree(parent, name):
+    """Removes the folder name, in the folder parent (a directory fd), and the folders in it, bottom-up: each folder is
+    opened without following a link and removed by rmdir relative to its parent's fd. Only for a tree that folder_tree_only
+    has passed."""
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    try:
+        for entry in os.listdir(fd):
+            remove_folder_tree(fd, entry)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent)
+
+
+def clear_note_place(root, parts, parents=False):
+    """Clears what stands in place of the note at parts, below root, before the note is written there (S48: restore and the
+    publication both call it). The note's own place: an empty folder tree, nested ones too, is removed; a tree that holds
+    anything but folders is refused, never removed. A FIFO, a socket or another entry that is neither a folder, a regular file
+    nor a link is unlinked, never opened. A regular file and a link are left to the write, which replaces a regular file
+    atomically and a link only where it may. With parents (restore of a snapshot-backed note), a folder above the note that
+    stands as something other than a folder is unlinked, a file the role made there included, and the walk stops: the write
+    makes the folders again. A link above the note is refused and never followed."""
+    fd = open_root(root)
+    try:
+        for part in parts[:-1]:
+            try:
+                st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return  # nothing stands there: the write makes the folders
+            if stat.S_ISDIR(st.st_mode):
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            elif parents and not stat.S_ISLNK(st.st_mode):
+                os.unlink(part, dir_fd=fd)
+                return
+            else:
+                raise Failure("unsafe note path: %s" % part)
+        leaf = parts[-1]
+        try:
+            st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISDIR(st.st_mode):
+            if not folder_tree_only(fd, leaf):
+                raise Failure("a folder that holds something other than folders stands where the note is: it is not removed")
+            remove_folder_tree(fd, leaf)
+        elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+            os.unlink(leaf, dir_fd=fd)
+    except OSError as e:
+        raise Failure("cannot clear the place of %s: %s" % ("/".join(parts), e.strerror or e))
+    finally:
+        os.close(fd)
 
 
 def write_relative(root, parts, data, mode, replace_link=False, mtime_ns=None):
@@ -900,8 +970,10 @@ def publish_notes(wt, request):
         failures = []
         for path, encoded in store["notes"].items():
             try:
+                parts = note_parts(path)
+                clear_note_place(wt, parts)  # an empty folder tree or a FIFO in place of the note does not block its publication
                 # Replace a link at a formerly regular note without opening its target.
-                write_relative(wt, note_parts(path), base64.b64decode(encoded, validate=True), 0o666,
+                write_relative(wt, parts, base64.b64decode(encoded, validate=True), 0o666,
                                replace_link=path in (store["baseline"] or {}))
             except (Failure, OSError, ValueError) as e:
                 failures.append(f"{path}: {e}")
