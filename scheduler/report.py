@@ -811,6 +811,81 @@ def read_ago(x, t):
     return ", read %s ago" % ("%dh" % (s // 3600) if s >= 3600 else "%dm" % (s // 60))
 
 
+def window_unavailable(w, t):
+    """Whether a window record is unavailable at t (S57-AC-3): absent, or its resetsAt is not after t."""
+    if not isinstance(w, dict):
+        return True
+    r = w.get("resetsAt")
+    return not isinstance(r, (int, float)) or isinstance(r, bool) or r <= t
+
+
+def no_reading_text(w, t, when):
+    """'no current reading' for a missing or past window of a Claude pool (S57-AC-3), plus the recorded past window's
+    history ' (last window reset <when>, read 2h ago)'; `when` formats a reset epoch as the view does."""
+    text = "no current reading"
+    if isinstance(w, dict) and "resetsAt" in w:
+        try:
+            at = when(w["resetsAt"])
+        except (TypeError, ValueError, OverflowError):
+            at = None
+        if at is not None:
+            text += " (last window reset %s%s)" % (at, read_ago(w, t))
+    return text
+
+
+def is_claude_pool(name, r=None):
+    """Whether profile NAME is a Claude pool (S57-AC-3): the built-in anthropic always; otherwise not a Codex profile (its
+    capacity record has no quota_applies, and it is not capacity.codex_harness: the built-in codex or a file whose HARNESS
+    is codex) and whose profile file sets no BASE_URL (capacity.profile_keys, read through harness as capacity reads it),
+    an empty BASE_URL counting as unset, as the backend reads it."""
+    if name == "anthropic":
+        return True
+    if not isinstance(r, dict) or r.get("quota_applies"):
+        return False
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        return False
+    try:
+        keys = harness._profile_settings(name) if harness is not None else {}
+    except Exception:
+        keys = {}
+    return name != "codex" and keys.get("HARNESS") != "codex" and not keys.get("BASE_URL")
+
+
+def profile_record(state, name):
+    """Profile NAME's entry of the capacity record beside usage.json, or {} when there is none."""
+    try:
+        r = json.load(open(os.path.join(os.path.dirname(state), "capacities.json")))["profiles"].get(name)
+        return r if isinstance(r, dict) else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def selected_profile():
+    """The profile whose view the top-level usage.json is: $SCHED_PROFILE, unset meaning anthropic (S18)."""
+    try:
+        import usage
+        return usage.selected()
+    except Exception:
+        return os.environ.get("SCHED_PROFILE") or "anthropic"
+
+
+def selected_claude(state):
+    """Whether the selected profile's top-level usage view is a Claude pool's (S57-AC-3)."""
+    name = selected_profile()
+    return is_claude_pool(name, profile_record(state, name))
+
+
+def status_usage_window(label, w, t, claude):
+    """One window's text in status.sh's usage: line: as before ('5-hour 62% (resets Wed 16:00, read 2h ago)', '5-hour ?'),
+    or '<label> no current reading' with its history for a Claude pool's missing or past window (S57-AC-3)."""
+    when = lambda ts: time.strftime("%a %H:%M", time.localtime(ts))
+    if claude and window_unavailable(w, t):
+        return "%s %s" % (label, no_reading_text(w, t, when))
+    if not isinstance(w, dict):
+        return "%s ?" % label
+    return "%s %.0f%% (resets %s%s)" % (label, w["utilization"] * 100, when(w["resetsAt"]), read_ago(w, t))
+
+
 def quota_status(r, t):
     """The display-time freshness and hold reason for a retained Codex quota observation."""
     if not r.get("quota_applies"):
@@ -900,15 +975,19 @@ def profile_reasons(r, t):
     return why
 
 
-def profile_text(r, t):
+def profile_text(r, t, name=None):
     """One profile's facts from its capacity record r at time t (T06-AC-8, T06-AC-13): its windows with each reading's age;
     eligible, or ineligible with its reasons (profile_reasons); running/max; and, when metered, its spend against the
-    admission budget and the provider's own cap or balance, labelled apart."""
+    admission budget and the provider's own cap or balance, labelled apart. A Claude pool's missing or past window says
+    "no current reading" with its history instead (S57-AC-3)."""
     parts = []
     wins = r.get("windows") or {}
+    claude = name is not None and is_claude_pool(name, r)
     for k, lab in (("five_hour", "5-hour"), ("seven_day", "7-day")):
         w = wins.get(k)
-        if w:
+        if claude and window_unavailable(w, t):
+            parts.append("%s %s" % (lab, no_reading_text(w, t, local)))
+        elif w:
             how = "" if w.get("status") in (None, "allowed") else "%s; " % w["status"]
             parts.append("%s %.0f%% (%sresets %s%s)" % (lab, w["utilization"] * 100, how, local(w["resetsAt"]), read_ago(w, t)))
     if not parts:
@@ -998,7 +1077,7 @@ def profile_list(state, t, context=_AUTO_QUOTA_CONTEXT):
                         r.get("windows") or {}, r.get("samples5h") or [], t, limit, margin, pace)
                     if not gate:
                         r["soft"] = []
-            out.append((n, profile_text(r, t), profile_reasons(r, t)))
+            out.append((n, profile_text(r, t, n), profile_reasons(r, t)))
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
             out.append((n, "unreadable record", ["unreadable record"]))
     return out
@@ -1101,19 +1180,28 @@ def usage_lines(state, a=None):
     bud = budget_text(state, t)   # the monthly budget's line, above the profiles; none without the budget file (T08-AC-4)
     mline = ["- **Monthly budget:** " + bud] if bud is not None else []
     loc = local_lines()
+    claude = selected_claude(state)
+    names = {"five_hour": "5-hour", "seven_day": "7-day"}
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
         dl = disk_line(state)
         extra = scoped + mline + profiles + loc + ([dl] if dl else [])
-        return ["## Usage", ""] + extra + [""] if extra else []
+        if not claude:
+            return ["## Usage", ""] + extra + [""] if extra else []
+        windows = ["- **%s** %s" % (names[k], no_reading_text(None, t, local)) for k in ("five_hour", "seven_day")]
+        return ["## Usage", ""] + windows + extra + [""]
     w = u.get("windows") or {}
     out = ["## Usage", ""]
-    names = {"five_hour": "5-hour", "seven_day": "7-day"}
     for k in ("five_hour", "seven_day"):
         if k not in w:
+            if claude:
+                out.append("- **%s** %s" % (names[k], no_reading_text(None, t, local)))
             continue
         x = w[k]
+        if claude and window_unavailable(x, t):
+            out.append("- **%s** %s" % (names[k], no_reading_text(x, t, local)))
+            continue
         line = "- **%s** %s %.0f%%, resets %s" % (names[k], bar(x["utilization"]), x["utilization"] * 100, local(x["resetsAt"]))
         line += read_ago(x, t)
         if k == "five_hour" and u.get("projected5h") is not None:

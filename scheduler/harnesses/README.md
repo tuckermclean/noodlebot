@@ -62,7 +62,8 @@ and the interface operation that serves it. Capabilities (`usage`, `resume`, `bg
 
 ## Event schema
 
-`events.jsonl`: one JSON object per line, always with `t` (the raw line's `timestamp` string verbatim, else null; never
+`events.jsonl`: one JSON object per line, always with `t` (the raw line's `timestamp` string verbatim, else null; for a
+`usage` event, the line's `written_at` string when it has no `timestamp` (S57); never
 the wall clock, so that a rebuild equals the live file) and `type`. A line with several blocks gives several events, in
 order. Readers must not rely on more fields than listed. The Claude Code backend writes each line as ASCII-escaped JSON (`\uXXXX`), so a lone
 surrogate of a cut string is written too; a raw line whose events cannot be made for any reason is one `garbled` event
@@ -85,6 +86,21 @@ its own and its `start` is kept by a rebuild too.
 | `cutoff` | none | session end with background tasks stopped by the CLI (last, once) |
 | `other` | none | well-formed line that gave no other event (so the last event is the last line) |
 | `garbled` | none | non-blank line that is no JSON object, or that cannot be read or translated (nested too deeply to parse, say); the last line is unknown |
+
+### Claude usage readings (S57)
+
+The source of a Claude usage reading is the `rate_limit_event` line in the session log. Its windows are in `rate_limit_info.unifiedWindows`: one entry for each window (`five_hour`, `seven_day`), with `utilization` and `resetsAt`. The reading is observed at the line's `written_at`, because the current format has no `timestamp`. In the recorded sessions, only Anthropic-served ones emitted these events. The sessions seen on the `deepseek` profile, which sets a `BASE_URL`, emitted none; whether other non-Anthropic endpoints emit them is unverified. While all work runs on such a profile, the readings age and then expire, and both status views say there is no current reading.
+
+A current event can omit a window: 3 of 4,013 recorded events held only `seven_day`. The omitted window keeps its last reading until its reset.
+
+**Capture plan when there is no current reading.** The loop's own usage probe (`probe_step`) starts only under a soft hold, so it does not run once the windows have expired, and nothing captures a reading automatically. To get one before Claude takes overflow work, the operator runs one probe from the checkout, as the loop's user, with `<name>` the loop's runtime name:
+
+```sh
+d=${NOODLEBOT_DATA:-$HOME/.local/share/noodlebot}/state/<name>/probe/$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$d" && env SCHED_PROFILE=anthropic python3 -I -B scheduler/harness.py small-start "$d" scheduler/usage-probe.md >"$d/session.jsonl" 2>"$d/session.stderr"
+```
+
+The next usage check reads it. Cost: one small-model turn with no tools, counted against the Claude plan's quota. Two recorded one-turn pickup runs (CLI 2.1.333) each used about 5,100 input tokens, mostly cache creation, and 250 to 650 output tokens, about $0.001 at list price, and each emitted one event with both windows. Availability: whenever the Claude login works; it needs no other Claude work. This command has not been run on CLI 2.1.356.
 
 ### `small-start` and `small` (S09)
 

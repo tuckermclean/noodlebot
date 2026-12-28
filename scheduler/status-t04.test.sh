@@ -45,6 +45,7 @@ sessions: none running (last started: )
 BASE
 # the base's screen with <suffix> at the end of its usage: line
 want() { sed "s|^\(usage: .*\)\$|\1$1|" "$tmp/base-screen"; }
+NOODLEBOT_NOW=2027-01-10T12:00:00; export NOODLEBOT_NOW   # S57: the clock, before the fixed usage.json's resets (from 2027-01-15): a window past its reset shows no reading
 screen on '{"five_hour": 0.9, "seven_day_margin": 0.1, "seven_day_pace": true}'
 screen off '{"five_hour": 0.9, "seven_day_margin": 0.1, "seven_day_pace": false}'
 screen none '{"five_hour": 0.9, "seven_day_margin": 0.1}'

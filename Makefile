@@ -95,6 +95,7 @@ TESTS = \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
 	scheduler/report-t06.test.sh \
+	scheduler/report-s57.test.sh \
 	scheduler/status-t06.test.sh \
 	scheduler/readme-t06.test.sh \
 	scheduler/readme-t09.test.sh \
@@ -107,6 +108,7 @@ TESTS = \
 	scheduler/priority-t07.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/usage-t06.test.sh \
+	scheduler/usage-s57.test.sh \
 	scheduler/capacity.test.sh \
 	scheduler/capacity-s27.test.sh \
 	scheduler/capacity-s28.test.sh \
