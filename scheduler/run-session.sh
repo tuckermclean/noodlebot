@@ -49,6 +49,8 @@
 # read here and unset, so it never reaches the harness.
 set -u
 wt=$1 dir=$2 prompt=$3 sid=${4:-}
+loop_handoff=${SCHED_ROLE_LOOP_HANDOFF:-}
+unset SCHED_ROLE_LOOP_HANDOFF
 read_only=${SCHED_READ_ONLY:-}
 unset SCHED_READ_ONLY
 here=$(cd "$(dirname "$0")" && pwd -P)   # before the cd: $0 may be relative
@@ -125,7 +127,7 @@ judged=
 if [ -e "$dir/request.json" ]; then
 	if git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 && [ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$wt" && pwd -P)" ]; then
 		judged=1
-		if ! python3 -I "$here/role_check.py" snapshot --worktree "$wt" --dir "$dir/snapshot"; then
+		if ! python3 -I "$here/role_check.py" snapshot --worktree "$wt" --dir "$dir/snapshot" --request "$dir"; then
 			echo "run-session.sh: the worktree of this role session cannot be recorded: no session starts" >&2
 			echo 2 >"$dir/session.rc"; exit 2
 		fi
@@ -134,6 +136,9 @@ if [ -e "$dir/request.json" ]; then
 		echo 2 >"$dir/session.rc"; exit 2
 	else
 		echo "run-session.sh: the worktree is no git repository: the role session's result is not checked" >&2
+		if ! python3 -I "$here/role_check.py" prepare-notes --worktree "$wt" --dir "$dir"; then
+			echo 2 >"$dir/session.rc"; exit 2
+		fi
 	fi
 fi
 unset ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN
@@ -299,6 +304,14 @@ print(g if g in ("tester", "implementer", "reviewer") else "")' "$dir/request.js
 			echo "run-session.sh: the violation of this role session cannot be recorded in $dir" >&2
 		python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$dir/snapshot" >/dev/null ||
 			{ reason="$reason; the worktree could not be restored"; printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation"; }
+	fi
+fi
+# The loop publishes only when it knows that the request will not restart.
+# A directly invoked runner has no loop to publish for it.
+if [ -e "$dir/request.json" ] && [ -z "$loop_handoff" ]; then
+	if ! python3 -I "$here/role_check.py" publish-notes --worktree "$wt" --dir "$dir"; then
+		echo "run-session.sh: orchestrator notes could not be published from $dir" >&2
+		rc=2
 	fi
 fi
 # the role-run fill (C03-AC-6): once the record stage has ended and before session.rc, a worktree with a role-run file is filled

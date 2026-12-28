@@ -23,6 +23,11 @@ cleanup() {
 }
 trap cleanup EXIT
 . "$src/testdata/lib/common.sh"
+# The synthetic subscription is available to capacity, independently of the recorded session rejections.
+mkdir -p "$tmp/s45-bin" "$tmp/s45-login" || exit 1
+ln -s "$src/testdata/harness/codex/codex" "$tmp/s45-bin/codex" || exit 1
+printf 'chatgpt\n' >"$tmp/s45-login/fake-login"
+export PATH="$tmp/s45-bin:$PATH" CODEX_HOME="$tmp/s45-login"
 unset NOODLEBOT_DATA NOODLEBOT_VERSION SCHED_PROFILE SCHED_PROFILES SCHED_HARNESS SCHED_MAX SCHED_START_GAP \
 	USAGE_5H_LIMIT USAGE_7D_PACE USAGE_7D_MARGIN USAGE_PROBE USAGE_PROBE_AGE USAGE_PROBE_EVERY \
 	METERED SPEND_LIMIT_USD SPEND_UNKNOWN_USD SPEND_RESERVE_USD MAX_SESSIONS COOLDOWN HARNESS

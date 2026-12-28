@@ -202,15 +202,20 @@ s17stop sc0
 # A fake codex on PATH: `login status` reports a ChatGPT login and `features list` reports the hooks feature enabled, so a
 # Codex profile is available and a node-kind (role-dispatching) selection can choose it; a review selection must not.
 s17fake_codex() {
+	ln -s "$src/testdata/S45" "$S17/bin/s45-quota" || return 1
 	cat >"$S17/bin/codex" <<'EOT'
 #!/bin/sh
 case "$*" in
 "login status") echo "Logged in using ChatGPT" ;;
 "features list") echo "hooks stable true" ;;
+"app-server --listen stdio://") exec python3 -I -B "$(dirname "$(readlink -f "$0")")/s45-quota/app-server.py" ;;
 esac
 exit 0
 EOT
 	chmod +x "$S17/bin/codex"
+	# The direct selectors need the app-server fake on PATH outside s17loop.
+	mkdir -p "$S17/codex-bin" && ln -s ../bin/codex "$S17/codex-bin/codex" || return 1
+	export PATH="$S17/codex-bin:$PATH"
 }
 hold_n() { local n; n=$(grep -cF -- "$2" "$(s17log "$1")" 2>/dev/null || true); printf '%s' "${n:-0}"; }
 held_ok() { # tag n sha: no fake claude call, no session, no attempt, no post, no FAILED

@@ -35,6 +35,7 @@ same_but_scope() { grep -v '^scope:' "$sc/screen-$1" | cmp -s - "$sc/base"; }
 one_scope() { [ "$(grep -c '^scope:' "$sc/screen-$1")" = 1 ]; }
 sline() { grep '^scope:' "$sc/screen-$1" | grep -qE -- "$2"; }
 
+NOODLEBOT_NOW=2027-01-10T12:00:00; export NOODLEBOT_NOW   # S57: the clock, before the fixed usage.json's resets (from 2027-01-15): a window past its reset shows no reading
 screen none
 echo 'scope 319 42' >"$root/state/proj/scope"; screen on
 echo hold >"$root/state/proj/scope"; screen hold
@@ -63,6 +64,7 @@ ok "S20-AC-7: it is not shown as FAILED" sh -c "! grep -q FAILED '$sc/screen-hel
 ok "S20-AC-7: a listed answered node's line is the one with no scope" test "$(grep 'H06 answered' "$sc/screen-listed")" = "$(grep 'H06 answered' "$sc/screen-answered")"
 ok "S20-AC-7 (unchanged): with no scope file the answered node's line does not speak of the scope" sh -c "grep -q 'H06 answered: ' '$sc/screen-answered' && ! grep -qi scope '$sc/screen-answered'"
 
+unset NOODLEBOT_NOW   # S57: the loops below run on the real clock
 # ---- the real loop writes and removes the file ----
 for t in w e u; do s20new "$t"; s20repo "$t" "I01:500"; done
 mkdir -p "$(s20state u)"

@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | S34, S36 | none | M |
 
-**Owns:** Node orchestrator note handling during routed role requests in `plugin/skills/node/SKILL.md` and, as needed, the role-request and result-check paths in `scheduler/roles.py`, `scheduler/role_check.py`, `scheduler/run-session.sh` and `scheduler/loop.sh`. The note-handling instructions in `scheduler/harnesses/README.md`. New `scheduler/run-session-s48.test.sh` and `scheduler/loop-s48.test.sh`, with their `Makefile` entries.
+**Owns:** Node orchestrator note handling during routed role requests in `plugin/skills/node/SKILL.md` and, as needed, the role-request and result-check paths in `scheduler/roles.py`, `scheduler/role_check.py`, `scheduler/run-session.sh` and `scheduler/loop.sh`. The note-handling instructions in `scheduler/harnesses/README.md`. New `scheduler/run-session-s48.test.sh`, `scheduler/loop-s48.test.sh`, `scheduler/run-session-s48-dir.test.sh` and `scheduler/loop-s48-dir.test.sh`, with their `Makefile` entries.
 **Resolves:** #436
 
 ## Purpose

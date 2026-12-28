@@ -1,0 +1,6 @@
+# the listed repositories (~/.config/noodlebot/repos)
+acme/widgets   # main ledger
+
+acme/gears
+acme/gadgets   # its ledger path is a directory (made by the test)
+acme/ghost     # no ledger at all

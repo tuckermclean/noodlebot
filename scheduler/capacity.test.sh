@@ -825,5 +825,8 @@ if [ "$nurc" = 0 ] && [ "$nuo" = "none: plain: $nuh" ]; then
 	pass "T06-AC-4: with usage.py unusable a stored rejected window not yet reset is a hard hold that --priority does not pass"
 else fail "T06-AC-4: unusable usage.py, --priority with a stored rejected window: want [none: plain: $nuh], got rc [$nurc], out [$nuo]"; fi
 
+S45_SLICE_3=1 python3 -I -B "$src/testdata/S45/capacity-cases.py" "$src" "$tmp/S45-capacity" ||
+	fail "S45-AC-2/S45-AC-3 slice 3 capacity checks"
+
 if [ "$fails" -ne 0 ]; then echo "FAIL: $fails check(s) failed"; exit 1; fi
 echo "PASS: all capacity checks"

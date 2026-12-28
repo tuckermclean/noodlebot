@@ -18,6 +18,7 @@ TESTS = \
 	scheduler/report-review.test.sh \
 	scheduler/report-regress.test.sh \
 	scheduler/report-g03.test.sh \
+	scheduler/report-c04.test.sh \
 	scheduler/loop-g03-skills.test.sh \
 	scheduler/report-g02.test.sh \
 	scheduler/report-queue.test.sh \
@@ -25,6 +26,7 @@ TESTS = \
 	scheduler/report-u04.test.sh \
 	scheduler/report-u05.test.sh \
 	scheduler/report-u07.test.sh \
+	scheduler/report-u08.test.sh \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
 	scheduler/models.test.sh \
@@ -43,8 +45,12 @@ TESTS = \
 	scheduler/loop-s36-orphan.test.sh \
 	scheduler/loop-s36-pid.test.sh \
 	scheduler/loop-s36-pid2.test.sh \
+	scheduler/loop-s48.test.sh \
+	scheduler/loop-s48-dir.test.sh \
 	scheduler/run-session-s36.test.sh \
 	scheduler/run-session-s47.test.sh \
+	scheduler/run-session-s48.test.sh \
+	scheduler/run-session-s48-dir.test.sh \
 	scheduler/role-check-s36b.test.sh \
 	scheduler/role-check-s36c.test.sh \
 	scheduler/role-check-s36d.test.sh \
@@ -77,6 +83,7 @@ TESTS = \
 	scheduler/loop-s17.test.sh \
 	scheduler/loop-s17-wait.test.sh \
 	scheduler/loop-s17-fail.test.sh \
+	scheduler/review-u08.test.sh \
 	scheduler/turn-s17.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
@@ -88,6 +95,7 @@ TESTS = \
 	scheduler/status-s20.test.sh \
 	scheduler/readme-s20.test.sh \
 	scheduler/report-t06.test.sh \
+	scheduler/report-s57.test.sh \
 	scheduler/status-t06.test.sh \
 	scheduler/readme-t06.test.sh \
 	scheduler/readme-t09.test.sh \
@@ -100,6 +108,7 @@ TESTS = \
 	scheduler/priority-t07.test.sh \
 	scheduler/usage.test.sh \
 	scheduler/usage-t06.test.sh \
+	scheduler/usage-s57.test.sh \
 	scheduler/capacity.test.sh \
 	scheduler/capacity-s27.test.sh \
 	scheduler/capacity-s28.test.sh \
@@ -332,6 +341,7 @@ TESTS = \
 	scheduler/harness-s16.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
+	scheduler/attempt_stats.test.sh \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s21.test.sh \
 	scheduler/harness-s29.test.sh \
@@ -382,6 +392,7 @@ TESTS = \
 	scheduler/site-u04.test.sh \
 	scheduler/site-u05.test.sh \
 	scheduler/site-u07.test.sh \
+	scheduler/site-w07.test.sh \
 	scheduler/nbctl.test.sh \
 	scheduler/feedback.test.sh \
 	scheduler/pickup.test.sh \
@@ -431,7 +442,8 @@ TESTS = \
 	scheduler/loop-independence-preserve.test.sh \
 	scheduler/loop-d32-deferral.test.sh \
 	container/entrypoint.test.sh \
-	container/container.test.sh
+	container/container.test.sh \
+	scheduler/loop-s45.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)
