@@ -21,7 +21,10 @@
 # The review step (S17): with ~/.config/noodlebot/reviewer-token and a non-empty ~/.config/noodlebot/reviewer-login and no
 # $NOODLEBOT_DATA/state/review.stop, each tick starts one background pass unless one still runs (a lock under state/<name>/review/).
 # The pass runs reviewer.py candidates with --settle SCHED_REVIEW_SETTLE (default 600) and --bot-login from the first line of
-# ~/.config/noodlebot/login when it is non-empty, takes the first eligible PR in PR number order, runs reviewer.py prepare, and
+# ~/.config/noodlebot/login when it is non-empty, publishes each in-scope open PR's candidate state (one line
+# "<head sha> <state>", replaced by rename, for report.py) in state/<name>/review/<N>/candidate, or in
+# state/<name>/review/candidate.<N> for a PR the review step will not take, takes the first
+# eligible PR in PR number order, runs reviewer.py prepare, and
 # lists the unit review/<N> with the waiting units (started through the queue or directly, with the throttle's hold). The
 # review session starts read-only (SCHED_READ_ONLY=1; run-session.sh passes --read-only and exports no NOODLEBOT_FORGE* or token),
 # with the model role final_reviewer (S23). Its end copies the session log into the job folder review/<N>/<sha>/ and, when the
@@ -4481,13 +4484,16 @@ review_attempts() {
 # review_launch: start one background review pass unless one still runs (rv_pid, and a non-blocking flock on
 # state/<name>/review/pass.lock for a restarted loop or another process). review_tick calls it once the review step is on.
 # The pass runs reviewer.py candidates with --settle
-# and --bot-login (when the bot login is known), takes the first eligible PR in PR number order, skips a head already
-# prepared or a live review session, runs reviewer.py prepare and writes the pending unit (N, sha, job, worktree) for
-# review_tick. All reviewer.py calls carry the reviewer profile and its token script in their own environment; failures go
-# to state/<name>/review.log and start nothing. With the work scope (SCHED_SCOPE_ISSUES), each open PR is decided by
-# scope.py (--kind review) before candidates: candidates runs against a shadow state so an out-of-scope PR's seen file
-# never creates its state/review/<N> folder, out-of-scope PRs are skipped (marking their held line for review_tick), and
-# the first eligible in-scope PR is prepared.
+# and --bot-login (when the bot login is known), publishes each in-scope open PR's already computed candidate state
+# ("<head sha> <state>", replaced by rename; U08): eligible, settling, CI running or session live in
+# state/review/<N>/candidate; draft PR, outside author or bot login unknown in the flat state/review/candidate.<N>, which
+# makes no review/<N> folder; the other file is removed. It takes the first eligible PR in PR number
+# order, skips a head already prepared or a live review session, runs reviewer.py prepare and writes the pending unit
+# (N, sha, job, worktree) for review_tick. All reviewer.py calls carry the reviewer profile and its token script in their own
+# environment; failures go to state/<name>/review.log and start nothing. With the work scope (SCHED_SCOPE_ISSUES), each open
+# PR is decided by scope.py (--kind review) before candidates: candidates runs against a shadow state so an out-of-scope
+# PR's seen file never creates its state/review/<N> folder, out-of-scope PRs are skipped (marking their held line for
+# review_tick, and losing any candidate snapshot), and the first eligible in-scope PR is prepared.
 rv_pid='' rv_pre='' rv_n=0
 declare -A rvheld=()
 review_launch() {
@@ -4544,6 +4550,26 @@ review_launch() {
 			rm -rf "$rvsh"; rvsh=''; trap - EXIT
 		fi
 		[ "$crc" = 0 ] || exit 0
+		# U08: publish each in-scope PR's already computed candidate state for report.py, by rename (a reader sees the old line
+		# or the new one, never a partial one). A state a review can wait for goes to review/<N>/candidate; one the review step
+		# will not take (draft PR, outside author, bot login unknown) goes to the flat review/candidate.<N>, so it makes no
+		# review/<N> folder. The other of the two is removed (both for an out-of-scope PR), so no earlier state stays behind.
+		while IFS=$'\t' read -r cn csha cst; do
+			[ -n "${cn:-}" ] || continue
+			[ -n "${csha:-}" ] || continue
+			[ -n "${cst:-}" ] || continue
+			if [ "$scope_set" = 1 ] && [ -z "${inscope[$cn]:-}" ]; then
+				rm -f "$state/review/$cn/candidate" "$state/review/candidate.$cn"
+				continue
+			fi
+			case $cst in
+			eligible | settling | 'CI running' | 'session live')
+				mkdir -p "$state/review/$cn" || continue
+				d=$state/review/$cn/candidate pn=$state/review/candidate.$cn ;;
+			*) d=$state/review/candidate.$cn pn=$state/review/$cn/candidate ;;
+			esac
+			printf '%s %s\n' "$csha" "$cst" >"$d.tmp.$$" && mv -f "$d.tmp.$$" "$d" && rm -f "$pn"
+		done < <(printf '%s\n' "$out")
 		while IFS=$'\t' read -r cn csha cst; do
 			[ -n "${cn:-}" ] || continue
 			[ "$cst" = eligible ] || continue

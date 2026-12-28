@@ -26,6 +26,7 @@ TESTS = \
 	scheduler/report-u04.test.sh \
 	scheduler/report-u05.test.sh \
 	scheduler/report-u07.test.sh \
+	scheduler/report-u08.test.sh \
 	scheduler/issues.test.sh \
 	scheduler/scope.test.sh \
 	scheduler/models.test.sh \
@@ -82,6 +83,7 @@ TESTS = \
 	scheduler/loop-s17.test.sh \
 	scheduler/loop-s17-wait.test.sh \
 	scheduler/loop-s17-fail.test.sh \
+	scheduler/review-u08.test.sh \
 	scheduler/turn-s17.test.sh \
 	scheduler/loop-s20.test.sh \
 	scheduler/loop-s20-queue.test.sh \
