@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "files": {
+    "pools": {"object": {
+      "pools": {"array": {"object": {
+        "name": "string",
+        "harness": {"nullable": "string"},
+        "state": "string",
+        "reason": {"nullable": "string"},
+        "reopens": {"nullable": "integer"},
+        "windows": {"array": {"object": {
+          "name": "string",
+          "utilization": {"nullable": "number"},
+          "resets_at": {"nullable": "integer"},
+          "status": {"nullable": "string"}
+        }}},
+        "running": "integer",
+        "max_sessions": {"nullable": "integer"},
+        "spend": {"nullable": {"object": {
+          "settled_usd": "number",
+          "unknown_usd": "number",
+          "reserved_usd": "number",
+          "limit_usd": {"nullable": "number"}
+        }}},
+        "history": {"array": {"object": {
+          "t": "integer",
+          "u": "number"
+        }}}
+      }}},
+      "month": {"nullable": {"object": {
+        "month": "string",
+        "spend_usd": "number",
+        "budget_usd": "number"
+      }}},
+      "recent": {"array": {"object": {
+        "pool": "string",
+        "harness": {"nullable": "string"},
+        "kind": "string",
+        "started": "integer"
+      }}},
+      "summary": {"object": {
+        "open": {"array": "string"},
+        "reopens": {"nullable": "integer"}
+      }}
+    }}
+  }
+}

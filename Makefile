@@ -394,6 +394,7 @@ TESTS = \
 	scheduler/site-u05.test.sh \
 	scheduler/site-u07.test.sh \
 	scheduler/site-w07.test.sh \
+	scheduler/site-w08.test.sh \
 	scheduler/nbctl.test.sh \
 	scheduler/feedback.test.sh \
 	scheduler/pickup.test.sh \
