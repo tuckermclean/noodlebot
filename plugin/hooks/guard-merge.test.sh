@@ -309,5 +309,110 @@ handled 'git add of the top pathspec' 'git add :/ && git commit -m x'
 handled 'git add of a pattern' "git add 'd/*' && git commit -m x"
 allow "R03-AC-5: adding another file in the same command keeps the excuse" orchestrator 'git add src.txt && git commit -m x'
 
+# ---------- R03-AC-4, AC-3: a conflict that moved the branch's test file elsewhere; dropping it is not excused ----------
+# The incoming commit renames a.test.sh and both sides edit the same line; the conflict is under the new name only.
+new ac4-ren-conflict
+put a.test.sh l1 l2 l3 l4 l5 l6 l7 l8
+save 'base a'
+incoming
+g mv a.test.sh c.test.sh
+put c.test.sh l1 l2 l3 l4 l5 l6 l7 incoming
+save incoming
+ours
+put a.test.sh l1 l2 l3 l4 l5 l6 l7 branch
+save ours
+merge
+need "ac4-ren-conflict: c.test.sh is in conflict" unmerged c.test.sh
+g rm -f c.test.sh
+need "ac4-ren-conflict: nothing left unmerged" no_unmerged
+refuse "R03-AC-4: a file the branch modified, renamed by the incoming commit with a conflict, then dropped" a.test.sh orchestrator
+
+# The incoming commit renames a.test.sh onto a file the branch adds; keeping the branch's file drops a.test.sh's edits.
+new ac4-ren-add
+put a.test.sh l1 l2 l3 l4 l5 l6 l7 l8
+save 'base a'
+incoming
+g mv a.test.sh b.txt
+put b.txt l1 l2 l3 l4 l5 l6 l7 incoming
+save incoming
+ours
+put a.test.sh branch l2 l3 l4 l5 l6 l7 l8
+put b.txt 'added by the branch'
+save ours
+merge
+need "ac4-ren-add: b.txt is in conflict" unmerged b.txt
+g checkout HEAD -- b.txt
+need "ac4-ren-add: nothing left unmerged" no_unmerged
+need "ac4-ren-add: the removal of a.test.sh is staged" staged_differs a.test.sh
+refuse "R03-AC-4: a file the branch modified, renamed by the incoming commit onto a file the branch adds" a.test.sh orchestrator
+
+# The incoming commit renames the directory t; git moves the branch's new file into u, which is then dropped.
+new ac3-dirren
+put t/x.test.sh l1 l2 l3 l4 l5 l6 l7 l8
+save 'base t'
+incoming
+g mv t u
+save incoming
+ours
+put t/new.test.sh 'added by the branch'
+save ours
+merge
+need "ac3-dirren: u/new.test.sh is in conflict" unmerged u/new.test.sh
+g rm -f u/new.test.sh
+need "ac3-dirren: nothing left unmerged" no_unmerged
+need "ac3-dirren: the removal of t/new.test.sh is staged" staged_differs t/new.test.sh
+refuse "R03-AC-3: a file only the branch added, moved by the incoming directory rename, then dropped" t/new.test.sh orchestrator
+
+# A conflict elsewhere does not end the excuse for an incoming rename of a file the branch did not touch.
+new ac1-ren
+incoming
+put src.txt incoming
+g mv chg.test.sh ren.test.sh
+save incoming
+ours
+put src.txt ours
+save ours
+merge
+need "ac1-ren: src.txt is in conflict" unmerged src.txt
+put src.txt resolved
+g add src.txt
+need "ac1-ren: nothing left unmerged" no_unmerged
+need "ac1-ren: the removal of chg.test.sh is staged" staged_differs chg.test.sh
+allow "R03-AC-1: orchestrator commits a resolved merge carrying an incoming rename of a test file" orchestrator
+
+# ---------- R03-AC-5: the guard's root below the top of the repository ----------
+new ac5-subroot
+put d/a.test.sh one
+save 'base d'
+incoming
+put d/a.test.sh one incoming
+save incoming
+ours
+put src.txt ours
+save ours
+merge
+need "ac5-subroot: d/a.test.sh is staged" staged_differs d/a.test.sh
+err=$(python3 -I -B "$guard" --role orchestrator --kind shell --root "$r/d" \
+	--command='git mv a.test.sh a.txt && git commit -m x' </dev/null 2>&1 >/dev/null); rc=$?
+case $rc:$err in
+2:*"a.test.sh is one"*) ok "R03-AC-5: a path the same command moves, with the root in a subdirectory" ;;
+*) bad "R03-AC-5: a path the same command moves, with the root in a subdirectory: want block naming a.test.sh, got exit $rc: $err" ;;
+esac
+
+# ---------- R03-AC-5: a forced add of everything re-adds an ignored leftover over the incoming removal ----------
+new ac5-force
+incoming
+g rm rm.test.sh
+save incoming
+ours
+put src.txt ours
+save ours
+merge
+put .git/info/exclude rm.test.sh
+put rm.test.sh 'ignored leftover'
+need "ac5-force: rm.test.sh is ignored" g check-ignore -q rm.test.sh
+allow "R03-AC-5: without a forced add the incoming removal stays excused" orchestrator 'git add -A && git commit -m x'
+refuse "R03-AC-5: a path the same command adds by force with -A" rm.test.sh orchestrator 'git add -A -f && git commit -m x'
+
 [ "$fails" -eq 0 ] || { printf '%s failure(s)\n' "$fails"; exit 1; }
 echo "all passed"
