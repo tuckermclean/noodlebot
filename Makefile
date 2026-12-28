@@ -351,6 +351,7 @@ TESTS = \
 	scheduler/harness-s42.test.sh \
 	scheduler/harness-s44.test.sh \
 	scheduler/capacity-s42.test.sh \
+	scheduler/capacity-w08.test.sh \
 	scheduler/loop-s42.test.sh \
 	scheduler/roles.test.sh \
 	scheduler/role-check.test.sh \

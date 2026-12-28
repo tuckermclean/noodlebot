@@ -8,6 +8,7 @@
   capacity.py [--now EPOCH] hold --profile P --kind cooldown|balance [--until EPOCH]
   capacity.py [--now EPOCH] provider --profile P [--cap USD] [--balance USD]
   capacity.py [--now EPOCH] refresh --profile P
+  capacity.py [--now EPOCH] pools
 
 The record is $NOODLEBOT_DATA/state/capacities.json, {"profiles": {NAME: {...}}}, replaced atomically under an exclusive
 lock on state/capacities.lock. state/capacities.initialized is written when the ledger is first created. A ledger that is
@@ -52,6 +53,14 @@ file with HARNESS=codex) is refused for them, with the reason "harness <name> la
 goes on down the order. S17: with --kind review (a read-only review session) a profile whose harness has no read-only start
 or whose claude-code credential is not OAuth is refused, with harness.py's reason and a status line, and the selection goes
 on down the order. The other kinds, and no --kind, select as before.
+
+W08: pools prints one JSON object, {"pools": [...], "month": ...}, read only. Each recorded pool, in the record's order,
+gives its state (eligible, soft_hold, hard_hold or off), the reason select gives it (null when eligible), the epoch it
+reopens (null when nothing says when), its harness, its windows, its running sessions and session cap and, for a metered
+pool, its spend against its limit. The refusals are view's, as select judges them. month is the UTC month's metered
+spend against MONTHLY_USD when the budget file is readable. It takes no lock, claim or reservation, writes nothing (not the
+ledger, its marker, the lock or the state folder), makes no provider call and reads the Codex quota from its cache only.
+A ledger that is missing, lost or corrupt gives "pools": [].
 """
 import argparse
 import fcntl
@@ -505,17 +514,21 @@ def accounting(state, fd):
     if st == "ok" and fd is None:
         why = "cannot be written (its state folder cannot be locked)"
     if st == "ok" and fd is not None:
-        # A dead loop with its PID file still staged never handed the claim to
-        # a session. Release that reservation, including metered exposure.
-        # A published or paused session keeps its claim for settlement.
-        for en in led["profiles"].values():
-            claims = en.get("claims", {})
-            for key, cl in list(claims.items()):
-                h = cl.get("holder") or {}
-                if "launch" in h and proc_start(h["pid"]) != h["start"] and os.path.isfile(h["launch"]) \
-                        and not os.path.lexists(os.path.join(key, "session.pid")):
-                    del claims[key]
+        drop_stale(led)
     return led, st == "ok" and fd is not None, why
+
+
+def drop_stale(led):
+    """Release the claims of a dead loop that never handed its claim to a session: its PID file is still staged, so the
+    reservation goes, metered exposure included. A published or paused session keeps its claim for settlement. In memory
+    only: accounting writes it under the lock, and pools judges the record as select would."""
+    for en in led["profiles"].values():
+        claims = en.get("claims", {})
+        for key, cl in list(claims.items()):
+            h = cl.get("holder") or {}
+            if "launch" in h and proc_start(h["pid"]) != h["start"] and os.path.isfile(h["launch"]) \
+                    and not os.path.lexists(os.path.join(key, "session.pid")):
+                del claims[key]
 
 
 def live_pid(pidfile):
@@ -686,11 +699,26 @@ def quota_facts(c):
             "window": five, "error": c.quota.get("error")}
 
 
+def cooldown_text(until):
+    """The refusal of a profile in its cooldown (view's text; pools matches a refusal to its end by it)."""
+    return "cooldown until %d" % until
+
+
+def usage_limit_text(until):
+    """The refusal of a Codex profile held by its usage limit (codex_refusals' text; pools matches it likewise)."""
+    return "usage limit until %d" % until
+
+
+def reserve_text(used, limit):
+    """The refusal of a Codex profile whose five-hour quota is at its reserve (codex_refusals' text)."""
+    return "Codex five-hour quota %.0f%% used reaches reserve %.0f%%" % (used * 100, limit * 100)
+
+
 def codex_refusals(name, c, quota):
     reasons = []
     until = c.codex.get(name)   # S27's provider rejection holds through its reset.
     if until is not None and until > c.now:
-        reasons.append("usage limit until %d" % until)
+        reasons.append(usage_limit_text(until))
     if quota and c.quota_gate:
         if quota["status"] == "missing":
             reasons.append("Codex quota reading missing; no usable five-hour headroom")
@@ -699,9 +727,19 @@ def codex_refusals(name, c, quota):
                 else "read is over 120 seconds old"
             reasons.append("Codex quota reading expired (%s)" % detail)
         elif quota["utilization"] is not None and quota["utilization"] >= c.lim5:
-            reasons.append("Codex five-hour quota %.0f%% used reaches reserve %.0f%%"
-                           % (quota["utilization"] * 100, c.lim5 * 100))
+            reasons.append(reserve_text(quota["utilization"], c.lim5))
     return reasons
+
+
+def window_holds(c, wins, samples):
+    """(hard, soft): the holds on the windows at c's time, as usage.holds makes them (T06-AC-2). Without a usable
+    usage.py there is no reading, and a stored window rejected and not yet reset still holds (T06 Q4), with no soft hold."""
+    if usage is not None:
+        hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
+        return hard, soft
+    # resetsAt is a finite number here: values() checks every stored window
+    return ["%s window rejected" % w.replace("_", "-") for w, r in wins.items()
+            if r.get("status") == "rejected" and r["resetsAt"] > c.now], []
 
 
 def view(name, c, key=None, priority=False, candidate=None):
@@ -716,7 +754,7 @@ def view(name, c, key=None, priority=False, candidate=None):
         s, perr = None, str(e)
     codex = codex_harness(name)
     wins = {w: dict(r) for w, r in v["windows"].items()}   # the stored windows stand when usage.py is unusable (T06-AC-4)
-    samples, hard, soft = v["samples"], [], []   # kept as stored when usage.py is unusable; a rejected one still holds
+    samples = v["samples"]   # kept as stored when usage.py is unusable
     quota_contexts = dict(v["quota_contexts"])
     quota_context = v["quota_context"] if usage is None else c.quota_context
     context_changed = codex and v["quota_context"] != quota_context
@@ -732,7 +770,7 @@ def view(name, c, key=None, priority=False, candidate=None):
         wins = {w: dict(r) for w, r in saved_windows.items()} if isinstance(saved_windows, dict) else {}
         samples = ([s for s in saved_samples if isinstance(s, list) and len(s) >= 3
                     and all(number(x) is not None for x in s[:3])] if isinstance(saved_samples, list) else [])
-    if usage is not None:   # the readings merged into the stored windows, and the holds usage.py makes of them
+    if usage is not None:   # the readings merged into the stored windows
         readings = c.readings.get(name) or {}
         for w, r in readings.items():
             # a reading whose reset or utilization is not a finite number is left out, as a corrupt log's values are
@@ -744,11 +782,7 @@ def view(name, c, key=None, priority=False, candidate=None):
                     and number(r.get("utilization")) is not None:
                 usage.merge(wins, w, r)
         samples = usage.window_samples(wins, samples, c.now)
-        hard, soft, _, _, _ = usage.holds(wins, samples, c.now, c.lim5, c.margin7, c.pace7)
-    else:   # no usable usage.py: no reading; a stored window rejected and not yet reset still holds (T06 Q4)
-        # resetsAt is a finite number here: values() checks every stored window
-        hard = ["%s window rejected" % w.replace("_", "-") for w, r in wins.items()
-                if r.get("status") == "rejected" and r["resetsAt"] > c.now]
+    hard, soft = window_holds(c, wins, samples)   # usage.py's holds, or the stored rejected windows without it
     if v["balance_hold"]:
         hard.append("balance hold")
     quota = quota_facts(c) if codex else {}
@@ -771,7 +805,7 @@ def view(name, c, key=None, priority=False, candidate=None):
     if soft and not priority:
         refuse += soft
     if cool_on:
-        refuse.append("cooldown until %d" % cool)
+        refuse.append(cooldown_text(cool))
     if s is not None and s["max"] is not None and running + waiting >= s["max"]:
         refuse.append("session cap %d reached: %d running, %d pending" % (s["max"], running, waiting))
     if metered:
@@ -1079,6 +1113,93 @@ def run(a, now, state, fixed_now=None):
             os.close(quota_fd)
 
 
+def ends_of(c, fields):
+    """{refusal text: when its hold ends} for the holds that have an end (W08 Contract, reopens): a window's hold at its
+    reset, the cooldown and the Codex usage limit at theirs, and a Codex five-hour quota at its reserve at its reset. The
+    texts are view's, so a refusal is matched to its end by its text."""
+    ends = {}
+    for w, r in fields["windows"].items():
+        hard, soft = window_holds(c, {w: r}, fields["samples5h"])
+        ends.update(dict.fromkeys(hard + soft, int(r["resetsAt"])))
+    cool = fields["cooldown_until"]
+    if cool is not None and cool > c.now:
+        ends[cooldown_text(cool)] = int(cool)
+    until = fields.get("usage_limit_until")
+    if until is not None and until > c.now:
+        ends[usage_limit_text(until)] = int(until)
+    quota = quota_facts(c) if fields["quota_applies"] else {}
+    if quota and c.quota_gate and quota["status"] in ("current", "stale") and quota["utilization"] is not None \
+            and quota["utilization"] >= c.lim5:
+        ends[reserve_text(quota["utilization"], c.lim5)] = int(quota["resetsAt"])
+    return ends
+
+
+def reopens_of(c, fields, why):
+    """When a refused pool reopens (W08 Contract): the latest end among its refusals, or None when it has none, or when
+    one of them has no end (a balance hold, a budget, the session cap, the credential or the settings, a quota with no
+    reading)."""
+    ends = ends_of(c, fields)
+    if not why or any(r not in ends for r in why):
+        return None
+    return max(ends[r] for r in why)
+
+
+def pool_report(name, c):
+    """One recorded pool as `pools` reports it (W08 Contract). Its refusals are view's, judged as select judges them:
+    off when its settings or its credential cannot be read, eligible when nothing refuses it, soft_hold when only the
+    soft holds do (a priority start would take it), else hard_hold."""
+    fields, why, _ = view(name, c)
+    try:
+        off = not readable(settings(name)["cred"])
+    except Bad:
+        off = True
+    if off:
+        state = "off"
+    elif not why:
+        state = "eligible"
+    elif view(name, c, priority=True)[1]:
+        state = "hard_hold"
+    else:
+        state = "soft_hold"
+    wins = [{"name": n, "utilization": w["utilization"], "resets_at": w["resetsAt"], "status": w["status"]}
+            for n, w in fields["windows"].items()]
+    until = fields.get("usage_limit_until")
+    if until is not None and until > c.now:
+        wins.append({"name": "usage_limit", "utilization": None, "resets_at": until, "status": "rejected"})
+    spend = None
+    if fields["metered"]:
+        spend = {"settled_usd": fields["settled_usd"], "unknown_usd": fields["unknown_usd"],
+                 "reserved_usd": fields["reserved_usd"], "limit_usd": fields["admission_limit_usd"]}
+    return {"name": name, "harness": harness_of(name), "state": state, "reason": "; ".join(why) or None,
+            "reopens": reopens_of(c, fields, why), "windows": sorted(wins, key=lambda w: w["name"]),
+            "running": fields["running"], "max_sessions": fields["max_sessions"], "spend": spend}
+
+
+def pools(state, now):
+    """The `pools` report (W08-AC-1, -2): {"pools": [pool_report of each recorded pool, in the record's order],
+    "month": ...}. Read only: no lock, claim, reservation or write (of the ledger, its marker, the lock or the state
+    folder), no provider call and no Codex quota refresh (the quota's cache is read). A ledger that is missing, lost or
+    corrupt gives no pool."""
+    led, st = load(state)
+    if st != "ok":
+        return {"pools": [], "month": None}
+    drop_stale(led)   # select's release of a dead loop's staged claim, in memory
+    quota_context = usage.codex_quota_context() if usage is not None else None
+    bud, bud_err = read_budget(budget_file())
+    c = types.SimpleNamespace(
+        now=now, state=state, led=led, acct=None, codex=codex_holds(state), gap=start_gap(),
+        readings=usage.readings(state, now, quota_context) if usage is not None else {},
+        quota=usage.read_codex_quota(state) if usage is not None else None, quota_context=quota_context,
+        quota_gate=os.environ.get("SCHED_THROTTLE", "1") == "1", lim5=float(os.environ.get("USAGE_5H_LIMIT", "0.90")),
+        margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")), pace7=os.environ.get("USAGE_7D_PACE") == "1",
+        budget=bud, budget_err=bud_err)
+    out = {"pools": [pool_report(name, c) for name in led["profiles"]], "month": None}
+    if bud is not None:
+        month, _, _, _, spend = monthly(led, now)
+        out["month"] = {"month": month, "spend_usd": spend, "budget_usd": bud}
+    return out
+
+
 def finite_arg(s):
     x = finite(s)
     if x is None:
@@ -1133,10 +1254,14 @@ def main():
     pv.add_argument("--balance", type=finite_arg)
     f = sub.add_parser("refresh", help="clear a balance hold and a cooldown")
     f.add_argument("--profile", required=True)
+    sub.add_parser("pools", help="each recorded pool's state, reason and reopening time, read only: nothing is written")
     a = ap.parse_args()
     now = a.now if a.now is not None else time.time()
     data = os.path.abspath(os.environ.get("NOODLEBOT_DATA") or os.path.join(os.path.expanduser("~"), ".local/share/noodlebot"))
     try:
+        if a.command == "pools":
+            print(json.dumps(pools(os.path.join(data, "state"), now), sort_keys=True))
+            return 0
         out, rc = run(a, now, os.path.join(data, "state"), fixed_now=a.now)
     except Exception as e:   # the reason on stderr and exit 1: a crash starts nothing, as a refusal does
         print("capacity.py: %s" % e, file=sys.stderr)
