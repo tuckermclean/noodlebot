@@ -1,0 +1,21 @@
+{
+  "billing": {
+    "nometer": {
+      "input_usd_per_mtok": 2,
+      "output_usd_per_mtok": 8
+    }
+  },
+  "credentials": {
+    "noauth": {
+      "env": "NOAUTH_KEY"
+    },
+    "notoken": {
+      "file": "~/.config/noodlebot/notoken.token"
+    }
+  },
+  "roles": {
+    "orchestrator": {
+      "target": "b-high"
+    }
+  }
+}

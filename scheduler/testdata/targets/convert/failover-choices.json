@@ -1,0 +1,30 @@
+{
+  "billing": {
+    "paid": {
+      "input_usd_per_mtok": 2,
+      "output_usd_per_mtok": 8
+    }
+  },
+  "efforts": {
+    "cx": {
+      "max": "xhigh"
+    }
+  },
+  "models": {
+    "anthropic": {
+      "haiku": "claude-haiku-test",
+      "opus": "claude-opus-test"
+    },
+    "cx": {
+      "haiku": "gpt-small-test"
+    }
+  },
+  "roles": {
+    "difficult": {
+      "rung": 2
+    },
+    "triage": {
+      "rung": 1
+    }
+  }
+}
