@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | T06 | none | S |
 
-**Owns:** scheduler/usage.py Claude collection, scheduler/report.py and scheduler/status.sh Claude display, scheduler/harnesses/README.md source notes and focused scheduler tests and fixtures with Makefile entries.
+**Owns:** scheduler/usage.py and scheduler/harnesses/claude_code.py Claude collection, scheduler/report.py and scheduler/status.sh Claude display, scheduler/harnesses/README.md source notes and focused scheduler tests and fixtures with Makefile entries.
 **Resolves:** #452
 
 ## Purpose

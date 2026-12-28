@@ -8,7 +8,8 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   records WT in SNAP (made if absent): HEAD and the branch, the index's tree, the tree
                                   of the working files (tracked and untracked, the ignored tracked ones included: through
                                   a temporary index seeded from the index's tree: the session's index gets no working file),
-                                  the untracked ignored files with their sizes and mtimes, the folders, the nested .git
+                                  the untracked ignored files with sizes, mtimes and (for regular node notes) bytes,
+                                  the folders, the nested .git
                                   entries (every .git below the root, the root's own apart: a folder's mode, a file's or a
                                   link's content), a copy of .noodlebot/roles.yaml when there is one, and the git
                                   configuration and hooks (config, config.worktree, hooks, info, commondir and gitdir of the
@@ -39,8 +40,9 @@ neither the user's nor the system's git configuration (GIT_CONFIG_GLOBAL, GIT_CO
                                   index. The nested .git entries the session made are removed first; the files it created
                                   (ignored ones too), the nested repositories and the symbolic links it made are removed, with
                                   the folders they leave empty; a path that cannot be removed does not stop the rest. A changed
-                                  untracked ignored file that existed is not restored (only its size and mtime are kept). Exit 0,
-                                  or 1 with every failure named on stderr.
+                                  ignored node note is restored from its snapshot bytes, once clear_note_place has cleared what
+                                  stands in its place. Other pre-existing ignored files keep only their size and mtime in the
+                                  snapshot and are not restored. Exit 0, or 1 with every failure named on stderr.
 
 A linked worktree's `.git` file (its pointer to its own git directory) is saved by snapshot, compared by check before any
 other git command, and put back by restore before any other git command. Every git command ignores replace objects
@@ -64,6 +66,9 @@ file's bytes but not what git stores.
 Run it as python3 -I role_check.py.
 """
 import argparse
+import base64
+import errno
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -73,6 +78,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import contextmanager, suppress
 
 COMPLETE = "complete"
 RECORD = "record.json"
@@ -451,7 +458,7 @@ def save_roles(wt, d):
     return False
 
 
-def snapshot(wt, d):
+def snapshot(wt, d, request=None):
     """Records the worktree in d, unless d is complete already."""
     os.makedirs(d, exist_ok=True)
     if os.path.isfile(os.path.join(d, COMPLETE)):
@@ -462,6 +469,12 @@ def snapshot(wt, d):
     gitcfg = git_manifest(gdirs)
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         rec = state(wt, tmp)
+    # The snapshot owns its own copy. Neither check nor restore reads the editable note store.
+    baseline = note_baseline(wt)
+    rec["ignored_notes"] = {path: [data, os.lstat(os.path.join(wt, path)).st_mode & 0o777]
+                            for path, data in baseline.items() if path in rec["ignored"]}
+    if request:
+        prepare_notes(request, baseline)
     rec["folders"] = folders(wt)
     rec["roles"] = save_roles(wt, d)
     rec["dotgit"] = dotgit
@@ -484,6 +497,14 @@ def load_guard(path):
     return module
 
 
+def note_matches(wt, path, data):
+    """A missing file or a link in place of a regular note is a change too."""
+    try:
+        return read_relative(wt, note_parts(path)) == data
+    except Failure:
+        return False
+
+
 def changed_paths(wt, rec, now):
     """Every path changed since the snapshot: in the commits since the snapshot's HEAD (both sides of a rename), in the working
     files and the index, among the ignored files, and the nested .git entries that are new or changed (as <dir>/.git)."""
@@ -493,6 +514,9 @@ def changed_paths(wt, rec, now):
             out.update(names(git(wt, "diff-tree", "-r", "--no-renames", "--name-only", "-z", rec[key], now[key])))
     out.update(p for p, sig in now["ignored"].items() if rec["ignored"].get(p) != sig)
     out.update(p for p in rec["ignored"] if p not in now["ignored"])
+    for path, (encoded, _) in rec.get("ignored_notes", {}).items():
+        if path not in out and not note_matches(wt, path, base64.b64decode(encoded, validate=True)):
+            out.add(path)
     out.update(differing(now["nested"], rec["nested"]))
     return out
 
@@ -629,6 +653,7 @@ def restore(wt, d):
     no git command: the failure is named, exit 1. A path that cannot be removed does not stop the rest: the failures are named,
     exit 1."""
     rec = load(d)
+    open_up_tree(wt)  # before anything is listed or removed
     try:
         put_back_dotgit(wt, rec, d)  # before any git command: from here on git reads the worktree's own .git
     except (Failure, OSError) as e:
@@ -654,25 +679,361 @@ def restore(wt, d):
                 failed.append(f"{rel}: {e}")
         git(wt, "read-tree", rec["tree"], index=index)
         git(wt, "checkout-index", "-a", "-f", index=index)
+        for path, (encoded, mode) in rec.get("ignored_notes", {}).items():
+            try:
+                data = base64.b64decode(encoded, validate=True)
+                mtime = rec["ignored"][path][1]
+                if not note_matches(wt, path, data) or os.lstat(os.path.join(wt, path)).st_mtime_ns != mtime:
+                    parts = note_parts(path)
+                    clear_note_place(wt, parts)
+                    write_relative(wt, parts, data, mode, replace_link=True, mtime_ns=mtime)
+            except (Failure, OSError, ValueError) as e:
+                failed.append(f"{path}: {e}")
         git(wt, "read-tree", rec["index"])  # the index last
     if failed:
         raise Failure("could not restore " + "; ".join(failed))
 
 
+def note_parts(path):
+    """A node evidence path, relative to the current worktree, with no path traversal or git metadata."""
+    parts = path.split("/")
+    if (path.startswith("/") or "\\" in path or "\0" in path or len(parts) < 4 or
+            parts[:2] != ["out", "node"] or
+            any(x in ("", ".", "..", ".git") or x.endswith(".tmp") for x in parts)):
+        raise Failure("--path must be a relative out/node/<ID>/<name> path")
+    return parts
+
+
+def open_root(root):
+    """Open a directory without following a link at its final component."""
+    try:
+        return os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise Failure("unsafe note directory %s: %s" % (root, e.strerror or e))
+
+
+def open_parent(root, parts, create=False):
+    """Open the leaf's parent by directory fd, never following a symlink in the path."""
+    fd = open_root(root)
+    try:
+        for part in parts[:-1]:
+            try:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    os.close(fd)
+                    return None, parts[-1]
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd, parts[-1]
+    except OSError as e:
+        os.close(fd)
+        raise Failure("unsafe note path: %s" % (e.strerror or e)) from e
+
+
+def read_relative(root, parts):
+    """Read a regular file by path without following symlinks; missing paths return None."""
+    if not os.path.lexists(root):
+        return None
+    parent, leaf = open_parent(root, parts)
+    if parent is None:
+        return None
+    try:
+        try:
+            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        except FileNotFoundError:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Failure("unsafe note destination: %s" % "/".join(parts))
+            with os.fdopen(fd, "rb") as stream:
+                fd = -1
+                return stream.read()
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    except OSError as e:
+        raise Failure("cannot read note destination %s: %s" % ("/".join(parts), e.strerror or e))
+    finally:
+        os.close(parent)
+
+
+def open_up(name, dir_fd=None):
+    """Gives the owner read, write and search on the folder name (in the folder dir_fd) where a session took them away. The
+    folder is opened as a path only, without following a link, and changed through that descriptor, so nothing else is."""
+    fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if mode & stat.S_IRWXU != stat.S_IRWXU:
+            os.chmod("/proc/self/fd/%d" % fd, mode | stat.S_IRWXU)
+    finally:
+        os.close(fd)
+
+
+def open_up_tree(wt):
+    """open_up on every folder of the worktree, the root's own .git apart, each before it is listed, so that the restore
+    sees and can remove what a session left in them. A folder that cannot be changed is left for the restore to name."""
+    with suppress(OSError):
+        open_up(wt)
+    for root, dirs, _files in os.walk(wt):
+        if root == wt and ".git" in dirs:
+            dirs.remove(".git")
+        for name in dirs:
+            path = os.path.join(root, name)
+            if not os.path.islink(path):
+                with suppress(OSError):
+                    open_up(path)
+
+
+def remove_folder_tree(parent, name):
+    """Removes the folder name, in the folder parent (a directory fd), and what stands in it, bottom-up: folders, and the
+    FIFOs, sockets and links in them, which are unlinked, never opened or followed. A regular file is never removed: it is a
+    Failure. An empty folder goes by rmdir, whatever its permissions."""
+    try:
+        os.rmdir(name, dir_fd=parent)
+        return
+    except OSError as e:
+        if e.errno != errno.ENOTEMPTY:
+            raise
+    open_up(name, parent)
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    try:
+        for entry in os.listdir(fd):
+            st = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                remove_folder_tree(fd, entry)
+            elif stat.S_ISREG(st.st_mode):
+                raise Failure("a folder that holds a file stands where the note is: the file is not removed")
+            else:
+                os.unlink(entry, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent)
+
+
+def clear_note_place(root, parts):
+    """Clears what stands in the way of the note at parts, below root, before the note is written there (S48: restore and the
+    publication both call it). The folders above the note, and the root, get their owner's permissions back. A FIFO, a
+    socket or another entry that is neither a folder, a regular file nor a link is unlinked, never opened, at the note's place
+    or above it. A folder at the note's place is removed by remove_folder_tree. A regular file or a link above the note is
+    refused; at the note's place they are left to the write, which replaces a regular file atomically and a link only where
+    it may."""
+    try:
+        open_up(root)
+        fd = open_root(root)
+    except OSError as e:
+        raise Failure("cannot clear the place of %s: %s" % ("/".join(parts), e.strerror or e))
+    try:
+        for n, part in enumerate(parts):
+            try:
+                st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return  # nothing stands there: the write makes the folders
+            leaf = n == len(parts) - 1
+            if stat.S_ISDIR(st.st_mode):
+                if leaf:
+                    remove_folder_tree(fd, part)
+                    return
+                open_up(part, fd)
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+                os.unlink(part, dir_fd=fd)
+                return
+            elif not leaf:
+                raise Failure("unsafe note path: %s" % part)
+    except OSError as e:
+        raise Failure("cannot clear the place of %s: %s" % ("/".join(parts), e.strerror or e))
+    finally:
+        os.close(fd)
+
+
+def write_relative(root, parts, data, mode, replace_link=False, mtime_ns=None):
+    """Atomically write bytes below root, with directory fds preventing symlink traversal."""
+    parent, leaf = open_parent(root, parts, create=True)
+    tmp = None
+    try:
+        try:
+            existing = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            existing = None
+        if (existing is not None and not stat.S_ISREG(existing.st_mode)
+                and not (replace_link and stat.S_ISLNK(existing.st_mode))):
+            raise Failure("unsafe note destination: %s" % "/".join(parts))
+        for attempt in range(20):
+            candidate = ".note.%d.%d.%d.tmp" % (os.getpid(), time.time_ns(), attempt)
+            try:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=parent)
+                tmp = candidate
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise Failure("cannot allocate a temporary note file for %s" % "/".join(parts))
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            if mtime_ns is not None:
+                os.fchmod(stream.fileno(), mode)
+                os.utime(stream.fileno(), ns=(mtime_ns, mtime_ns))
+            os.fsync(stream.fileno())
+        os.replace(tmp, leaf, src_dir_fd=parent, dst_dir_fd=parent)
+        tmp = None
+        os.fsync(parent)
+    except OSError as e:
+        raise Failure("cannot write note %s: %s" % ("/".join(parts), e.strerror or e))
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp, dir_fd=parent)
+            except OSError:
+                pass
+        os.close(parent)
+
+
+NOTE_STORE = "orchestrator-notes.json"
+
+
+@contextmanager
+def note_store(request):
+    """Serialize baseline capture, note edits and final publication."""
+    parent = open_root(request)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open("orchestrator-notes.lock", flags, 0o600, dir_fd=parent)
+        with os.fdopen(fd, "wb") as lock:
+            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+                raise Failure("the orchestrator note lock is not a regular file")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            raw = read_relative(request, [NOTE_STORE])
+            yield json.loads(raw) if raw is not None else {"baseline": None, "notes": {}, "sealed": False}
+    finally:
+        os.close(parent)
+
+
+def save_notes(request, store):
+    write_relative(request, [NOTE_STORE], json.dumps(store).encode("ascii"), 0o600)
+
+
+def note_baseline(wt):
+    """Capture regular evidence files before any role starts, including ignored files."""
+    baseline = {}
+    try:
+        parent, leaf = open_parent(wt, ["out", "node"])
+    except Failure as e:
+        if isinstance(e.__cause__, NotADirectoryError):
+            return baseline  # out is not a directory we can traverse without following links
+        raise
+    if parent is None:
+        return baseline
+    try:
+        try:
+            fd = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        except (FileNotFoundError, NotADirectoryError):
+            return baseline
+        try:
+            for root, dirs, files, dirfd in os.fwalk(".", dir_fd=fd, onerror=unlisted):
+                dirs[:] = [name for name in dirs if name != ".git" and not name.endswith(".tmp")]
+                for name in files:
+                    rel = os.path.normpath(os.path.join("out", "node", root, name))
+                    if len(rel.split("/")) < 4 or name == ".git" or name.endswith(".tmp") or "\\" in rel:
+                        continue
+                    if stat.S_ISREG(os.stat(name, dir_fd=dirfd, follow_symlinks=False).st_mode):
+                        data = read_relative(wt, note_parts(rel))
+                        if data is not None:
+                            baseline[rel] = base64.b64encode(data).decode("ascii")
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
+    return baseline
+
+
+def prepare_notes(request, baseline):
+    with note_store(request) as store:
+        if store["baseline"] is None:
+            store["baseline"] = baseline
+            save_notes(request, store)
+
+
+def note(wt, request, path, append, read):
+    parts = note_parts(path)
+    data = b"" if read else sys.stdin.buffer.read()
+    with note_store(request) as store:
+        notes = store["notes"]
+        if not read and (store["sealed"] or os.path.exists(os.path.join(request, "result.json"))):
+            raise Failure("the request is closing or finished; write to the evidence path after handoff")
+        if read or append:
+            if path in notes:
+                previous = base64.b64decode(notes[path], validate=True)
+            elif store["baseline"] is not None:
+                previous = base64.b64decode(store["baseline"].get(path, ""), validate=True)
+            elif not os.path.exists(os.path.join(request, "snapshot", COMPLETE)):
+                previous = read_relative(wt, parts) or b""  # waiting for the first start
+            else:
+                raise Failure("this request has no pre-role note baseline")
+            if read:
+                sys.stdout.buffer.write(previous)
+                return
+            data = previous + data
+        notes[path] = base64.b64encode(data).decode("ascii")
+        save_notes(request, store)
+
+
+def publish_notes(wt, request):
+    """Seal the store under the writer lock before publishing, retaining bytes for retry or read."""
+    with note_store(request) as store:
+        if not store["sealed"]:
+            store["sealed"] = True
+            save_notes(request, store)
+        failures = []
+        for path, encoded in store["notes"].items():
+            try:
+                parts = note_parts(path)
+                clear_note_place(wt, parts)  # folders, FIFOs, sockets and lost permissions do not block its publication
+                # Replace a link at a formerly regular note without opening its target.
+                write_relative(wt, parts, base64.b64decode(encoded, validate=True), 0o666,
+                               replace_link=path in (store["baseline"] or {}))
+            except (Failure, OSError, ValueError) as e:
+                failures.append(f"{path}: {e}")
+        if failures:
+            raise Failure("could not publish orchestrator notes: " + "; ".join(failures))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="role_check.py", description="The result check of a role session (S36).")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("snapshot", "check", "restore"):
+    for name in ("snapshot", "check", "restore", "prepare-notes", "note", "publish-notes"):
         p = sub.add_parser(name)
         p.add_argument("--worktree", required=True)
         p.add_argument("--dir", required=True)
+        if name == "snapshot":
+            p.add_argument("--request", help="capture the request's note baseline before the snapshot")
+        if name == "note":
+            p.add_argument("--path", required=True)
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument("--append", action="store_true")
+            mode.add_argument("--read", action="store_true")
         if name == "check":
             p.add_argument("--role", required=True, choices=ROLES)
             p.add_argument("--guard", default=GUARD)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "snapshot":
-            snapshot(a.worktree, a.dir)
+            snapshot(a.worktree, a.dir, a.request)
+        elif a.cmd == "prepare-notes":
+            if not os.path.isfile(os.path.join(a.dir, "snapshot", COMPLETE)):
+                prepare_notes(a.dir, note_baseline(a.worktree))
+        elif a.cmd == "note":
+            note(a.worktree, a.dir, a.path, a.append, a.read)
+        elif a.cmd == "publish-notes":
+            publish_notes(a.worktree, a.dir)
         elif a.cmd == "restore":
             restore(a.worktree, a.dir)
         else:

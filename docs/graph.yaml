@@ -163,4 +163,5 @@ nodes:
   - {id: S54, track: now, name: antigravity-hook-proof, deps: [S50], summary: "Record whether the installed Antigravity CLI invokes a guard and blocks a scratch write unattended, including the failed-hook control"}
   - {id: S55, track: now, name: antigravity-target, deps: [S52, S54, T10], summary: "Exercise the target contract for a Gemini target in Antigravity CLI and advertise only capabilities backed by unattended guard and result evidence"}
   - {id: S56, track: now, name: opencode-go-subscription, deps: [T10], summary: "Exercise a shared OpenCode Go subscription across API routes with a bounded account usage read and provider-reported rolling, weekly and monthly quota"}
+  - {id: D35, track: now, name: scheduler-suite-diagnosis, deps: [S07, S17, S23, T09, M06, D34, S45], summary: "Diagnose scheduler failures under shard load and inside the built image and restore both suites and pass subsequent smoke and manifest checks without weakening any check"}
   - {id: S57, track: now, name: claude-reading, deps: [T06], summary: "Diagnose and repair Claude quota collection and show unavailable windows in both status views"}
