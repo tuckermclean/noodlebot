@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | W02 | W04, W07 | M |
+| now | W02 | W04, W07, W09 | M |
 
 **Owns:** `site/` (the page, its scripts and styles, the throttle, activity and repository views, `site/test/`, `site/site.test.sh`), its line in the `Makefile`'s `test` target, the `SITE_TESTS=required` setting in `.github/workflows/test.yml`, `.github/workflows/pages.yml`, the Pages part of the README's status-site section.
 **Resolves:** #47
