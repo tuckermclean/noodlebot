@@ -15,6 +15,13 @@ the reason to block.
   reviewer      may write nothing in the repository
   orchestrator  may write anything except test and fixture paths
 
+A git commit during a merge (MERGE_HEAD names exactly one commit) is judged on the staged paths, except those that
+git's own merge of HEAD and that commit gives exactly as staged (the same mode and object, or absent from both) and
+does not report conflicted: a test or spec path the merge brought in, as git merged it, is not refused for that.
+Every other staged path is judged, and so is every path the same command adds, removes or names. While MERGE_HEAD
+exists, renames are not detected, so a removal is never hidden behind a similar new file. With more than one commit,
+or when git cannot compute or read the merge, no path is excused.
+
 Paths come from `.noodlebot/roles.yaml` in the repository root (`tests:` and `specs:`,
 root-relative globs; a key that is present replaces that key's default). A malformed file
 blocks role writes with a reason. The shell detection is a heuristic guardrail for
@@ -32,6 +39,10 @@ DEFAULTS = {
 }
 REVIEWER_GIT = {"add", "commit", "rm", "mv", "stash", "restore", "reset", "merge", "rebase",
                 "cherry-pick", "apply", "clean", "am", "revert", "pull"}
+# an object id (SHA-1 or SHA-256); a conflicted-file record of `git merge-tree --write-tree -z`:
+# mode, object id, stage, TAB, path
+OID = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
+CONFLICT = re.compile(rb"[0-7]{6} [0-9a-f]{40,64} [1-3]\t(.+)", re.S)
 
 
 class Block(Exception):
@@ -128,15 +139,81 @@ class Repo:
             if self.hit("tests", rel, dirs):
                 raise Block(f"the orchestrator may not write test or fixture paths; {rel} is one")
 
-    def staged(self):
+    def git_z(self, *args):
+        """The NUL-separated items of git -C root <args>, as bytes; None when git fails or cannot run."""
         try:
-            r = subprocess.run(["git", "-C", self.root, "diff", "--cached", "--name-only", "-z"],
+            r = subprocess.run(["git", "-C", self.root, *args], capture_output=True, timeout=20)
+        except Exception:
+            return None
+        if r.returncode != 0:
+            return None
+        return [x for x in r.stdout.split(b"\0") if x]
+
+    def merge_heads(self):
+        """None when no merge is stopped in this worktree; else the lines of MERGE_HEAD, as bytes. [] when git or the
+        file cannot say: no path is then excused, and rename detection stays off."""
+        try:
+            r = subprocess.run(["git", "-C", self.root, "rev-parse", "--git-path", "MERGE_HEAD"],
                                capture_output=True, timeout=20)
+            if r.returncode != 0:
+                return []
+            p = os.path.join(self.root, os.fsdecode(r.stdout).rstrip("\n"))
+            if not os.path.isfile(p):
+                return None
+            with open(p, "rb") as f:
+                return f.read().splitlines()
         except Exception:
             return []
-        if r.returncode != 0:
+
+    def merge_excused(self, heads, names):
+        """The names (bytes) that git's merge of HEAD and the one commit in MERGE_HEAD gives exactly as staged (the same
+        mode and object, or absent from both) and does not report conflicted. Empty unless MERGE_HEAD holds exactly one
+        commit and git computes the merge: exit 0 (clean) or 1 (conflicts), with output that parses."""
+        try:
+            if not names or len(heads) != 1 or not OID.fullmatch(heads[0]):
+                return set()
+            r = subprocess.run(["git", "-C", self.root, "merge-tree", "--write-tree", "-z", "HEAD", heads[0].decode()],
+                               capture_output=True, timeout=20)
+            if r.returncode not in (0, 1):
+                return set()
+            # the tree id, then one record per conflicted file, then an empty record before the messages
+            recs = r.stdout.split(b"\0")
+            conflicted = set()
+            for rec in recs[1:]:
+                if rec == b"":
+                    break
+                m = CONFLICT.fullmatch(rec)
+                if m is None:
+                    return set()
+                conflicted.add(m.group(1))
+            else:
+                return set()
+            if not OID.fullmatch(recs[0]) or (r.returncode == 1) != bool(conflicted):
+                return set()
+            # the index against git's merge tree; an unmerged path differs from it, so it is never equal
+            changed = self.git_z("diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none",
+                                 recs[0].decode(), "--")
+            if changed is None:
+                return set()
+            changed = set(changed)
+            return {n for n in names if n not in conflicted and n not in changed}
+        except Exception:
+            return set()
+
+    def staged(self):
+        """The paths staged to commit, decoded for the checks. While MERGE_HEAD exists, rename detection is off and the
+        paths that git's own merge gives exactly as staged are left out (merge_excused)."""
+        heads = self.merge_heads()
+        args = ["diff", "--cached", "--name-only", "-z"]
+        if heads is not None:
+            args.append("--no-renames")
+        names = self.git_z(*args)
+        if names is None:
             return []
-        return [x for x in r.stdout.decode("utf-8", "replace").split("\0") if x]
+        if heads is not None:
+            excused = self.merge_excused(heads, names)
+            names = [n for n in names if n not in excused]
+        return [n.decode("utf-8", "surrogateescape") for n in names]
 
     def git_list(self, *args):
         try:

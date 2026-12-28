@@ -181,6 +181,7 @@ TESTS = \
 	plugin/hooks/guard-git.test.sh \
 	plugin/hooks/guard-shell.test.sh \
 	plugin/hooks/guard-s33.test.sh \
+	plugin/hooks/guard-merge.test.sh \
 	scheduler/loop.test.sh \
 	scheduler/loop-s07-kinds.test.sh \
 	scheduler/loop-s07-units.test.sh \
