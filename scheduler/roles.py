@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The in-session role request command (S33): roles.py start, wait and ladder. A node session runs it as
+"""The in-session role request command (S33): roles.py start, wait, ladder and note. A node session runs it as
 NOODLEBOT_ROLES (python3 -I on this file), with NOODLEBOT_STATE, its unit's state folder. Each request is roles/<n>/
 in that folder: request.json and prompt.md (written by start), status (the loop's: running, or waiting: <reason>) and
 result.json (the loop's, once the role session has ended).
@@ -24,6 +24,9 @@ result.json (the loop's, once the role session has ended).
   roles.py ladder --role ROLE
                                   prints the number of rungs of ROLE's ladder in NOODLEBOT_STATE/models.json, the
                                   session's copy of a version 2 policy; exit 0.
+  roles.py note --id N --path out/node/<ID>/<name> [--append | --read]
+                                  stages exact stdin bytes for publication at handoff. --append starts with the
+                                  staged or pre-role bytes. --read prints those bytes without changing the note.
 
 A refusal exits 2 with a line on stderr and changes nothing: a bad argument, an unknown role or rung, a prompt file
 that cannot be read, NOODLEBOT_STATE unset, empty or not a folder, an unknown request id, or a policy copy that cannot
@@ -34,6 +37,7 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 
@@ -94,6 +98,12 @@ def parser():
                    help="seconds to wait (default 300, at most 540)")
     ld = sub.add_parser("ladder", allow_abbrev=False, help="the number of rungs of a role's ladder")
     ld.add_argument("--role", required=True, choices=ROLES)
+    nt = sub.add_parser("note", allow_abbrev=False, help="write or append an orchestrator note during a role request")
+    nt.add_argument("--id", required=True, type=id_arg, help="the request's id, as start printed it")
+    nt.add_argument("--path", required=True, help="the node evidence path under out/node/<ID>/")
+    mode = nt.add_mutually_exclusive_group()
+    mode.add_argument("--append", action="store_true", help="append stdin to the note")
+    mode.add_argument("--read", action="store_true", help="read the staged note or its pre-role baseline")
     return ap
 
 
@@ -272,11 +282,25 @@ def ladder(a):
     return 0
 
 
+def note(a):
+    folder = request_folder(state_folder(), a.id)
+    cmd = [sys.executable, "-I", os.path.join(os.path.dirname(__file__), "role_check.py"),
+           "note", "--worktree", os.getcwd(), "--dir", folder, "--path", a.path]
+    if a.append:
+        cmd.append("--append")
+    if a.read:
+        cmd.append("--read")
+    try:
+        return subprocess.run(cmd).returncode
+    except OSError as e:
+        raise Failed("cannot run the note command: %s" % (e.strerror or e))
+
+
 def main(argv):
     sys.stdout.reconfigure(errors="backslashreplace")
     a = parser().parse_args(argv)
     try:
-        return {"start": start, "wait": wait, "ladder": ladder}[a.command](a)
+        return {"start": start, "wait": wait, "ladder": ladder, "note": note}[a.command](a)
     except Refused as e:
         sys.stderr.write("roles.py: %s\n" % e)
         return 2

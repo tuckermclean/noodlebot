@@ -14,6 +14,7 @@ ok() { name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 pyc_setup
 . "$fakegh_lib/report-api.sh"
 . "$fakegh_lib/report-sessions.sh"
+NOODLEBOT_NOW=2027-01-10T12:00:00; export NOODLEBOT_NOW   # S57: the clock, before the fixed usage.json's resets (from 2027-01-15): a window past its reset shows no reading
 # owner_says <text>: the owner comments on the status issue.
 owner_says() {
 	pyc "

@@ -614,7 +614,9 @@ def _translate(line, profile=None, offset=None, prev=None):
                 if isinstance(w, dict):
                     wins[k] = {"status": w.get("status"), "has_status": "status" in w, "utilization": w.get("utilization"),
                                "reset": w.get("resetsAt")}
-        out.append({"t": t, "type": "usage", "status": info.get("status"), "has_status": "status" in info,
+        # S57: a reading is dated by its timestamp, else by its written_at (the current format has only that)
+        at = t or _str(d.get("written_at"))
+        out.append({"t": at, "type": "usage", "status": info.get("status"), "has_status": "status" in info,
                     "info_bad": bool(ri) and not isinstance(ri, dict), "reset": info.get("resetsAt"),
                     "window": info.get("rateLimitType"), "utilization": info.get("utilization"), "windows": wins})
     elif kind in ("assistant", "user"):

@@ -76,6 +76,13 @@ Each run:
      has no FAILED and no QUESTION.md, `mergeable` in open-prs.tsv is not CONFLICTING, the head is the one the last review names, it approves
      and CI on the head passed (the forge "has not said whether it merges cleanly" when mergeable is not MERGEABLE/CONFLICTING),
      else "still being worked on" with each reason (its run failed, question, conflict, head without a final review, verdict, CI);
+     each open PR's review state from the local review records only (state/review/<N>/<head>/record.json and the S17
+     candidate snapshot state/review/<N>/candidate or state/review/candidate.<N> at the PR's current head: `reviewed at
+     <sha>: approved` or `changes requested` (the recorded verdict for a COMMENT), or `waiting for a review[ of its new
+     head]` with the reason settling, CI running, session live, queued, draft PR, outside author or bot login unknown;
+     queued only for in-scope heads, as is `state/review.log`'s applicable notice or `Reviewer: paused` for review.stop, and
+     the reviewer's items under "Waiting on you": a frozen-line or owner-decision COMMENT or no-verdict note at the current
+     head, or G13's feedback/<N>.held rounds cap at it, whatever the notice; report.json "review" holds each open PR's state, with no new forge calls);
      every running session and its latest narration, the deployed commit (HEAD of the live checkout, or of
      $NOODLEBOT_LIVE). Body edits do not notify; comments do. ($NOODLEBOT_NOW, an ISO local datetime, replaces
      the clock; for tests.)
@@ -804,6 +811,81 @@ def read_ago(x, t):
     return ", read %s ago" % ("%dh" % (s // 3600) if s >= 3600 else "%dm" % (s // 60))
 
 
+def window_unavailable(w, t):
+    """Whether a window record is unavailable at t (S57-AC-3): absent, or its resetsAt is not after t."""
+    if not isinstance(w, dict):
+        return True
+    r = w.get("resetsAt")
+    return not isinstance(r, (int, float)) or isinstance(r, bool) or r <= t
+
+
+def no_reading_text(w, t, when):
+    """'no current reading' for a missing or past window of a Claude pool (S57-AC-3), plus the recorded past window's
+    history ' (last window reset <when>, read 2h ago)'; `when` formats a reset epoch as the view does."""
+    text = "no current reading"
+    if isinstance(w, dict) and "resetsAt" in w:
+        try:
+            at = when(w["resetsAt"])
+        except (TypeError, ValueError, OverflowError):
+            at = None
+        if at is not None:
+            text += " (last window reset %s%s)" % (at, read_ago(w, t))
+    return text
+
+
+def is_claude_pool(name, r=None):
+    """Whether profile NAME is a Claude pool (S57-AC-3): the built-in anthropic always; otherwise not a Codex profile (its
+    capacity record has no quota_applies, and it is not capacity.codex_harness: the built-in codex or a file whose HARNESS
+    is codex) and whose profile file sets no BASE_URL (capacity.profile_keys, read through harness as capacity reads it),
+    an empty BASE_URL counting as unset, as the backend reads it."""
+    if name == "anthropic":
+        return True
+    if not isinstance(r, dict) or r.get("quota_applies"):
+        return False
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        return False
+    try:
+        keys = harness._profile_settings(name) if harness is not None else {}
+    except Exception:
+        keys = {}
+    return name != "codex" and keys.get("HARNESS") != "codex" and not keys.get("BASE_URL")
+
+
+def profile_record(state, name):
+    """Profile NAME's entry of the capacity record beside usage.json, or {} when there is none."""
+    try:
+        r = json.load(open(os.path.join(os.path.dirname(state), "capacities.json")))["profiles"].get(name)
+        return r if isinstance(r, dict) else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def selected_profile():
+    """The profile whose view the top-level usage.json is: $SCHED_PROFILE, unset meaning anthropic (S18)."""
+    try:
+        import usage
+        return usage.selected()
+    except Exception:
+        return os.environ.get("SCHED_PROFILE") or "anthropic"
+
+
+def selected_claude(state):
+    """Whether the selected profile's top-level usage view is a Claude pool's (S57-AC-3)."""
+    name = selected_profile()
+    return is_claude_pool(name, profile_record(state, name))
+
+
+def status_usage_window(label, w, t, claude):
+    """One window's text in status.sh's usage: line: as before ('5-hour 62% (resets Wed 16:00, read 2h ago)', '5-hour ?'),
+    or '<label> no current reading' with its history for a Claude pool's missing or past window (S57-AC-3)."""
+    when = lambda ts: time.strftime("%a %H:%M", time.localtime(ts))
+    if claude and window_unavailable(w, t):
+        return "%s %s" % (label, no_reading_text(w, t, when))
+    if not isinstance(w, dict):
+        return "%s ?" % label
+    return "%s %.0f%% (resets %s%s)" % (label, w["utilization"] * 100, when(w["resetsAt"]), read_ago(w, t))
+
+
 def quota_status(r, t):
     """The display-time freshness and hold reason for a retained Codex quota observation."""
     if not r.get("quota_applies"):
@@ -893,15 +975,19 @@ def profile_reasons(r, t):
     return why
 
 
-def profile_text(r, t):
+def profile_text(r, t, name=None):
     """One profile's facts from its capacity record r at time t (T06-AC-8, T06-AC-13): its windows with each reading's age;
     eligible, or ineligible with its reasons (profile_reasons); running/max; and, when metered, its spend against the
-    admission budget and the provider's own cap or balance, labelled apart."""
+    admission budget and the provider's own cap or balance, labelled apart. A Claude pool's missing or past window says
+    "no current reading" with its history instead (S57-AC-3)."""
     parts = []
     wins = r.get("windows") or {}
+    claude = name is not None and is_claude_pool(name, r)
     for k, lab in (("five_hour", "5-hour"), ("seven_day", "7-day")):
         w = wins.get(k)
-        if w:
+        if claude and window_unavailable(w, t):
+            parts.append("%s %s" % (lab, no_reading_text(w, t, local)))
+        elif w:
             how = "" if w.get("status") in (None, "allowed") else "%s; " % w["status"]
             parts.append("%s %.0f%% (%sresets %s%s)" % (lab, w["utilization"] * 100, how, local(w["resetsAt"]), read_ago(w, t)))
     if not parts:
@@ -991,7 +1077,7 @@ def profile_list(state, t, context=_AUTO_QUOTA_CONTEXT):
                         r.get("windows") or {}, r.get("samples5h") or [], t, limit, margin, pace)
                     if not gate:
                         r["soft"] = []
-            out.append((n, profile_text(r, t), profile_reasons(r, t)))
+            out.append((n, profile_text(r, t, n), profile_reasons(r, t)))
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
             out.append((n, "unreadable record", ["unreadable record"]))
     return out
@@ -1094,19 +1180,28 @@ def usage_lines(state, a=None):
     bud = budget_text(state, t)   # the monthly budget's line, above the profiles; none without the budget file (T08-AC-4)
     mline = ["- **Monthly budget:** " + bud] if bud is not None else []
     loc = local_lines()
+    claude = selected_claude(state)
+    names = {"five_hour": "5-hour", "seven_day": "7-day"}
     try:
         u = json.load(open(os.path.join(os.path.dirname(state), "usage.json")))
     except (OSError, ValueError):
         dl = disk_line(state)
         extra = scoped + mline + profiles + loc + ([dl] if dl else [])
-        return ["## Usage", ""] + extra + [""] if extra else []
+        if not claude:
+            return ["## Usage", ""] + extra + [""] if extra else []
+        windows = ["- **%s** %s" % (names[k], no_reading_text(None, t, local)) for k in ("five_hour", "seven_day")]
+        return ["## Usage", ""] + windows + extra + [""]
     w = u.get("windows") or {}
     out = ["## Usage", ""]
-    names = {"five_hour": "5-hour", "seven_day": "7-day"}
     for k in ("five_hour", "seven_day"):
         if k not in w:
+            if claude:
+                out.append("- **%s** %s" % (names[k], no_reading_text(None, t, local)))
             continue
         x = w[k]
+        if claude and window_unavailable(x, t):
+            out.append("- **%s** %s" % (names[k], no_reading_text(x, t, local)))
+            continue
         line = "- **%s** %s %.0f%%, resets %s" % (names[k], bar(x["utilization"]), x["utilization"] * 100, local(x["resetsAt"]))
         line += read_ago(x, t)
         if k == "five_hour" and u.get("projected5h") is not None:
@@ -1225,6 +1320,252 @@ def stranded_clause(state, n):
         why or "stopped", "it waits for an inference profile: " + waits if waits else "it starts again at its turn")
 
 
+# --- U08: the review step's local records (S17, S16, G13), read here without any forge call.
+
+REVIEW_NOTICES = ("no reviewer App token; nothing reviewed", "no reviewer App login; nothing reviewed",
+                  "no bot login; only the owner's PRs are reviewed")
+REVIEW_OFF = ("no reviewer App token; nothing reviewed", "no reviewer App login; nothing reviewed")
+REVIEWER_LINES = {
+    "no reviewer App token; nothing reviewed": "Reviewer: no reviewer App token; nothing reviewed",
+    "no reviewer App login; nothing reviewed": "Reviewer: no reviewer App login; nothing reviewed",
+    "no bot login; only the owner's PRs are reviewed":
+        "Reviewer: no bot login (~/.config/noodlebot/login); only the owner's PRs are reviewed",
+}
+_RV_TEXTS = None
+
+
+def read_json_file(path):
+    """The JSON document at path, or None when it cannot be read or does not parse."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def review_notice(state):
+    """The applicable notice of state/review.log: the last one at or after the newest `loop started for` line of state/status.log, or None."""
+    cutoff = ""
+    for l in read_lines(os.path.join(state, "status.log")):
+        m = re.match(r"^(\S+) loop started for\b", l)
+        if m and m.group(1) > cutoff:
+            cutoff = m.group(1)
+    notice = None
+    for l in read_lines(os.path.join(state, "review.log")):
+        m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (.*)$", l)
+        if not m or (cutoff and m.group(1) < cutoff):
+            continue
+        text = m.group(2).strip()
+        if text in REVIEW_NOTICES:
+            notice = text
+    return notice
+
+
+def reviewer_line(a):
+    """The status issue's Reviewer line: paused with state/review.stop beside the state folder, else the applicable notice, else None."""
+    if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(a.state)), "review.stop")):
+        return "Reviewer: paused"
+    notice = review_notice(a.state)
+    return REVIEWER_LINES.get(notice) if notice else None
+
+
+def review_available(a):
+    """Whether the status issue shows open PRs' review states: state/review or state/review.log exists and the reviewer is not
+    off for want of its App token or App login."""
+    if not (os.path.isdir(os.path.join(a.state, "review")) or os.path.exists(os.path.join(a.state, "review.log"))):
+        return False
+    return review_notice(a.state) not in REVIEW_OFF
+
+
+def reviewer_texts():
+    """reviewer.py's first-line texts (NO_VERDICT, READY, CODE_UNREADABLE, REVIEW_UNREADABLE, FRESH_UNREADABLE), or () when it
+    cannot be imported. Importing reviewer sets NOODLEBOT_FORGE_PROFILE=reviewer, so the environment is restored here."""
+    global _RV_TEXTS
+    if _RV_TEXTS is None:
+        env = os.environ.get("NOODLEBOT_FORGE_PROFILE")
+        try:
+            import reviewer
+            _RV_TEXTS = (reviewer.NO_VERDICT, reviewer.READY, reviewer.CODE_UNREADABLE,
+                         reviewer.REVIEW_UNREADABLE, reviewer.FRESH_UNREADABLE)
+        except Exception:
+            _RV_TEXTS = ()
+        finally:
+            if env is None:
+                os.environ.pop("NOODLEBOT_FORGE_PROFILE", None)
+            else:
+                os.environ["NOODLEBOT_FORGE_PROFILE"] = env
+    return _RV_TEXTS
+
+
+def first_line_is(template, text):
+    """Whether text is template % <a sha>: template's fixed parts around `%s` start and end it (the sha itself is not compared)."""
+    pre, sep, post = template.partition("%s")
+    return isinstance(text, str) and bool(sep) and len(text) >= len(pre) + len(post) and \
+        text.startswith(pre) and text.endswith(post)
+
+
+def review_record(state, n, head):
+    """The effective record at head (outcome posted or no verdict) of PR n, or None (none, unreadable or posted nothing)."""
+    if not head:
+        return None
+    rec = read_json_file(os.path.join(state, "review", str(n), head, "record.json"))
+    if not isinstance(rec, dict) or rec.get("outcome") not in ("posted", "no verdict"):
+        return None
+    return rec
+
+
+def reviewed_other_head(state, n, head):
+    """Whether PR n has an effective review record at a head other than head."""
+    root = os.path.join(state, "review", str(n))
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return False
+    for d in names:
+        if d.lower() == (head or "").lower():
+            continue
+        rec = read_json_file(os.path.join(root, d, "record.json"))
+        if isinstance(rec, dict) and rec.get("outcome") in ("posted", "no verdict"):
+            return True
+    return False
+
+
+def review_candidate(state, n, head):
+    """The S17 candidate state word when its sha is head, else ''. The flat review/candidate.<N> (a PR the review step will
+    not take) is read before review/<N>/candidate."""
+    for path in (("candidate.%s" % n,), (str(n), "candidate")):
+        try:
+            with open(os.path.join(state, "review", *path), encoding="utf-8") as f:
+                line = f.readline().strip()
+        except (OSError, ValueError):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == (head or "").lower():
+            return parts[1].strip()
+    return ""
+
+
+def review_in_scope(a, n, branch):
+    """Whether PR n is in the work scope for the review step (scope.py's review mapping, as loop.sh decides it); no scope file
+    is every PR, and one that cannot be told is not."""
+    issues = recorded_scope(a.state)
+    if issues is None:
+        return True
+    try:
+        import scope
+        return bool(scope.decide(issues, "review", clone_of(a), a.state, branch=branch or "", pr=n))
+    except Exception as e:
+        print("report.py: cannot tell whether PR #%s is in the work scope for review, it is held: %s" % (n, e), file=sys.stderr)
+        return False
+
+
+def review_state_of(a, pr, head):
+    """The review state text of open PR pr at head: reviewed at <short>: <verdict>, or what a review of the head waits for."""
+    n, s7 = pr.get("number"), (head or "")[:7]
+    rec = review_record(a.state, n, head)
+    if rec is not None:
+        if rec.get("outcome") == "no verdict":
+            return "no verdict at %s" % s7
+        ev = rec.get("event")
+        if ev == "APPROVE":
+            return "reviewed at %s: approved" % s7
+        if ev == "REQUEST_CHANGES":
+            return "reviewed at %s: changes requested" % s7
+        v = rec.get("verdict")
+        return "reviewed at %s: %s" % (s7, "approved" if v == "approve" else
+                                       "changes requested" if v == "request_changes" else "comment")
+    why = "waiting for a review of its new head" if (head and reviewed_other_head(a.state, n, head)) \
+        else "waiting for a review"
+    cand = review_candidate(a.state, n, head)
+    if cand and cand != "eligible":
+        reason = cand
+    elif review_in_scope(a, n, pr.get("head")):
+        reason = "queued"
+    else:
+        reason = "held by the work scope"  # queued is only for in-scope heads
+    return "%s: %s" % (why, reason)
+
+
+def review_records(a):
+    """report.json "review": each open PR's review state keyed by PR number (a string), or {} with nothing to show."""
+    if not review_available(a):
+        return {}
+    out = {}
+    for pr in a.pulls:
+        n = pr.get("number")
+        if n is not None:
+            out[str(n)] = {"state": review_state_of(a, pr, pr.get("head_sha") or "")}
+    return out
+
+
+def review_lines(a):
+    """The status issue's lines with each open PR's review state (none when there are no review records to show)."""
+    if not review_available(a):
+        return []
+    out = []
+    for pr in sorted(a.pulls, key=lambda p: p.get("number") or 0):
+        n = pr.get("number")
+        if n is not None:
+            out.append("- PR #%s: %s" % (n, review_state_of(a, pr, pr.get("head_sha") or "")))
+    return out
+
+
+def review_held(state, n):
+    """(head, rounds) of state/feedback/<N>.held, or None when absent or unreadable."""
+    head, rounds = "", ""
+    for l in read_lines(os.path.join(state, "feedback", "%s.held" % n)):
+        w = l.split()
+        if len(w) == 2 and w[0] == "head":
+            head = w[1]
+        elif len(w) == 2 and w[0] == "rounds" and w[1].isdigit():
+            rounds = w[1]
+    return (head, int(rounds)) if head and rounds else None
+
+
+def review_waiting(a):
+    """The reviewer's items under "Waiting on you": a frozen-line or owner-decision COMMENT or a no-verdict note at the PR's
+    current head, and G13's rework-rounds hold at it. A token or login notice does not hide them: they wait on the owner."""
+    state = a.state
+    no_verdict, ready, code_unread, review_unread, fresh_unread = (reviewer_texts() + ("",) * 5)[:5]
+    out = []
+    for pr in sorted(a.pulls, key=lambda p: p.get("number") or 0):
+        n, head = pr.get("number"), pr.get("head_sha") or ""
+        if n is None or not head:
+            continue
+        s7 = head[:7]
+        held = review_held(state, n)
+        if held and held[0].lower() == head.lower():
+            out.append("- PR #%s: changes requested at %s after %d rework rounds; your comment or review starts the next"
+                       % (n, s7, held[1]))
+            continue
+        rec = review_record(state, n, head)
+        if rec is None:
+            continue
+        first = rec.get("first_line") if isinstance(rec.get("first_line"), str) else ""
+        if rec.get("outcome") == "no verdict" or (no_verdict and first_line_is(no_verdict, first)):
+            out.append("- PR #%s: the reviewer gave no verdict at %s" % (n, s7))
+            continue
+        if rec.get("event") != "COMMENT":
+            continue
+        if (ready and first_line_is(ready, first)) or first.startswith("Ready at %s apart from " % head):
+            out.append("- PR #%s: reviewed at %s, ready apart from your approval of its frozen test lines" % (n, s7))
+        elif any(first_line_is(t, first) for t in (code_unread, review_unread, fresh_unread) if t) or \
+                (first.startswith("Not approved at ") and "frozen-line count" in first):
+            out.append("- PR #%s: reviewed at %s, its frozen-line count could not be made; your approval of its frozen test lines is needed"
+                       % (n, s7))
+        else:
+            prefix = "Needs the owner's decision at %s: " % head
+            if first.startswith(prefix):
+                reasons = first[len(prefix):].rstrip().rstrip(".")
+            else:
+                m = re.match(r"Needs the owner's decision at \S+: (.*)$", first)
+                if not m:
+                    continue
+                reasons = m.group(1).rstrip().rstrip(".")
+            out.append("- PR #%s: reviewed at %s, needs your decision: %s" % (n, s7, reasons))
+    return out
+
+
 def waiting_items(a, sts, prs, rs):
     """The Markdown items for what waits on the owner (none when nothing does), each linking the unit's issue."""
     state = a.state
@@ -1254,6 +1595,7 @@ def waiting_items(a, sts, prs, rs):
         if not has(state, n, "QUESTION.md") and not has(state, n, "WAITING-PR") and n not in live and "PR #%s" % pr not in live:
             clause = stranded_clause(state, n) if has(state, n, "stranded") else merge_state(a, rs, pr, n)   # S19-AC-5
             items.append("- %s's PR #%s %s.%s" % (n, pr, clause, unit_ref(a, n)))
+    items += review_waiting(a)
     return [link_nodes(a, i) for i in items]
 
 
@@ -1276,13 +1618,20 @@ def body_for(a, sts, prs, rs=None):
            "_Updated %s by the scheduler loop (within a minute of a change; when nothing changes, every 15 minutes). If this is more than ~20 minutes old, "
            "the loop is not running._" % local(), "",
            "**Deployed:** `%s`" % deployed_commit()]
+    rline = reviewer_line(a)
+    if rline:
+        out += ["", rline]
     if site_base(a):
         out[1:1] = ["", "**Status site:** [%s](%s/#/repo/%s) · [throttle](%s/#/throttle) · [activity](%s)" %
                     (a.repo, site_base(a), a.repo, site_base(a), activity_link(a))]
     if log.get("prev"):
         out.append("")
         out.append("Previous day's log: #%s" % log["prev"])
-    out += [""] + usage_lines(state, a) + ["## Waiting on you"]
+    out += [""] + usage_lines(state, a)
+    rev = review_lines(a)
+    if rev:
+        out += ["## Open PRs", ""] + rev + [""]
+    out += ["## Waiting on you"]
     items = waiting_items(a, sts, prs, rs)
     out += items or ["- nothing"]
 
@@ -2822,6 +3171,11 @@ def main():
         m = re.match(r"node/([A-Z][0-9][0-9])-", pr["head"] or "")
         if m:
             prs[m.group(1)] = pr["number"]
+    if a.pulls_ok:
+        try:
+            rs["review"] = review_records(a)
+        except Exception as e:  # a bad local record never fails the run
+            print("report.py: review state: %s" % e, file=sys.stderr)
     try:
         if not rs["log"].get("overview"):  # before any other comment on the issue; a failure ends the run, the next retries
             post_overview(a, rs, issue, prs)

@@ -13,6 +13,7 @@ fail() { echo "FAIL: $1"; fails=$((fails + 1)); }
 ok() { name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 pyc_setup
 TZ=UTC; export TZ   # the status issue the fixture makes and the one report.py writes are the log issue of one date: report.py dates its runs from the zone it runs in, so the fixture and every run use UTC
+NOODLEBOT_NOW=2027-01-10T12:00:00; export NOODLEBOT_NOW   # S57: the clock, before the fixed usage.json's resets (from 2027-01-15): a window past its reset shows no reading
 . "$fakegh_lib/report-units.sh"
 ustatus_init
 # Three runs on a state folder each, whose usage.json differs only in limits: pace on with margin 0.1, pace off, no
