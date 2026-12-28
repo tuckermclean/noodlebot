@@ -441,6 +441,7 @@ TESTS = \
 	scheduler/loop-independence-scope.test.sh \
 	scheduler/loop-independence-preserve.test.sh \
 	scheduler/loop-d32-deferral.test.sh \
+	scheduler/loop-d35.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh \
 	scheduler/loop-s45.test.sh
