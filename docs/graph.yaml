@@ -155,3 +155,4 @@ nodes:
   - {id: W11, track: now, name: throttle-window-expiry, deps: [P01, T06, W01, W06], summary: "Show expired throttle windows as unknown with their last observation time in the site and API, and keep expired five-hour samples out of current history"}
   - {id: S48, track: now, name: orchestrator-notes, deps: [S34, S36], summary: "Preserve a node orchestrator's notes during a routed role session and its restoration while continuing to reject and restore the role's own forbidden writes, including under out/ and across harnesses"}
   - {id: S57, track: now, name: claude-reading, deps: [T06], summary: "Diagnose and repair Claude quota collection and show unavailable windows in both status views"}
+  - {id: R03, track: now, name: guard-merge, deps: [R01, R02, S42], summary: "The role guard lets a role commit a merge whose test and spec files git itself merged without a conflict, and still refuses a conflict resolution or an edit of them"}
