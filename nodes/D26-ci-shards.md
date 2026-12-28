@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | D08, D10, D15 | none | M |
+| now | D08, D10, D15 | D36 | M |
 
 **Owns:** in `scheduler/runtests.sh`, `TEST_SHARD` and its summary line; in `.github/workflows/test.yml`, the `test` job's `strategy` (matrix and `fail-fast`), its `TEST_SHARD` and `TEST_JOBS` settings and the comment on them; in `scheduler/check-ci-workflow.py`, the check of a sharded `make test` step; `scheduler/runtests-d26.test.sh` (new), `scheduler/check-ci-workflow-d26.test.sh` (new); in `AGENTS.md`, the sentence naming the test runner's settings (it gains `TEST_SHARD`); the Makefile's `TESTS` entries for the new test files. In `scheduler/loop-g01-list.test.sh`, added lines only: a wait between the PR list failing and the new PR row (#305).
 **Resolves:** #302, #303, #305
