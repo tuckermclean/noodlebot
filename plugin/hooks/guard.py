@@ -20,7 +20,14 @@ git's own merge of HEAD and that commit gives exactly as staged (the same mode a
 does not report conflicted: a test or spec path the merge brought in, as git merged it, is not refused for that.
 Every other staged path is judged, and so is every path the same command adds, removes or names. While MERGE_HEAD
 exists, renames are not detected, so a removal is never hidden behind a similar new file. With more than one commit,
-or when git cannot compute or read the merge, no path is excused.
+when git cannot compute or read the merge, or when a conflicted path has a "~" (git moves a file aside to
+<path>~<side> in a file/directory conflict, and <path> is then in neither side), no path is excused.
+
+A staged path is also not excused when an operand of git add, stage, rm, mv or commit in the same command is that
+path, a directory above it or something under it, or when add -A/-u/. or commit -a would add it. No path at all is
+excused when such an operand cannot be known ($, backquote, braces, a glob or ':' pathspec,
+--pathspec-from-file, an unknown directory), is the repository root (except add's "."), or comes with an option
+that may reach further (such as -p, --renormalize, or -f with add's ".").
 
 Paths come from `.noodlebot/roles.yaml` in the repository root (`tests:` and `specs:`,
 root-relative globs; a key that is present replaces that key's default). A malformed file
@@ -43,6 +50,11 @@ REVIEWER_GIT = {"add", "commit", "rm", "mv", "stash", "restore", "reset", "merge
 # mode, object id, stage, TAB, path
 OID = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 CONFLICT = re.compile(rb"[0-7]{6} [0-9a-f]{40,64} [1-3]\t(.+)", re.S)
+# options of git add, stage, rm and mv that reach no further than the operands; an operand whose text is not its path
+PLAIN_OPT = re.compile(r"--|-[fvnqrkAuN]+|--(force|verbose|dry-run|quiet|cached|all|update|no-all|ignore-errors|"
+                       r"ignore-unmatch|intent-to-add|sparse|chmod=.*)")
+UNKNOWABLE = re.compile(r"^:|^~[+-]|[$`*?\[{\\]")
+EVERY = b"."  # among the handled paths: any path may be one
 
 
 class Block(Exception):
@@ -190,6 +202,8 @@ class Repo:
                 return set()
             if not OID.fullmatch(recs[0]) or (r.returncode == 1) != bool(conflicted):
                 return set()
+            if any(b"~" in c for c in conflicted):  # a file moved aside: its own path looks untouched
+                return set()
             # the index against git's merge tree; an unmerged path differs from it, so it is never equal
             changed = self.git_z("diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none",
                                  recs[0].decode(), "--")
@@ -200,9 +214,18 @@ class Repo:
         except Exception:
             return set()
 
-    def staged(self):
+    def covers(self, p):
+        """The handled paths that the knowable operand p stands for: as named, and with every symlink followed."""
+        full = os.path.join(self.root, os.path.expanduser(p))
+        named = os.path.normpath(full)
+        named = os.path.join(os.path.realpath(os.path.dirname(named)), os.path.basename(named))
+        rels = (os.path.relpath(x, self.root) for x in (named, os.path.realpath(full)))
+        return {os.fsencode(r) for r in rels if r != ".." and not r.startswith("../")}
+
+    def staged(self, handled=frozenset()):
         """The paths staged to commit, decoded for the checks. While MERGE_HEAD exists, rename detection is off and the
-        paths that git's own merge gives exactly as staged are left out (merge_excused)."""
+        paths that git's own merge gives exactly as staged are left out (merge_excused), unless the command handles
+        them: a handled path is the path, is above it or is under it."""
         heads = self.merge_heads()
         args = ["diff", "--cached", "--name-only", "-z"]
         if heads is not None:
@@ -211,7 +234,9 @@ class Repo:
         if names is None:
             return []
         if heads is not None:
-            excused = self.merge_excused(heads, names)
+            excused = set() if EVERY in handled else self.merge_excused(heads, names)
+            excused = {n for n in excused
+                       if not any(n == h or n.startswith(h + b"/") or h.startswith(n + b"/") for h in handled)}
             names = [n for n in names if n not in excused]
         return [n.decode("utf-8", "surrogateescape") for n in names]
 
@@ -446,6 +471,7 @@ class Bash:
     def __init__(self, role, repo):
         self.role, self.repo = role, repo
         self.pending = []  # paths a git add/rm earlier in this call will put in the index
+        self.handled = set()  # what this call adds, removes, moves or names: never excused during a merge
 
     def run(self, toks, cwd):
         stack, cur, redirs, k = [], [], [], 0
@@ -468,6 +494,50 @@ class Bash:
                     cwd = stack.pop()
                 k += 1
         self.simple(cur, redirs, cwd)
+
+    def handle(self, operand, path):
+        """Record an operand (as written, and path: taken from its directory) as handled."""
+        self.handled |= {EVERY} if UNKNOWABLE.search(operand) else self.repo.covers(path)
+
+    def handle_listed(self, *args):
+        """Record the paths git lists as handled; every path when it cannot say."""
+        names = self.repo.git_z(*args, "-z")
+        self.handled |= {EVERY} if names is None else {n.rstrip(b"/") for n in names}
+
+    def handle_operands(self, rest, gdir, at):
+        """Record the operands of git commit. A value letter takes the next word only when it ends its cluster
+        (`-mfoom d` names d)."""
+        value = False
+        for j, x in enumerate(rest):
+            if value:
+                value = False
+            elif x == "--":
+                for y in rest[j + 1:]:
+                    self.handle(y, at(y, gdir))
+                break
+            elif x.startswith("--"):
+                value = x in ("--message", "--file", "--author", "--date", "--template", "--reuse-message",
+                              "--reedit-message", "--fixup", "--squash", "--cleanup", "--trailer")
+            elif x.startswith("-") and len(x) > 1:
+                value = bool(re.fullmatch(r"-[^mFCctSu]*[mFCct]", x))
+            else:
+                self.handle(x, at(x, gdir))
+
+    def handle_index(self, sub, rest, gdir, at):
+        """Record what git add, stage, rm or mv handles."""
+        end = rest.index("--") if "--" in rest else len(rest)
+        opts = [x for x in rest[:end] if x.startswith("-")]
+        ops = [x for x in rest[:end] if not x.startswith("-")] + rest[end + 1:]
+        if not all(PLAIN_OPT.fullmatch(x) for x in opts):
+            self.handled.add(EVERY)
+        if sub in ("add", "stage") and ("." in ops or any(
+                x in ("--all", "--update") or re.fullmatch(r"-\w*[Au]\w*", x) for x in opts)):
+            if "." in ops and any(x.startswith("--chmod") or x == "--force" or re.fullmatch(r"-\w*f\w*", x) for x in opts):
+                self.handled.add(EVERY)
+            self.handle_listed("ls-files", "-m", "-o", "--exclude-standard")
+            ops = [x for x in ops if x != "."]
+        for x in ops:
+            self.handle(x, at(x, gdir))
 
     def simple(self, words, redirs, cwd):
         """Judge one simple command; return the working directory after it."""
@@ -504,17 +574,22 @@ class Bash:
                 i += 2
             else:
                 i += 2 if w[i] in ("-c", "--git-dir", "--work-tree", "--namespace") else 1
-        if gdir is None or repo.rel(gdir) is None:
-            return cwd  # another repository (or one that cannot be known): not judged
         sub = w[i] if i < len(w) else ""
         rest = w[i + 1:]
+        if gdir is None and sub in ("add", "stage", "rm", "mv"):
+            self.handled.add(EVERY)
+        if gdir is None or repo.rel(gdir) is None:
+            return cwd  # another repository (or one that cannot be known): not judged
         if role == "reviewer":
             if sub == "stash" and [x for x in rest if not x.startswith("-")][:1] in (["list"], ["show"]):
                 return cwd
             if sub in REVIEWER_GIT or (sub in ("checkout", "switch") and any(
                     x in ("-b", "-B", "-c", "-C") for x in rest)):
                 raise Block(f"the reviewer role is read-only: 'git {sub}' changes the repository")
-        elif sub in ("add", "rm"):
+            return cwd
+        if sub in ("add", "stage", "rm", "mv"):
+            self.handle_index(sub, rest, gdir, at)
+        if sub in ("add", "rm"):
             ops = [x for x in rest if not x.startswith("-")]
             if sub == "add" and (any(x in ("-A", "--all", "-u", "--update") for x in rest) or "." in ops):
                 self.pending += repo.git_list("ls-files", "-m", "-o", "--exclude-standard")
@@ -524,6 +599,9 @@ class Bash:
             extra = list(self.pending)
             if any(x in ("-a", "--all") or (re.fullmatch(r"-[a-zA-Z]+", x) and "a" in x[1:]) for x in rest):
                 extra += repo.git_list("diff", "--name-only")
+                self.handle_listed("diff", "--name-only", "--no-renames")
+            elif any(x.startswith("--al") for x in rest):
+                self.handle_listed("diff", "--name-only", "--no-renames")
             j = 0
             while j < len(rest):
                 x = rest[j]
@@ -531,15 +609,20 @@ class Bash:
                     extra += [at(y, gdir) for y in rest[j + 1:]]
                     break
                 if x.startswith("--"):
+                    if x.startswith(("--pat", "--int")):  # --patch, --pathspec-from-file, --interactive
+                        self.handled.add(EVERY)
                     j += 2 if x in ("--message", "--file", "--author", "--date", "--template",
                                     "--reuse-message", "--reedit-message", "--fixup", "--squash", "--cleanup") else 1
                 elif x.startswith("-") and len(x) > 1:
                     # a short option cluster ending in m, F, C or c takes the next word
+                    if re.match(r"-[^mFCctSu]*p", x):
+                        self.handled.add(EVERY)
                     j += 2 if x[-1] in "mFCc" else 1
                 else:
                     extra.append(at(x, gdir))
                     j += 1
-            for rel in repo.staged() + extra:
+            self.handle_operands(rest, gdir, at)
+            for rel in repo.staged(self.handled) + extra:
                 try:
                     repo.check(role, os.path.join(repo.root, rel), True, True)
                 except Block as b:
