@@ -657,6 +657,47 @@ owner fixes the file, the next tick starts the waiting work.
 The router (S31) reads the catalog to choose a model. With a version 2 policy and a valid catalog, the loop starts every
 session on its pick (see Model policy, the routed start); without a version 2 policy a valid catalog changes no session.
 
+## Inference targets
+
+Inference targets are the owner's next configuration for models, subscriptions and pools, in
+`~/.config/noodlebot/inference.json`. Nothing reads `inference.json` until cutover (S52): today's loop keeps
+running on the profile, policy and catalog files, and those files are left as they are.
+
+The file is JSON with the keys `version` (the number 1), `subscriptions`, `providers`, `pools`, `targets`, `ladder`
+and `roles`; no other key is allowed at any level and keys are unique. A *subscription* is a service, its quota source
+and credential reference and its windows (`five_hour`, `rolling`, `weekly`, `monthly`) with optional model identities
+and limits. A *provider* is the API it speaks (`native`, `anthropic-messages`, `openai-chat`, `openai-responses`), its
+endpoint (for a non-native API), its credential reference (`file`, `env`, `native`, `none`) and optional headers. A
+*pool* holds the sessions, cooldown, reserve, unknown and spend cap limits, the subscription it belongs to or metered
+rates; at most one pool belongs to a subscription. A *target* is a harness (`claude-code`, `codex`, `fake`), provider,
+model, effort (`low`, `medium`, `high`, `xhigh`, `max`), pool and billing (`subscription` or prices per million
+tokens); `model_scope` is the subscription's model identity that holds the model. The *ladder* is a non-empty list of
+non-empty rungs of target names, and *roles* binds each of the eight roles (`orchestrator`, `pickup`, `triage`,
+`tester`, `implementer`, `slice_reviewer`, `final_reviewer`, `difficult`) to a fixed `target` or a starting `rung`.
+
+`python3 -I scheduler/targets.py check FILE` prints `OK` and exits 0 for a valid file; for an invalid file it prints
+one path-specific line per problem and exits 1; an unreadable file exits 2. `python3 -I scheduler/targets.py list FILE`
+prints a redacted one-line-per-role-and-target view (`--json` for one JSON object): it never holds a credential
+reference, endpoint or header value. A problem line never shows a value of the file.
+
+`scheduler/targets.py convert --policy FILE [--catalog FILE] [--profiles DIR] [--order a,b] [--choices FILE] --out FILE`
+turns a version 1 or version 2 model policy, the catalog (needed for a version 2 policy) and the profiles (default
+`~/.config/noodlebot/profiles`) into a candidate `inference.json`, written atomically with mode 0600 after it passes
+`check`. The same inputs give the same bytes. It never modifies an input file, and `--out` may not be an input file or
+lie inside the profiles folder. Where an input is ambiguous it writes nothing and exits 1 with one
+`choices.<path>: ...` line per decision needed, naming the `--choices` file keys: `models` (pool and tier to exact model
+id), `billing` (pool to rates or `subscription`), `credentials` (pool to a credential reference), `efforts` (pool and
+old to new effort), `roles` (role to a `target` or `rung` binding) and `ladder` (the rungs' target names). A profile's
+`MAX_SESSIONS`, `COOLDOWN`, `SPEND_RESERVE_USD`, `SPEND_UNKNOWN_USD` and `SPEND_LIMIT_USD` become the pool's limits.
+The monthly budget file (`~/.config/noodlebot/budget`) is unchanged: it is neither read into the candidate nor written,
+and environment settings such as `USAGE_5H_LIMIT` are not converted.
+
+Validate the candidate before activation: run `targets.py check` on it, review `targets.py list` against the owner's
+intent, and test it with the new configuration in a copy or a scratch runtime before switching. Activation and
+rollback are paired: deploy the prior release together with the prior configuration files (the converter leaves them
+untouched), and roll back the release and the configuration files together, never one without the other; nothing reads
+`inference.json` until cutover (S52), so a candidate may be checked and listed now without changing a running loop.
+
 ## Work scope
 
 `SCHED_SCOPE_ISSUES` confines the loop to an allowlist of issues, for example

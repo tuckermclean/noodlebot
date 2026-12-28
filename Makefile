@@ -32,6 +32,7 @@ TESTS = \
 	scheduler/models.test.sh \
 	scheduler/catalog.test.sh \
 	scheduler/targets.test.sh \
+	scheduler/targets-convert.test.sh \
 	scheduler/loop-s23-none.test.sh \
 	scheduler/loop-s23-hold.test.sh \
 	scheduler/loop-s30.test.sh \
