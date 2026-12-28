@@ -184,6 +184,11 @@ def word(v):
     return isinstance(v, str) and WORD.fullmatch(v) is not None and v.isprintable()
 
 
+def printable(v):
+    """True for a string with no control or other unprintable character (spaces are allowed)."""
+    return isinstance(v, str) and v.isprintable()
+
+
 def number(v):
     """A finite JSON number that is not a boolean: a NaN, an Infinity or a 1e999 is not one."""
     return type(v) is int or (type(v) is float and math.isfinite(v))
@@ -245,8 +250,8 @@ def ref(problems, path, v):
         add(problems, path, "must have exactly one of file, env, native or none")
         return None
     kind, val = next(iter(v.items()))
-    if kind == "file" and not (isinstance(val, str) and (val.startswith("/") or val.startswith("~/"))):
-        add(problems, sub(path, kind), "must be an absolute path or a path under ~/")
+    if kind == "file" and not (printable(val) and (val.startswith("/") or val.startswith("~/"))):
+        add(problems, sub(path, kind), "must be an absolute path or a path under ~/, with no control characters")
     elif kind == "env" and not (isinstance(val, str) and ENV.fullmatch(val)):
         add(problems, sub(path, kind), "must be an UPPER_NAME environment variable name")
     elif kind in ("native", "none") and val is not True:
@@ -324,7 +329,7 @@ def subscription(problems, path, s):
     qp = sub(path, "quota")
     cred = None
     if fields(problems, qp, s["quota"], ("source", "credential"), ("source",)):
-        if s["quota"]["source"] not in QUOTA_SOURCES:
+        if "source" in s["quota"] and s["quota"]["source"] not in QUOTA_SOURCES:
             add(problems, sub(qp, "source"), "must be claude-code, codex, opencode-go or none")
         if "credential" in s["quota"]:
             cred = ref(problems, sub(qp, "credential"), s["quota"]["credential"])
@@ -340,8 +345,9 @@ def subscription(problems, path, s):
 
 
 def endpoint_ok(v):
-    """True for an http or https URL with a host and no userinfo or query (a "?" is a query, even an empty one)."""
-    if not isinstance(v, str) or "?" in v:
+    """True for an http or https URL with a host and no userinfo, query or fragment (a "?" or "#" is one, even an empty
+    one). It is one printable word: urlsplit drops some characters that the kept string would still have."""
+    if not word(v) or "?" in v or "#" in v:
         return False
     try:
         u = urllib.parse.urlsplit(v)
@@ -369,8 +375,8 @@ def headers_of(problems, path, v):
             add(problems, sub(hp, "name"), "secret-bearing header, refused")
         if ("value" in h) == ("source" in h):
             add(problems, hp, "needs exactly one of value or source")
-        elif "value" in h and not isinstance(h["value"], str):
-            add(problems, sub(hp, "value"), "must be a string")
+        elif "value" in h and not printable(h["value"]):
+            add(problems, sub(hp, "value"), "must be a string with no control characters")
         elif "source" in h and h["source"] != "conversation_id":
             add(problems, sub(hp, "source"), "must be conversation_id")
         if len(problems) == n:
@@ -391,7 +397,7 @@ def provider(problems, path, p, sub_names):
     elif api != "native" and "endpoint" not in p:
         add(problems, sub(path, "endpoint"), "missing (an api other than native needs an endpoint)")
     elif api != "native" and not endpoint_ok(p["endpoint"]):
-        add(problems, sub(path, "endpoint"), "must be an http or https URL with no userinfo or query")
+        add(problems, sub(path, "endpoint"), "must be an http or https URL with no spaces, userinfo, query or fragment")
     if "subscription" in p and not (isinstance(p["subscription"], str) and p["subscription"] in sub_names):
         add(problems, sub(path, "subscription"), "unknown subscription")
     cred = ref(problems, sub(path, "credential"), p["credential"])
