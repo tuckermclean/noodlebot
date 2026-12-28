@@ -237,6 +237,8 @@ case("unknown harness", "targets.go-a.harness", [tg, "go-a", "harness"], S)
 case("unknown effort", "targets.go-a.effort", [tg, "go-a", "effort"], S)
 case("model with a space", "targets.go-a.model", [tg, "go-a", "model"], S + " x")
 case("unknown quota source", "subscriptions.go.quota.source", [sub, "go", "quota", "source"], S)
+case("quota that is empty", "subscriptions.go.quota.source", [sub, "go", "quota"], {})
+case("quota with only a credential", "subscriptions.go.quota.source", [sub, "go", "quota"], {"credential": {"env": "SENTINEL_GO_QUOTA_KEY"}})
 case("unknown api", "providers.go-chat.api", [pro, "go-chat", "api"], S)
 # providers: endpoint, credential reference, headers
 case("endpoint missing", "providers.go-chat.endpoint", [pro, "go-chat", "endpoint"], delete=True)
@@ -244,11 +246,19 @@ case("endpoint on a native provider", "providers.claude.endpoint", [pro, "claude
 case("endpoint with userinfo", "providers.go-chat.endpoint", [pro, "go-chat", "endpoint"], "https://u:SENTINEL@go.example.test/v1")
 case("endpoint with a query", "providers.go-chat.endpoint", [pro, "go-chat", "endpoint"], "https://go.example.test/v1?key=SENTINEL")
 case("endpoint that is not http", "providers.go-chat.endpoint", [pro, "go-chat", "endpoint"], "file:///SENTINEL")
+for name, url in (("a space in the host", "https://go.exa mple.test/SENTINEL"), ("a space in the path", "https://go.example.test/SENTINEL x"),
+                  ("a leading space", " https://go.example.test/SENTINEL"), ("a newline", "https://go.example.test/SENTINEL\nx"),
+                  ("a tab", "ht\ttps://go.example.test/SENTINEL"), ("a fragment", "https://go.example.test/v1#SENTINEL")):
+    case("endpoint with " + name, "providers.go-chat.endpoint", [pro, "go-chat", "endpoint"], url)
 case("provider without a credential", "providers.go-chat.credential", [pro, "go-chat", "credential"], delete=True)
 for name, ref in (("literal", S), ("two kinds", {"native": True, "env": "SENTINEL_X"}), ("lower-case env", {"env": "sentinel"}),
                   ("relative file", {"file": "SENTINEL/key"}), ("unknown kind", {"value": S}), ("empty", {})):
     case("credential " + name, "providers.go-chat.credential", [pro, "go-chat", "credential"], ref)
 case("quota credential literal", "subscriptions.go.quota.credential", [sub, "go", "quota", "credential"], S)
+for name, f in (("a NUL", "/SENTINEL\x00key"), ("a newline", "/SENTINEL\nkey")):
+    case("credential file with " + name, "providers.go-chat.credential", [pro, "go-chat", "credential"], {"file": f})
+case("header value with control characters", "providers.go-anthropic.headers[0].value", [pro, "go-anthropic", "headers", 0, "value"],
+     "a\r\nAuthorization: Bearer SENTINEL")
 for h in ("Authorization", "proxy-authorization", "X-API-Key", "api-key", "Cookie"):
     case("secret header " + h, "providers.go-anthropic.headers[0]", [pro, "go-anthropic", "headers", 0, "name"], h)
 # secret-bearing fields, reported as such
@@ -357,6 +367,15 @@ def invalid_ok():
 check("load raises Invalid with redacted path-specific problems", invalid_ok)
 check("load raises Unreadable for a missing file",
       lambda: bad(absent, m.Unreadable) is not None and "sentinel" not in str(bad(absent, m.Unreadable)).lower())
+def no_source_invalid():
+    import json
+    d = json.load(open(valid))
+    d["subscriptions"]["go"]["quota"] = {}
+    f = pathlib.Path(absent).parent / "nosource.json"
+    f.write_text(json.dumps(d))
+    e = bad(str(f), m.Invalid)
+    return e is not None and "subscriptions.go.quota.source" in " ".join(map(str, e.problems))
+check("load raises Invalid for a quota without a source", no_source_invalid)
 PY
 tally "$tmp/load.res"
 
