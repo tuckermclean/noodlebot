@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S23, S26, T06 | S31 | M |
+| now | S23, S26, T06 | S31, S49 | M |
 
 **Owns:** `scheduler/catalog.py` (new: the catalog's check and its `list` command), `scheduler/catalog.test.sh` (new),
 `scheduler/loop-s30.test.sh` (new), `scheduler/readme-s30.test.sh` (new), the fixtures `scheduler/testdata/catalog/`

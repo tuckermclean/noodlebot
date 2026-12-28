@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S42 | S43 | S |
+| now | S42 | S43, S50 | S |
 
 **Owns:** the successful turn's closing text in the Codex event adapter in
 `scheduler/harnesses/codex.py`, a focused adapter test and its fixture, the test's line in
