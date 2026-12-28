@@ -244,5 +244,70 @@ need "ac5-unrelated: no common ancestor" sh -c "! git -C '$r' merge-base HEAD in
 need "ac5-unrelated: far.test.sh is staged" staged_differs far.test.sh
 refuse "R03-AC-5: git cannot compute the merge (unrelated histories)" far.test.sh orchestrator
 
+# ---------- R03-AC-4, AC-3: a file/directory conflict moves the file to <path>~<side>; <path> is not excused ----------
+# filedir <name> <1: x.test.sh is in the base and the branch changes it | 0: only the branch adds it>
+filedir() {
+	new "$1"
+	[ "$2" = 0 ] || { put x.test.sh one; save 'base x'; }
+	incoming
+	[ "$2" = 0 ] || g rm x.test.sh
+	put x.test.sh/helper helper
+	save incoming
+	ours
+	put x.test.sh one ours
+	save ours
+	merge
+	need "$1: git moved the branch's file aside" test -f "$r/x.test.sh~HEAD"
+	g rm -f 'x.test.sh~HEAD'
+	need "$1: nothing left unmerged" no_unmerged
+	need "$1: x.test.sh/helper is staged" staged_differs x.test.sh/helper
+}
+filedir ac4-filedir 1
+refuse "R03-AC-4: a file the branch modified, removed by the incoming commit for a directory, then dropped" x.test.sh orchestrator
+filedir ac3-filedir 0
+refuse "R03-AC-3: a file only the branch added, where the incoming commit adds a directory, then dropped" x.test.sh orchestrator
+
+# The incoming commit renames a.test.sh onto a path that is a directory on the branch.
+new ac4-rename-filedir
+put a.test.sh l1 l2 l3 l4 l5 l6 l7 l8
+save 'base a'
+incoming
+g mv a.test.sh moved
+save incoming
+ours
+put a.test.sh l1 l2 l3 l4 l5 l6 l7 l8 branch
+put moved/inner inner
+save ours
+merge
+aside=$(git -C "$r" ls-files -u | sed -n 's/^.*	\(moved~.*\)$/\1/p' | head -n 1)
+need "ac4-rename-filedir: git moved the renamed file aside" test -n "$aside"
+g rm -f "$aside"
+need "ac4-rename-filedir: nothing left unmerged" no_unmerged
+need "ac4-rename-filedir: the removal of a.test.sh is staged" staged_differs a.test.sh
+refuse "R03-AC-4: a file the branch modified, renamed by the incoming commit into a file/directory conflict, then dropped" a.test.sh orchestrator
+
+# ---------- R03-AC-5: a path the same command handles through a directory, a pattern, mv or stage ----------
+new ac5-operands
+put d/a.test.sh one
+save 'base d'
+incoming
+put d/a.test.sh one incoming
+save incoming
+ours
+put src.txt ours
+save ours
+merge
+need "ac5-operands: d/a.test.sh is staged" staged_differs d/a.test.sh
+# handled <desc> <command>
+handled() { refuse "R03-AC-5: a path the same command handles: $1" d/a.test.sh orchestrator "$2"; }
+handled 'git mv of the file' 'git mv d/a.test.sh d/a.txt && git commit -m x'
+handled 'git rm -r of its directory' 'git rm -rf d && git commit -m x'
+handled 'git add of its directory' 'git add d && git commit -m x'
+handled 'git commit -i of its directory' 'git commit -m x -i d'
+handled 'git stage of the file' 'git stage d/a.test.sh && git commit -m x'
+handled 'git add of the top pathspec' 'git add :/ && git commit -m x'
+handled 'git add of a pattern' "git add 'd/*' && git commit -m x"
+allow "R03-AC-5: adding another file in the same command keeps the excuse" orchestrator 'git add src.txt && git commit -m x'
+
 [ "$fails" -eq 0 ] || { printf '%s failure(s)\n' "$fails"; exit 1; }
 echo "all passed"
