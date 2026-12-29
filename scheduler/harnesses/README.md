@@ -253,8 +253,10 @@ change and models appear, and its date says how old it is.
 
 `scheduler/harness.py` also has the target operations: `validate`, `capabilities`, `start`, `resume`, `events`, `result` and
 `handoff` (`TARGET_OPERATIONS`; `target_operations(name)` lists each as available or not, and calling an unavailable one
-raises `TargetError(unsupported_operation)`). They are additional to the operations above, which are unchanged. No deployed
-session calls the target operations yet; the cutover (S52) moves the loop to them.
+raises `TargetError(unsupported_operation)`). They are defined in `scheduler/harness_targets.py`, which `harness.py` loads on
+the first use of one of them, so an old operation does not compile them. The Claude Code environment helper stays in
+`harnesses/claude_code.py` (see its S50 section). They are additional to the operations above, which are unchanged. No
+deployed session calls the target operations yet; the cutover (S52) moves the loop to them.
 
 - **Registry:** `TARGET_ADAPTERS` names the built-in adapters `claude-code` (`harnesses/claude_code_target.py`) and `codex`
   (`harnesses/codex_target.py`); `register_adapter(name, path)` adds another, as the synthetic test adapter

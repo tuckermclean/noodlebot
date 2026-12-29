@@ -1565,7 +1565,9 @@ def dispatches(state_dir):
     return [_dispatch_object(rec) for rec in recs]
 
 
-# --- S50: the target entry points (harnesses/claude_code_target.py reuses these helpers) ------------------------------
+# --- S50: the target environment, used by harnesses/claude_code_target.py. target_env stays in this file, with the
+# credential reader it calls, because it names Claude Code's own variables (CLAUDE_CODE_OAUTH_TOKEN,
+# CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS), which agnostic.test.sh allows only in this file.
 
 def _target_credential(credential):
     """(kind, value text) of a target provider's credential reference (kind, reference): env/file read here, once, into the
@@ -1588,15 +1590,6 @@ def _target_credential(credential):
         except OSError as e:
             raise ProfileError("target credential: cannot read %s: %s" % (path, e.strerror or e))
     return kind, None
-
-
-def target_argv(prompt, system_prompt, plugin, conversation_id=None, resume=None, model=None, effort=None, role=None):
-    """S50: the argv of a target start (--session-id <conversation_id>) or resume (--resume <session_id>), with _command's
-    flags, the target's exact --model and --effort, and a guard role's --agent."""
-    argv = _command(prompt, system_prompt, plugin, resume=resume, pair=(model, effort), role=role)
-    if not resume and conversation_id is not None:
-        argv += ["--session-id", conversation_id]
-    return argv
 
 
 def target_env(api, endpoint, credential, model, role=None, headers=None, conversation_id=None):

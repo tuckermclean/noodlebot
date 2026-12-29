@@ -66,14 +66,23 @@ def _role(request):
     return (request.get("agent") or guard, guard)
 
 
+def target_argv(prompt, system_prompt, plugin, conversation_id=None, resume=None, model=None, effort=None, role=None):
+    """S50: the argv of a target start (--session-id <conversation_id>) or resume (--resume <session_id>), with _command's
+    flags, the target's exact --model and --effort, and a guard role's --agent."""
+    argv = _backend()._command(prompt, system_prompt, plugin, resume=resume, pair=(model, effort), role=role)
+    if not resume and conversation_id is not None:
+        argv += ["--session-id", conversation_id]
+    return argv
+
+
 def _argv_env(request, launch, resume=False):
     bc = _backend()
     target, provider = request["target"], request["provider"]
     role = _role(request)
     sid = request.get("session_id") if resume else None
-    argv = bc.target_argv(request["prompt"], request.get("system_prompt") or "", request.get("plugin") or "",
-                          conversation_id=None if resume else launch["conversation_id"], resume=sid,
-                          model=target.model, effort=target.effort, role=role)
+    argv = target_argv(request["prompt"], request.get("system_prompt") or "", request.get("plugin") or "",
+                       conversation_id=None if resume else launch["conversation_id"], resume=sid,
+                       model=target.model, effort=target.effort, role=role)
     try:
         env = bc.target_env(provider.api, provider.endpoint, provider.credential, target.model, role=role,
                             headers=provider.headers, conversation_id=launch["conversation_id"])
