@@ -3,6 +3,9 @@
 # the record is the only deliverable: it says what was checked, what was therefore not established or not run, that
 # Antigravity is not eligible for production, and what a later run must record. Only that section is read; line wrapping,
 # letter case, backticks and asterisks do not matter. A missing section fails every check; all checks run.
+# The checks need no scratch folder; the guard makes the file stop, like every file of TESTS, when TMPDIR cannot be made (D12-AC-3).
+tmp=$(mktemp -d) && [ -d "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
 src=$(cd "$(dirname "$0")" && pwd)
 readme=$src/harnesses/README.md
 heading='## Antigravity CLI qualification (S54)'
