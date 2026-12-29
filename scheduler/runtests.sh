@@ -16,6 +16,11 @@
 # own group, and exits non-zero. A watcher in a session of its own, holding none of the runner's stdio, does it too
 # when the runner is gone (killed with KILL) and ends with it. A test file stopped that way may not run its EXIT
 # trap, so its own scratch folders can stay behind.
+# In the top folder of a Git checkout (D36-AC-1) the run also watches `.git` and the files Git tracks directly in that
+# folder, those that exist when it starts. When a test file ends and a watched entry is gone, the run prints one line
+# beginning `LOST missing:` that names the entries, the file that ended and the files started and not yet reported;
+# an entry is reported once. It restores nothing, runs the remaining files and exits non-zero, with no FAILED line for
+# the loss. Nothing is watched in any other folder.
 # TEST_SHARD=k/n (1 <= k <= n) runs only the files at positions p (1-based, in the order given) with
 # (p - 1) mod n = k - 1, and prints "SHARD k/n: <m> of <N> files" first; CI runs the shards as separate jobs.
 # The value is read as decimal (1/010 is 1/10) and removed from the environment of the files. A
@@ -145,10 +150,39 @@ work() {
 	' watch "$$" "$tmp" </dev/null >/dev/null 2>&1 &
 )
 
+# The top-folder check (D36-AC-1): $watched lists, one per line, .git and the files Git tracks directly in the top folder
+# of a checkout that exist now; it stays empty in any other folder. there <entry>: the entry exists (a file, a folder or
+# a symbolic link, dangling or not).
+there() { [ -e "$1" ] || [ -h "$1" ]; }
+_nl='
+'
+watched=
+if top=$(git rev-parse --show-toplevel 2>/dev/null) && [ "$top" = "$(pwd -P)" ]; then
+	_all=$(printf '%s\n' .git; git -c core.quotePath=false ls-files 2>/dev/null | grep -v /)
+	while IFS= read -r _e; do
+		if [ -n "$_e" ] && there "$_e"; then watched=$watched$_e$_nl; fi
+	done <<EOF
+$_all
+EOF
+fi
+# gone: sets $_gone to the watched entries that are gone, which are watched no more; true when there are some.
+gone() {
+	_gone= _keep=
+	while IFS= read -r _e; do
+		[ -n "$_e" ] || continue
+		if there "$_e"; then _keep=$_keep$_e$_nl; else _gone="$_gone $_e"; fi
+	done <<EOF
+$watched
+EOF
+	watched=$_keep
+	[ -n "$_gone" ]
+}
+
 n=$#
 start=$(now)
 failed=0
 slow=0
+lost=0
 next=1 # next file to start
 shown=0
 running=""
@@ -170,6 +204,12 @@ while [ "$shown" -lt "$n" ]; do
 		if [ "$(cat "$tmp/$i.rc")" -ne 0 ]; then failed=1; echo "FAILED $f"; fi
 		if over "$t" "$fbudget"; then echo "SLOW: $f took ${t}s, budget ${fbudget}s"; slow=1; fi
 		running=$(echo $running | tr ' ' '\n' | grep -vx "$i" | tr '\n' ' ')
+		if gone; then
+			_rest=
+			for _k in $running; do eval "_g=\${$_k}"; _rest="$_rest $_g"; done
+			printf 'LOST missing:%s; ended: %s; started and not yet reported:%s\n' "$_gone" "$f" "${_rest:- none}"
+			lost=1
+		fi
 		shown=$((shown + 1))
 		progressed=1
 	done
@@ -181,4 +221,5 @@ if over "$total" "$tbudget"; then echo "SLOW: total took ${total}s, budget ${tbu
 echo "TOTAL $total"
 [ "$failed" -eq 0 ] || exit 1
 [ "$enforce" != 1 ] || [ "$slow" -eq 0 ] || exit 1
+[ "$lost" -eq 0 ] || exit 1
 exit 0
