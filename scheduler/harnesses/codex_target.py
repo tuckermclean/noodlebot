@@ -142,6 +142,8 @@ def _argv(request, launch, resume=False):
 def _env(request, launch):
     bc = _backend()
     env = bc._env(request.get("guard"))
+    for k in [k for k in env if k.startswith("NOODLEBOT_HEADER_")]:   # no inherited header value from this process
+        del env[k]
     provider = request["provider"]
     if provider.api == "openai-responses" and provider.endpoint:
         _, value = _credential(provider.credential)

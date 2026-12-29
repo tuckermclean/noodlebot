@@ -1603,8 +1603,9 @@ def target_env(api, endpoint, credential, model, role=None, headers=None, conver
     """S50: the child environment of a target start or resume: PROVIDER_VARS removed; the provider's credential (file/env)
     as CLAUDE_CODE_OAUTH_TOKEN for a native api or ANTHROPIC_AUTH_TOKEN for an endpoint; a non-native endpoint as
     ANTHROPIC_BASE_URL with the target's model in the alias variables; required headers through the native session header
-    (nothing injected) or mapped as ANTHROPIC_CUSTOM_HEADERS lines; a role session's NOODLEBOT_ROLE and ROLE_DROPPED."""
-    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_VARS}
+    (nothing injected) or mapped as ANTHROPIC_CUSTOM_HEADERS lines; a role session's NOODLEBOT_ROLE and ROLE_DROPPED. An
+    ANTHROPIC_CUSTOM_HEADERS inherited from this process is dropped: a target session sends only its target's headers."""
+    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_VARS and k != "ANTHROPIC_CUSTOM_HEADERS"}
     kind, value = _target_credential(credential)
     if kind in ("file", "env"):
         env["CLAUDE_CODE_OAUTH_TOKEN" if api == "native" else "ANTHROPIC_AUTH_TOKEN"] = value
