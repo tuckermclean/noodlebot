@@ -484,5 +484,86 @@ check("S50-AC-2 a changed native launch identity prevents resume", identity_nati
 check("S50-AC-2 a changed endpoint or api prevents resume", identity_endpoint)
 check("S50-AC-2 a changed codex launch identity prevents resume", identity_codex)
 check("S50-AC-2 a missing or unreadable launch.json prevents resume", no_launch)
+
+
+# --- slice A review: the pinned kind, guard and agent; a missing credential; api and verification on resume -------------
+
+import subprocess
+
+def committed_worktree():
+    """A worktree with one commit, which the role snapshot of a guarded launch needs."""
+    path = os.path.join(tmp, "wt-committed")
+    if not os.path.isdir(path):
+        subprocess.run(["git", "init", "-q", path], check=True)
+        subprocess.run(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q",
+                        "--allow-empty", "-m", "base"], check=True)
+    return path
+
+
+def guarded_resume(make, sid, first, changes):
+    """Start with `first`, resume it unchanged (the control), then each change of `changes` is refused."""
+    req = request(make(), worktree=committed_worktree(), **first)
+    eq(start(req), 0, "start")
+    req.update(session_id=sid, conversation_id=launch(req["state_dir"])["conversation_id"], prompt="AGAIN-S50")
+    eq(resume(req), 0, "resume of the same identity")
+    for what, change in changes:
+        differs(req, what, **change)
+
+
+GUARD_CHANGES = {
+    "tester": [("guard dropped", {"guard": None, "agent": None}),
+               ("guard changed", {"guard": "implementer", "agent": "implementer"}),
+               ("agent", {"agent": "noodlebot-tester"})],
+    "reviewer": [("guard dropped", {"guard": None, "agent": None}),
+                 ("guard changed", {"guard": "tester", "agent": "tester"})],
+}
+
+for name, make, sid, role in (("claude-code", claude, "sess-s50", "tester"), ("codex", codex, CODEX_SID, "reviewer")):
+    check("S50-AC-2 %s refuses a resume with the guard dropped or changed" % name,
+          lambda: guarded_resume(make, sid, {"guard": role, "agent": role}, GUARD_CHANGES[role]))
+    check("S50-AC-2 %s refuses a resume with the kind changed" % name,
+          lambda: guarded_resume(make, sid, {"kind": "node"}, [("kind", {"kind": "issue"})]))
+
+
+def missing_credential(make):
+    for credential in (("file", os.path.join(tmp, "SENTINEL-absent.key")), ("env", "SENTINEL_ABSENT_KEY")):
+        target, prov = make()
+        verify(target, prov)
+        clear()
+        req = request((target, dataclasses.replace(prov, credential=credential)))
+        text = str(refused("unavailable", lambda: start(req)))
+        assert not ran(), "a CLI ran"
+        for secret in (tmp, "SENTINEL-absent", os.environ["SENTINEL_GO_KEY"]):
+            assert secret not in text, "the message shows a path or value: " + text
+
+
+for name, make in (("claude-code", endpoint_claude), ("codex", endpoint_codex)):
+    check("S50-AC-1 %s reports a missing credential as TargetError unavailable, without its path" % name,
+          lambda: missing_credential(make))
+
+
+def api_only(make, sid):
+    tp = make()
+    verify(*tp)
+    req = started(tp, sid)
+    differs(req, "api alone", provider={"api": "native"})
+
+
+def no_longer_verified(make, sid):
+    target, prov = make()
+    verify(target, prov)
+    req = started((target, prov), sid)
+    for m in gc.get_objects():
+        if type(m) is type(os) and hasattr(m, "VERIFIED_ENDPOINTS"):
+            m.VERIFIED_ENDPOINTS.discard((prov.endpoint, target.model, target.effort))
+    clear()
+    refused("unavailable", lambda: harness.target_resume(req))
+    assert not ran(), "a CLI ran"
+
+
+for name, make, sid in (("claude-code", endpoint_claude, "sess-s50"), ("codex", endpoint_codex, CODEX_SID)):
+    check("S50-AC-2 %s refuses a resume with only the api changed" % name, lambda: api_only(make, sid))
+    check("S50-AC-2 %s refuses a resume whose endpoint is no longer verified" % name,
+          lambda: no_longer_verified(make, sid))
 sys.exit(1 if fails else 0)
 PY
