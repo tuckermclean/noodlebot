@@ -438,5 +438,62 @@ if awk '
 ' "$src/../README.md"; then pass "S49-AC-2 a README section gives targets.py convert, check, the choices file and rollback"
 else fail "S49-AC-2 a README section gives targets.py convert, check, the choices file and rollback"; fi
 
+# --- third review follow-up: role questions name targets, the oauth-token, notes on prices ----------------------------------
+# named <what> <role> <target name pattern>...: the last run asked roles.<role> and its one line names every target.
+named() {
+	_name=$1 _role=$2
+	shift 2
+	_line=$(grep -E "^(choices\.)?roles\.$_role: " "$tmp/out")
+	_miss=
+	for _t; do
+		printf '%s\n' "$_line" | grep -qE -- "(^|[^A-Za-z0-9_.-])$_t([^A-Za-z0-9_-]|\$)" || _miss="$_miss $_t"
+	done
+	if [ "$rc" = 1 ] && [ -n "$_line" ] && [ "$(printf '%s\n' "$_line" | wc -l)" = 1 ] && [ -z "$_miss" ] && clean; then
+		pass "S49-AC-2 $_name"
+	else fail "S49-AC-2 $_name, roles.$_role lacks:$_miss ($(why))"; fi
+}
+python3 -I -B -c 'import json, sys
+c = json.load(open(sys.argv[1]))
+del c["roles"]
+json.dump(c, sys.stdout)' "$in/failover-choices.json" >"$tmp/no-roles.json" || exit 1
+fresh
+# shellcheck disable=SC2086
+cv $fo --choices "$tmp/no-roles.json" --out "$o"
+for r in difficult triage; do
+	# the codex target of the newly chosen effort has no pinned name
+	named "the failover roles.$r question names the targets of every rung" "$r" \
+		anthropic-haiku-high cx-haiku-high paid-haiku-high anthropic-opus-max 'cx-opus-[A-Za-z0-9_-]+' paid-opus-max
+done
+fresh
+# shellcheck disable=SC2086
+cv $am --out "$o"
+named "the version 2 roles.orchestrator question names the ladder's targets" orchestrator a-low b-low c-low
+
+echo SENTINEL-secret-content >"$conf/oauth-token"
+cp "$conf/oauth-token" "$tmp/oauth-before"
+fresh
+# shellcheck disable=SC2086
+cv $v1 --choices "$in/v1-choices.json" --out "$conf/oauth-token"
+if [ "$rc" = 2 ] && [ -s "$tmp/err" ] && ! grep -q '^usage:' "$tmp/err" && [ ! -s "$tmp/out" ] && clean &&
+	cmp -s "$conf/oauth-token" "$tmp/oauth-before"; then
+	pass "S49-AC-2 exit 2: --out is the anthropic oauth-token, which stays as it was"
+else fail "S49-AC-2 exit 2: --out is the anthropic oauth-token, which stays as it was ($(why))"; fi
+
+fresh
+# shellcheck disable=SC2086
+cv $v2 --out "$o"
+grep -v '^wrote ' "$tmp/out" >"$tmp/plain-notes"
+if [ "$rc" = 0 ] && grep -qw token_mix "$tmp/plain-notes" && clean; then
+	pass "S49-AC-2 a version 2 conversion with a metered model notes that token_mix is not carried over"
+else fail "S49-AC-2 a version 2 conversion with a metered model notes that token_mix is not carried over ($(why))"; fi
+echo '{"billing": {"meter": {"input_usd_per_mtok": 3, "output_usd_per_mtok": 9}}}' >"$tmp/replace.json"
+fresh
+# shellcheck disable=SC2086
+cv $v2 --choices "$tmp/replace.json" --out "$o"
+# a note the run without the chosen rates did not print
+if [ "$rc" = 0 ] && grep -v '^wrote ' "$tmp/out" | grep -vxF -f "$tmp/plain-notes" | grep -qw meter && clean; then
+	pass "S49-AC-2 chosen rates that replace a catalog price are noted with the pool"
+else fail "S49-AC-2 chosen rates that replace a catalog price are noted with the pool ($(why))"; fi
+
 echo "targets-convert.test.sh: $fails failure(s)"
 [ "$fails" -eq 0 ]
