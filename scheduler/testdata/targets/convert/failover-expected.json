@@ -1,0 +1,157 @@
+{
+  "ladder": [
+    [
+      "anthropic-haiku-high",
+      "cx-haiku-high",
+      "paid-haiku-high"
+    ],
+    [
+      "anthropic-opus-max",
+      "cx-opus-X",
+      "paid-opus-max"
+    ]
+  ],
+  "pools": {
+    "anthropic": {
+      "subscription": "anthropic"
+    },
+    "cx": {
+      "subscription": "cx"
+    },
+    "paid": {
+      "cooldown_seconds": 90,
+      "max_sessions": 4,
+      "reserve_usd": 0.5,
+      "spend_cap_usd": 40,
+      "unknown_usd": 3
+    }
+  },
+  "providers": {
+    "anthropic": {
+      "api": "native",
+      "credential": {
+        "native": true
+      },
+      "subscription": "anthropic"
+    },
+    "cx": {
+      "api": "native",
+      "credential": {
+        "native": true
+      },
+      "subscription": "cx"
+    },
+    "paid": {
+      "api": "anthropic-messages",
+      "credential": {
+        "file": "@HOME@/.config/noodlebot/SENTINEL-paid.key"
+      },
+      "endpoint": "https://paid.example.test/api"
+    }
+  },
+  "roles": {
+    "difficult": {
+      "rung": 2
+    },
+    "final_reviewer": {
+      "rung": 2
+    },
+    "implementer": {
+      "rung": 1
+    },
+    "orchestrator": {
+      "rung": 2
+    },
+    "pickup": {
+      "rung": 2
+    },
+    "slice_reviewer": {
+      "rung": 2
+    },
+    "tester": {
+      "rung": 2
+    },
+    "triage": {
+      "rung": 1
+    }
+  },
+  "subscriptions": {
+    "anthropic": {
+      "quota": {
+        "source": "claude-code"
+      },
+      "service": "claude",
+      "windows": {
+        "five_hour": {},
+        "weekly": {}
+      }
+    },
+    "cx": {
+      "quota": {
+        "source": "codex"
+      },
+      "service": "openai",
+      "windows": {
+        "five_hour": {},
+        "weekly": {}
+      }
+    }
+  },
+  "targets": {
+    "anthropic-haiku-high": {
+      "billing": "subscription",
+      "effort": "high",
+      "harness": "claude-code",
+      "model": "claude-haiku-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-opus-max": {
+      "billing": "subscription",
+      "effort": "max",
+      "harness": "claude-code",
+      "model": "claude-opus-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "cx-haiku-high": {
+      "billing": "subscription",
+      "effort": "high",
+      "harness": "codex",
+      "model": "gpt-small-test",
+      "pool": "cx",
+      "provider": "cx"
+    },
+    "cx-opus-X": {
+      "billing": "subscription",
+      "effort": "xhigh",
+      "harness": "codex",
+      "model": "gpt-big-test",
+      "pool": "cx",
+      "provider": "cx"
+    },
+    "paid-haiku-high": {
+      "billing": {
+        "input_usd_per_mtok": 2,
+        "output_usd_per_mtok": 8
+      },
+      "effort": "high",
+      "harness": "claude-code",
+      "model": "paid-base-test",
+      "pool": "paid",
+      "provider": "paid"
+    },
+    "paid-opus-max": {
+      "billing": {
+        "input_usd_per_mtok": 2,
+        "output_usd_per_mtok": 8
+      },
+      "effort": "max",
+      "harness": "claude-code",
+      "model": "paid-big-test",
+      "pool": "paid",
+      "provider": "paid"
+    }
+  },
+  "version": 1
+}

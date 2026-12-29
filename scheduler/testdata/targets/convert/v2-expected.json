@@ -1,0 +1,208 @@
+{
+  "ladder": [
+    [
+      "small-low"
+    ],
+    [
+      "small-medium",
+      "mid-medium",
+      "paid-medium"
+    ],
+    [
+      "mid-high",
+      "worksub-high",
+      "own-high"
+    ]
+  ],
+  "pools": {
+    "anthropic": {
+      "subscription": "anthropic"
+    },
+    "codex": {
+      "subscription": "codex"
+    },
+    "local": {},
+    "meter": {
+      "cooldown_seconds": 45,
+      "max_sessions": 2,
+      "reserve_usd": 1.5,
+      "spend_cap_usd": 25,
+      "unknown_usd": 2
+    },
+    "work": {
+      "max_sessions": 1,
+      "subscription": "work"
+    }
+  },
+  "providers": {
+    "anthropic": {
+      "api": "native",
+      "credential": {
+        "native": true
+      },
+      "subscription": "anthropic"
+    },
+    "codex": {
+      "api": "native",
+      "credential": {
+        "native": true
+      },
+      "subscription": "codex"
+    },
+    "local": {
+      "api": "anthropic-messages",
+      "credential": {
+        "none": true
+      },
+      "endpoint": "http://127.0.0.1:8080"
+    },
+    "meter": {
+      "api": "anthropic-messages",
+      "credential": {
+        "file": "@HOME@/.config/noodlebot/SENTINEL-meter.key"
+      },
+      "endpoint": "https://meter.example.test/api"
+    },
+    "work": {
+      "api": "native",
+      "credential": {
+        "file": "@HOME@/.config/noodlebot/SENTINEL-work.key"
+      },
+      "subscription": "work"
+    }
+  },
+  "roles": {
+    "difficult": {
+      "rung": 3
+    },
+    "final_reviewer": {
+      "target": "worksub-xhigh"
+    },
+    "implementer": {
+      "rung": 1
+    },
+    "orchestrator": {
+      "target": "worksub-xhigh"
+    },
+    "pickup": {
+      "target": "small-medium"
+    },
+    "slice_reviewer": {
+      "rung": 3
+    },
+    "tester": {
+      "rung": 2
+    },
+    "triage": {
+      "rung": 1
+    }
+  },
+  "subscriptions": {
+    "anthropic": {
+      "quota": {
+        "source": "claude-code"
+      },
+      "service": "claude",
+      "windows": {
+        "five_hour": {},
+        "weekly": {}
+      }
+    },
+    "codex": {
+      "quota": {
+        "source": "codex"
+      },
+      "service": "openai",
+      "windows": {
+        "five_hour": {},
+        "weekly": {}
+      }
+    },
+    "work": {
+      "quota": {
+        "credential": {
+          "file": "@HOME@/.config/noodlebot/SENTINEL-work.key"
+        },
+        "source": "claude-code"
+      },
+      "service": "claude",
+      "windows": {
+        "five_hour": {},
+        "weekly": {}
+      }
+    }
+  },
+  "targets": {
+    "mid-high": {
+      "billing": "subscription",
+      "effort": "high",
+      "harness": "codex",
+      "model": "gpt-mid-test",
+      "pool": "codex",
+      "provider": "codex"
+    },
+    "mid-medium": {
+      "billing": "subscription",
+      "effort": "medium",
+      "harness": "codex",
+      "model": "gpt-mid-test",
+      "pool": "codex",
+      "provider": "codex"
+    },
+    "own-high": {
+      "billing": {
+        "input_usd_per_mtok": 0,
+        "output_usd_per_mtok": 0
+      },
+      "effort": "high",
+      "harness": "claude-code",
+      "model": "local-test",
+      "pool": "local",
+      "provider": "local"
+    },
+    "paid-medium": {
+      "billing": {
+        "input_usd_per_mtok": 0.27,
+        "output_usd_per_mtok": 1.1
+      },
+      "effort": "medium",
+      "harness": "claude-code",
+      "model": "meter-test",
+      "pool": "meter",
+      "provider": "meter"
+    },
+    "small-low": {
+      "billing": "subscription",
+      "effort": "low",
+      "harness": "claude-code",
+      "model": "claude-haiku-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "small-medium": {
+      "billing": "subscription",
+      "effort": "medium",
+      "harness": "claude-code",
+      "model": "claude-haiku-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "worksub-high": {
+      "billing": "subscription",
+      "effort": "high",
+      "harness": "claude-code",
+      "model": "claude-work-test",
+      "pool": "work",
+      "provider": "work"
+    },
+    "worksub-xhigh": {
+      "billing": "subscription",
+      "effort": "xhigh",
+      "harness": "claude-code",
+      "model": "claude-work-test",
+      "pool": "work",
+      "provider": "work"
+    }
+  },
+  "version": 1
+}

@@ -1,0 +1,39 @@
+{
+  "final_reviewer": {
+    "effort": "max",
+    "model": "opus"
+  },
+  "implementer": {
+    "ladder": [
+      {
+        "effort": "high",
+        "model": "haiku"
+      },
+      {
+        "effort": "max",
+        "model": "opus"
+      }
+    ]
+  },
+  "orchestrator": {
+    "effort": "max",
+    "model": "opus"
+  },
+  "pickup": {
+    "effort": "max",
+    "model": "opus"
+  },
+  "slice_reviewer": {
+    "effort": "max",
+    "model": "opus"
+  },
+  "tester": {
+    "effort": "max",
+    "model": "opus"
+  },
+  "triage": {
+    "effort": "high",
+    "model": "haiku"
+  },
+  "version": 1
+}

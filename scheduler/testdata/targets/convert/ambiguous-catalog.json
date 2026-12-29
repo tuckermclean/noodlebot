@@ -1,0 +1,45 @@
+{
+  "models": [
+    {
+      "cost": "subscription",
+      "efforts": [
+        "low",
+        "high"
+      ],
+      "model": "a-test",
+      "name": "a",
+      "pool": "nometer",
+      "tier": 1
+    },
+    {
+      "cost": {
+        "input_usd_per_mtok": 0.27,
+        "output_usd_per_mtok": 1.1
+      },
+      "efforts": [
+        "low",
+        "high"
+      ],
+      "model": "b-test",
+      "name": "b",
+      "pool": "noauth",
+      "tier": 1
+    },
+    {
+      "cost": "subscription",
+      "efforts": [
+        "low",
+        "high"
+      ],
+      "model": "c-test",
+      "name": "c",
+      "pool": "notoken",
+      "tier": 1
+    }
+  ],
+  "token_mix": {
+    "input": 3,
+    "output": 1
+  },
+  "version": 1
+}

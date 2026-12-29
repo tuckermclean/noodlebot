@@ -1,0 +1,14 @@
+{
+  "models": {
+    "anthropic": {
+      "haiku": "claude-haiku-test",
+      "opus": "claude-opus-test",
+      "sonnet": "claude-sonnet-test"
+    }
+  },
+  "roles": {
+    "difficult": {
+      "rung": 3
+    }
+  }
+}
