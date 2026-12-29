@@ -1,0 +1,203 @@
+"""S50: the target adapter of scheduler/harness.py for the claude-code harness.
+
+An adapter module exports a function per target operation it supports, named as in harness.TARGET_OPERATIONS; an
+operation whose function is absent is unavailable. This module reuses harnesses/claude_code.py's command and environment
+helpers; the old backend entry points are unchanged. The module names no adapter, so it works under any registered name.
+"""
+import importlib.util
+import json
+import os
+import sys
+
+# (endpoint, model, effort) tuples verified for a non-native endpoint; empty as shipped. Tests and callers add entries.
+VERIFIED_ENDPOINTS = set()
+
+SUPPORTED_APIS = ("native", "anthropic-messages")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+KINDS = ("node", "pr", "issue", "adopt", "review", "roles")
+ROLES = ("tester", "implementer", "reviewer")
+NATIVE_HEADER = "x-claude-code-session-id"
+_BACKEND = []
+
+
+def _backend():
+    if not _BACKEND:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude_code.py")
+        spec = importlib.util.spec_from_file_location("harness_claude_code_target_backend", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _BACKEND.append(mod)
+    return _BACKEND[0]
+
+
+def validate(target, provider):
+    """Exact model and effort for the target's provider api; a non-native endpoint is unavailable until its
+    (endpoint, model, effort) tuple is in VERIFIED_ENDPOINTS."""
+    reasons = []
+    invalid = False
+    if provider.api not in SUPPORTED_APIS:
+        reasons.append("api %s is not supported" % provider.api)
+        invalid = True
+    if target.effort not in EFFORTS:
+        reasons.append("effort %s is not supported" % target.effort)
+        invalid = True
+    if provider.api == "native":
+        if not target.model.startswith("claude-"):
+            reasons.append("model %s is not a native claude-code model" % target.model)
+            invalid = True
+    elif provider.api in SUPPORTED_APIS:
+        if (provider.endpoint, target.model, target.effort) not in VERIFIED_ENDPOINTS:
+            reasons.append("endpoint support is not verified for model %s at effort %s" % (target.model, target.effort))
+    if invalid:
+        return {"status": "invalid", "reasons": reasons}
+    if reasons:
+        return {"status": "unavailable", "reasons": reasons}
+    return {"status": "ok", "reasons": []}
+
+
+def capabilities(target, provider):
+    return {"kinds": list(KINDS), "roles": list(ROLES), "headers": {"native": [NATIVE_HEADER], "mapped": True}}
+
+
+def _role(request):
+    guard = request.get("guard")
+    if not guard:
+        return None
+    return (request.get("agent") or guard, guard)
+
+
+def _argv_env(request, launch, resume=False):
+    bc = _backend()
+    target, provider = request["target"], request["provider"]
+    role = _role(request)
+    sid = request.get("session_id") if resume else None
+    argv = bc.target_argv(request["prompt"], request.get("system_prompt") or "", request.get("plugin") or "",
+                          conversation_id=None if resume else launch["conversation_id"], resume=sid,
+                          model=target.model, effort=target.effort, role=role)
+    env = bc.target_env(provider.api, provider.endpoint, provider.credential, target.model, role=role,
+                        headers=provider.headers, conversation_id=launch["conversation_id"])
+    return argv, env
+
+
+def _run(worktree, argv, env):
+    import subprocess
+    try:
+        proc = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL)
+    except OSError as e:
+        sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e.strerror or e))
+        sys.stderr.flush()
+        return 127
+    rc = proc.wait()
+    return 128 - rc if rc < 0 else rc
+
+
+def start(request, launch):
+    argv, env = _argv_env(request, launch)
+    return _run(request["worktree"], argv, env)
+
+
+def resume(request, launch):
+    argv, env = _argv_env(request, launch, resume=True)
+    return _run(request["worktree"], argv, env)
+
+
+def events(state_dir):
+    """The session's events, translated from its raw log (session.jsonl) with the backend's translate()."""
+    bc = _backend()
+    try:
+        with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
+            return [e for line in f for e in bc.translate(line.decode("utf-8", "replace"))]
+    except OSError:
+        return []
+
+
+def result(state_dir):
+    """The session's normalized result and token evidence (S50-AC-3 completes the outcome and tokens)."""
+    bc = _backend()
+    evs = events(state_dir)
+    start_event = next((e for e in evs if e.get("type") == "start"), {})
+    out = {"outcome": "unknown", "text": None, "exit_code": None, "session_id": start_event.get("session"),
+           "identity": _identity(state_dir),
+           "tokens": {"input": None, "output": None, "cache_read": None, "cache_write": None},
+           "missing": ["input", "output", "cache_read", "cache_write"]}
+    res = next((e for e in reversed(evs) if e.get("type") == "result"), None)
+    if res is not None:
+        out["text"] = res.get("text")
+        if res.get("limit"):
+            out["outcome"] = "limit"
+        elif res.get("subtype") == "success":
+            out["outcome"] = "success"
+        elif res.get("subtype"):
+            out["outcome"] = "error"
+    usage = _result_usage(state_dir)
+    if usage is not None:
+        tokens = {"input": usage.get("input_tokens"), "output": usage.get("output_tokens"),
+                  "cache_read": usage.get("cache_read_input_tokens"), "cache_write": usage.get("cache_creation_input_tokens")}
+        out["tokens"] = tokens
+        out["missing"] = [k for k in ("input", "output", "cache_read", "cache_write") if tokens[k] is None]
+    out["exit_code"] = _exit_code(state_dir)
+    return out
+
+
+def _result_usage(state_dir):
+    try:
+        with open(os.path.join(state_dir, "session.jsonl"), encoding="utf-8", errors="replace") as f:
+            last = None
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and d.get("type") == "result":
+                    last = d
+    except OSError:
+        return None
+    if not isinstance(last, dict) or not isinstance(last.get("usage"), dict):
+        return None
+    return last["usage"]
+
+
+def _exit_code(state_dir):
+    try:
+        with open(os.path.join(state_dir, "session.rc"), encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _identity(state_dir):
+    try:
+        with open(os.path.join(state_dir, "launch.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    route = doc.get("provider") if isinstance(doc.get("provider"), dict) else {}
+    return {"harness": doc.get("harness"), "provider": route.get("name"), "model": doc.get("model"),
+            "effort": doc.get("effort"), "pool": doc.get("pool"), "subscription": doc.get("subscription"),
+            "conversation_id": doc.get("conversation_id")}
+
+
+def handoff(state_dir, worktree):
+    """The registry performs the handoff checks; an adapter that has no extra check of its own returns ok."""
+    return {"ok": True}
+
+
+def guard_install(request):
+    """The guard installation check: <plugin>/hooks/claude_code.py exists and <plugin>/hooks/hooks.json parses and has
+    a PreToolUse command naming claude_code.py. Failure raises TargetError(guard) (injected by the registry)."""
+    plugin = os.path.realpath(request.get("plugin") or "")
+    hooks = os.path.join(plugin, "hooks")
+    if not os.path.isfile(os.path.join(hooks, "claude_code.py")):
+        raise TargetError("guard", "the plugin carries no hooks/claude_code.py")
+    try:
+        with open(os.path.join(hooks, "hooks.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        raise TargetError("guard", "the plugin's hooks.json cannot be read")
+    entries = doc.get("hooks", {}).get("PreToolUse") if isinstance(doc, dict) and isinstance(doc.get("hooks"), dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        for hook in entry.get("hooks", []) if isinstance(entry, dict) and isinstance(entry.get("hooks"), list) else []:
+            command = hook.get("command") if isinstance(hook, dict) else None
+            if isinstance(command, str) and "claude_code.py" in command:
+                return True
+    raise TargetError("guard", "the plugin's hooks.json has no PreToolUse command naming claude_code.py")

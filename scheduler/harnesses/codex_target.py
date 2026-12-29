@@ -1,0 +1,285 @@
+"""S50: the target adapter of scheduler/harness.py for the codex harness.
+
+An adapter module exports a function per target operation it supports, named as in harness.TARGET_OPERATIONS; an
+operation whose function is absent is unavailable. This module reuses harnesses/codex.py's option, hook and environment
+helpers; the old backend entry points are unchanged. The module names no adapter, so it works under any registered name.
+"""
+import importlib.util
+import json
+import os
+import sys
+
+# (endpoint, model, effort) tuples verified for a non-native endpoint; empty as shipped. Tests and callers add entries.
+VERIFIED_ENDPOINTS = set()
+
+SUPPORTED_APIS = ("native", "openai-responses")
+EFFORTS = ("low", "medium", "high", "xhigh")
+KINDS = ("node", "pr", "issue", "adopt", "review", "roles")
+_BACKEND = []
+_ENV_KEY = "OPENAI_API_KEY"
+_BUCKETS = ("input", "output", "cache_read", "cache_write")
+
+
+def _backend():
+    if not _BACKEND:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex.py")
+        spec = importlib.util.spec_from_file_location("harness_codex_target_backend", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _BACKEND.append(mod)
+    return _BACKEND[0]
+
+
+def validate(target, provider):
+    """Exact model and effort for the target's provider api; codex refuses max (never mapped to xhigh), and a non-native
+    endpoint is unavailable until its (endpoint, model, effort) tuple is in VERIFIED_ENDPOINTS."""
+    reasons = []
+    invalid = False
+    if provider.api not in SUPPORTED_APIS:
+        reasons.append("api %s is not supported" % provider.api)
+        invalid = True
+    if target.effort not in EFFORTS:
+        if target.effort == "max":
+            reasons.append("effort max is not supported (never mapped to xhigh)")
+        else:
+            reasons.append("effort %s is not supported" % target.effort)
+        invalid = True
+    if provider.api == "openai-responses" and target.effort in EFFORTS:
+        if (provider.endpoint, target.model, target.effort) not in VERIFIED_ENDPOINTS:
+            reasons.append("endpoint support is not verified for model %s at effort %s" % (target.model, target.effort))
+    if not invalid:
+        for h in provider.headers or ():
+            if provider.api == "native" or not provider.endpoint:
+                reasons.append("header %s is not supported for api %s" % (h[0], provider.api))
+    if invalid:
+        return {"status": "invalid", "reasons": reasons}
+    if reasons:
+        return {"status": "unavailable", "reasons": reasons}
+    return {"status": "ok", "reasons": []}
+
+
+def capabilities(target, provider):
+    return {"kinds": list(KINDS), "roles": list(_backend()._codex_roles()),
+            "headers": {"native": [], "mapped": True}}
+
+
+def _hook_for(request):
+    bc = _backend()
+    kind, guard = request.get("kind"), request.get("guard")
+    plugin = request.get("plugin") or bc.PLUGIN
+    if kind in ("node", "pr"):
+        role, strict = "orchestrator", True
+    elif guard:
+        role, strict = guard, True
+    elif kind in ("issue", "adopt"):
+        role, strict = None, False
+    else:
+        return None
+    adapter = bc._adapter(plugin)
+    if adapter is None:
+        if strict:
+            raise TargetError("guard", "the plugin carries no hooks/codex.py")
+        return None
+    return role, adapter
+
+
+def _credential(credential):
+    try:
+        kind, ref = credential if isinstance(credential, (tuple, list)) and len(credential) == 2 else ("none", None)
+    except TypeError:
+        kind, ref = "none", None
+    if kind == "env":
+        value = os.environ.get(ref)
+        if value is None:
+            raise TargetError("unavailable", "the provider credential is not available")
+        return kind, value
+    if kind == "file":
+        try:
+            with open(os.path.expanduser(ref), encoding="utf-8") as f:
+                return kind, f.read().rstrip("\n")
+        except OSError:
+            raise TargetError("unavailable", "the provider credential is not available")
+    return kind, None
+
+
+def _header_env(provider, launch):
+    pairs, env = [], {}
+    for i, h in enumerate(provider.headers or (), 1):
+        name, value, source = h
+        var = "NOODLEBOT_HEADER_%d" % i
+        env[var] = launch.get("conversation_id") if source == "conversation_id" else value
+        pairs.append((name, var))
+    return pairs, env
+
+
+def _provider_options(provider, launch):
+    opts = ["-c", 'model_provider="noodlebot"',
+            "-c", 'model_providers.noodlebot.name="noodlebot"',
+            "-c", "model_providers.noodlebot.base_url=" + json.dumps(provider.endpoint),
+            "-c", 'model_providers.noodlebot.wire_api="responses"',
+            "-c", "model_providers.noodlebot.env_key=" + json.dumps(_ENV_KEY)]
+    pairs, _ = _header_env(provider, launch)
+    if pairs:
+        table = "{" + ", ".join("%s=%s" % (json.dumps(n), json.dumps(v)) for n, v in pairs) + "}"
+        opts += ["-c", "model_providers.noodlebot.env_http_headers=" + table]
+    return opts
+
+
+def _argv(request, launch, resume=False):
+    bc = _backend()
+    target, provider = request["target"], request["provider"]
+    argv = bc._options(request["worktree"], request["state_dir"], request.get("system_prompt") or "",
+                       target.model, target.effort, guard=request.get("guard"), hook=_hook_for(request))
+    if provider.api == "openai-responses" and provider.endpoint:
+        argv += _provider_options(provider, launch)
+    if resume:
+        argv += ["resume", request["session_id"], request["prompt"]]
+    else:
+        argv += [request["prompt"]]
+    return argv
+
+
+def _env(request, launch):
+    bc = _backend()
+    env = bc._env(request.get("guard"))
+    provider = request["provider"]
+    if provider.api == "openai-responses" and provider.endpoint:
+        _, value = _credential(provider.credential)
+        if value is not None:
+            env[_ENV_KEY] = value
+        _, headers = _header_env(provider, launch)
+        env.update(headers)
+    return env
+
+
+def _run(worktree, argv, env):
+    import subprocess
+    try:
+        proc = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL)
+    except OSError as e:
+        sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e.strerror or e))
+        sys.stderr.flush()
+        return 127
+    rc = proc.wait()
+    return 128 - rc if rc < 0 else rc
+
+
+def start(request, launch):
+    return _run(request["worktree"], _argv(request, launch), _env(request, launch))
+
+
+def resume(request, launch):
+    return _run(request["worktree"], _argv(request, launch, resume=True), _env(request, launch))
+
+
+def events(state_dir):
+    """The session's events, translated from its raw log (session.jsonl) with the backend's reader."""
+    bc = _backend()
+    reader = bc._Reader(None, None)
+    out = []
+    try:
+        with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
+            for line in f:
+                out.extend(reader.feed(line))
+    except OSError:
+        return []
+    return out
+
+
+def result(state_dir):
+    """The session's normalized result and token evidence (S50-AC-3 completes the outcome and tokens)."""
+    evs = events(state_dir)
+    start_event = next((e for e in evs if e.get("type") == "start"), {})
+    out = {"outcome": "unknown", "text": None, "exit_code": None, "session_id": start_event.get("session"),
+           "identity": _identity(state_dir),
+           "tokens": {k: None for k in _BUCKETS}, "missing": list(_BUCKETS)}
+    res = next((e for e in reversed(evs) if e.get("type") == "result"), None)
+    if res is not None:
+        out["text"] = res.get("text")
+        if res.get("limit"):
+            out["outcome"] = "limit"
+        elif res.get("subtype") == "success":
+            out["outcome"] = "success"
+        elif res.get("subtype"):
+            out["outcome"] = "error"
+    usage = _last_usage(state_dir)
+    if usage is not None:
+        inp, cached = usage.get("input_tokens"), usage.get("cached_input_tokens")
+        tokens = {"input": inp - cached if isinstance(inp, int) and isinstance(cached, int) else inp,
+                  "output": usage.get("output_tokens"), "cache_read": cached, "cache_write": None}
+        out["tokens"] = tokens
+        out["missing"] = [k for k in _BUCKETS if tokens[k] is None]
+    out["exit_code"] = _exit_code(state_dir)
+    return out
+
+
+def _last_usage(state_dir):
+    try:
+        with open(os.path.join(state_dir, "session.jsonl"), encoding="utf-8", errors="replace") as f:
+            last = None
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and d.get("type") == "turn.completed" and isinstance(d.get("usage"), dict):
+                    last = d["usage"]
+    except OSError:
+        return None
+    return last
+
+
+def _exit_code(state_dir):
+    try:
+        with open(os.path.join(state_dir, "session.rc"), encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _identity(state_dir):
+    try:
+        with open(os.path.join(state_dir, "launch.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    route = doc.get("provider") if isinstance(doc.get("provider"), dict) else {}
+    return {"harness": doc.get("harness"), "provider": route.get("name"), "model": doc.get("model"),
+            "effort": doc.get("effort"), "pool": doc.get("pool"), "subscription": doc.get("subscription"),
+            "conversation_id": doc.get("conversation_id")}
+
+
+def handoff(state_dir, worktree):
+    """The registry performs the handoff checks; an adapter that has no extra check of its own returns ok."""
+    return {"ok": True}
+
+
+def _hooks_available_for(plugin):
+    bc = _backend()
+    if bc._adapter(plugin) is None:
+        return False
+    import subprocess
+    try:
+        p = subprocess.run(["codex", "features", "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=20)
+        if p.returncode != 0:
+            return False
+        for line in p.stdout.decode("utf-8", "replace").splitlines():
+            words = line.split()
+            if words and words[0] == "hooks" and "removed" not in words and words[-1] == "true":
+                return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return False
+
+
+def guard_install(request):
+    """The guard installation check: the plugin carries hooks/codex.py and `codex features list` reports hooks enabled
+    for this plugin. Failure raises TargetError(guard) (injected by the registry)."""
+    bc = _backend()
+    plugin = request.get("plugin") or bc.PLUGIN
+    if bc._adapter(plugin) is None:
+        raise TargetError("guard", "the plugin carries no hooks/codex.py")
+    if not _hooks_available_for(plugin):
+        raise TargetError("guard", "the codex hooks feature is not available for this plugin")
+    return True
