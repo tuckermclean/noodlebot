@@ -352,6 +352,7 @@ TESTS = \
 	scheduler/harness-s42.test.sh \
 	scheduler/harness-s44.test.sh \
 	scheduler/capacity-s42.test.sh \
+	scheduler/capacity-w08.test.sh \
 	scheduler/loop-s42.test.sh \
 	scheduler/roles.test.sh \
 	scheduler/role-check.test.sh \
@@ -394,6 +395,7 @@ TESTS = \
 	scheduler/site-u05.test.sh \
 	scheduler/site-u07.test.sh \
 	scheduler/site-w07.test.sh \
+	scheduler/site-w08.test.sh \
 	scheduler/nbctl.test.sh \
 	scheduler/feedback.test.sh \
 	scheduler/pickup.test.sh \

@@ -578,9 +578,11 @@ def state_backend(state_dir):
     unreadable one or a name that is no backend: claude-code (the one harness before S25, whose folders have no file)."""
     name = "claude-code"
     if state_dir:
+        path = os.path.join(state_dir, "harness")
         try:
-            with open(os.path.join(state_dir, "harness")) as f:
-                name = f.read().strip()
+            if os.path.isfile(path):   # never open a FIFO: it would block
+                with open(path) as f:
+                    name = f.read().strip()
         except (OSError, ValueError):
             pass
     return _load(name if name in BACKENDS else "claude-code")

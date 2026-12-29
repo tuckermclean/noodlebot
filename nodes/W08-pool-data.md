@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | W01, W02, T06, S26, S27, T08 | W09, W10 | M |
 
-**Owns:** in `scheduler/capacity.py`, the read-only `pools` command (the public state of each recorded pool, from the same eligibility code as `select`); in `scheduler/site.py`, the build of `pools.json` (its builder, the call of `capacity.py pools` and the sessions' pool record) and its line in the header comment; `scheduler/site-pools-schema.json` (new); `scheduler/capacity-w08.test.sh` (new), `scheduler/site-w08.test.sh` (new) and their lines in the `Makefile`'s `TESTS`; the fixtures `scheduler/testdata/site-w08/` (new); in `README.md`, the `pools.json` row of the status-site section.
+**Owns:** in `scheduler/capacity.py`, the read-only `pools` command (the public state of each recorded pool, from the same eligibility code as `select`); in `scheduler/site.py`, the build of `pools.json` (its builder, the call of `capacity.py pools` and the sessions' pool record) and its line in the header comment; in `scheduler/harness.py`, `state_backend` reading a session's `harness` file only when it is a regular file (so a FIFO there cannot hang the build); the readers of a session's `profile` file, `capacity.profile_of` and `usage.profile_file`, opening only a regular file and replacing bytes that are not UTF-8; `scheduler/site-pools-schema.json` (new); `scheduler/capacity-w08.test.sh` (new), `scheduler/site-w08.test.sh` (new) and their lines in the `Makefile`'s `TESTS`; the fixtures `scheduler/testdata/site-w08/` (new); in `README.md`, the `pools.json` row of the status-site section.
 **Resolves:** #364
 
 ## Purpose

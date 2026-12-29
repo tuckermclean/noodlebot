@@ -861,6 +861,11 @@ deploys it to GitHub Pages when `site/**` changes on `main` (or by hand, with `w
 
 The page also takes `?gist=<id>`, which wins over `config.json`.
 
+**`pools.json`** lists the inference pools from the capacity record: each pool's state, reason, reopening time, windows,
+running sessions, spend and five-hour history, the month's metered spend, the last ten sessions and the summary of
+eligible pools. It is written only when two or more pools are recorded; with fewer it is left out, as when there is no
+capacity record. It never holds credentials or keys, endpoints, repository names, unit IDs or local paths.
+
 ## API
 
 An HTTP API over the runtime files, for dashboards and scripts: `scheduler/api.py`, on the Unix socket
