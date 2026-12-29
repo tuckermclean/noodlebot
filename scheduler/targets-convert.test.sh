@@ -239,6 +239,128 @@ else fail "S49-AC-2 a refused --out leaves the inputs as they were ($(why))"; fi
 if snapshot | cmp -s - "$tmp/before" && [ -s "$tmp/first" ]; then pass "S49-AC-2 conversion leaves every input file intact"
 else fail "S49-AC-2 conversion leaves every input file intact (or nothing was converted)"; fi
 
+# --- review follow-up: endpoints, reused codex targets, metering, --profiles, unsupported keys, the token notice --------
+p2=$tmp/profiles2
+w2=$tmp/in2
+mkdir "$p2" "$w2" || exit 1
+key=$conf/SENTINEL-new.key
+# Policies: every role opus/high (one); opus/xhigh, then the implementer also opus/max (two); the same in version 2 (two2);
+# every role tier 3 high (solo).
+python3 -I -B - "$w2" <<'PY' || exit 1
+import json, sys
+d = sys.argv[1]
+roles = ("orchestrator", "pickup", "triage", "tester", "slice_reviewer", "final_reviewer")
+def put(name, obj):
+    json.dump(obj, open("%s/%s.json" % (d, name), "w"))
+def v1(effort, ladder):
+    p = {r: {"model": "opus", "effort": effort} for r in roles}
+    p.update(version=1, implementer={"ladder": [{"model": "opus", "effort": e} for e in ladder]})
+    return p
+def v2(effort, ladder):
+    p = {r: {"ladder": [{"tiers": [3, 3], "effort": effort}]} for r in roles + ("difficult",)}
+    p.update(version=2, implementer={"ladder": [{"tiers": [3, 3], "effort": e} for e in ladder]})
+    return p
+def catalog(name, pool, efforts, cost):
+    return {"version": 1, "token_mix": {"input": 3, "output": 1},
+            "models": [{"name": name, "pool": pool, "model": "m-test", "efforts": efforts, "tier": 3, "cost": cost}]}
+put("one", v1("high", ["high"]))
+put("two", v1("xhigh", ["xhigh", "max"]))
+put("two2", v2("xhigh", ["xhigh", "max"]))
+put("solo", v2("high", ["high"]))
+put("two2-catalog", catalog("cm", "codex", ["xhigh", "max"], "subscription"))
+put("solo-catalog", catalog("am", "onlyalt", ["high"], {"input_usd_per_mtok": 1, "output_usd_per_mtok": 2}))
+put("c0", {"roles": {"difficult": {"rung": 1}}})
+put("plan", {"roles": {"difficult": {"rung": 1}}, "billing": {"planx": "subscription"}})
+put("rates", {"roles": {"difficult": {"rung": 1}}, "billing": {"ometer": {"input_usd_per_mtok": 3, "output_usd_per_mtok": 9}}})
+put("codex1", {"models": {"codex": {"opus": "g-test"}}, "efforts": {"codex": {"max": "xhigh"}}, "roles": {"difficult": {"rung": 1}}})
+put("codex2", {"efforts": {"codex": {"max": "xhigh"}}})
+put("tomax", {"models": {"codex": {"opus": "g-test"}}, "efforts": {"codex": {"high": "max"}}, "roles": {"difficult": {"rung": 1}}})
+PY
+profile "$p2/planx" AUTH=api-key BASE_URL=https://plan.example.test/api "TOKEN_FILE=$key" MODEL=m-test
+profile "$p2/oplanx" AUTH=oauth BASE_URL=https://oplan.example.test/api "TOKEN_FILE=$key" MODEL=m-test
+profile "$p2/owork" AUTH=oauth "TOKEN_FILE=$key" MODEL=m-test
+profile "$p2/ometer" AUTH=oauth METERED=1 "TOKEN_FILE=$key" SPEND_LIMIT_USD=30 MODEL=m-test
+profile "$p2/notok" AUTH=oauth MODEL=m-test
+profile "$p2/onlyalt" AUTH=api-key BASE_URL=https://onlyalt.example.test/api "TOKEN_FILE=$key" METERED=1
+
+# holds <criterion text> <python expression over c, the candidate at $o>: the last run exited 0, the candidate passes
+# check and the expression is true. tok is the reference to $key.
+holds() {
+	if [ "$rc" = 0 ] && clean && [ "$(python3 -I -B "$src/targets.py" check "$o" 2>&1)" = OK ] &&
+		python3 -I -B -c 'import json, sys
+c = json.load(open(sys.argv[1]))
+tok = {"file": sys.argv[2]}
+sys.exit(not eval(sys.argv[3]))' "$o" "$key" "$2" 2>/dev/null; then
+		pass "S49-AC-2 $1"
+	else fail "S49-AC-2 $1 ($(why))"; fi
+}
+one="--policy $w2/one.json --profiles $p2"
+
+fresh
+# shellcheck disable=SC2086
+cv $one --order planx,oplanx,owork --choices "$w2/plan.json" --out "$o"
+for pl in planx:plan oplanx:oplan; do
+	p=${pl%:*}
+	holds "a subscription profile with BASE_URL keeps its endpoint ($p)" \
+		"c['providers']['$p'] == {'api': 'anthropic-messages', 'endpoint': 'https://${pl#*:}.example.test/api', 'credential': tok, 'subscription': '$p'}"
+	holds "a subscription profile with BASE_URL is not attributed to Claude ($p)" \
+		"c['subscriptions']['$p']['service'] == '$p' and c['subscriptions']['$p']['quota']['source'] == 'none' and c['pools']['$p']['subscription'] == '$p'"
+done
+if [ "$rc" = 0 ] && grep owork "$tmp/out" | grep -q oauth-token && clean; then
+	pass "S49-AC-2 using TOKEN_FILE for AUTH=oauth says the loop reads oauth-token"
+else fail "S49-AC-2 using TOKEN_FILE for AUTH=oauth says the loop reads oauth-token ($(why))"; fi
+
+fresh
+# shellcheck disable=SC2086
+cv $one --order notok --choices "$w2/c0.json" --out "$o"
+if [ "$rc" = 1 ] && grep -qE '^(choices\.)?credentials\.notok: .*oauth-token' "$tmp/out" && nothing && clean; then
+	pass "S49-AC-2 the credential asked for AUTH=oauth mentions oauth-token"
+else fail "S49-AC-2 the credential asked for AUTH=oauth mentions oauth-token ($(why))"; fi
+
+# shellcheck disable=SC2086
+asks "AUTH=oauth with METERED=1 is metered and asks its price" "billing.ometer" $one --order ometer --choices "$w2/c0.json"
+fresh
+# shellcheck disable=SC2086
+cv $one --order ometer --choices "$w2/rates.json" --out "$o"
+holds "AUTH=oauth with METERED=1 keeps the spend guard and the rates" \
+	"c['subscriptions'] == {} and 'subscription' not in c['pools']['ometer'] and 'subscription' not in c['providers']['ometer'] and c['pools']['ometer']['spend_cap_usd'] == 30 and [t['billing'] for t in c['targets'].values()] == [{'input_usd_per_mtok': 3, 'output_usd_per_mtok': 9}]"
+
+reused="len(c['targets']) == 1 and c['ladder'] == [list(c['targets'])] * 2 and [t['effort'] for t in c['targets'].values()] == ['xhigh'] and c['roles']['implementer'] == {'rung': 1}"
+fresh
+cv --policy "$w2/two.json" --profiles "$p2" --order codex --choices "$w2/codex1.json" --out "$o"
+holds "version 1: codex max chosen as xhigh reuses the xhigh target in both rungs" "$reused"
+fresh
+cv --policy "$w2/two2.json" --catalog "$w2/two2-catalog.json" --profiles "$p2" --choices "$w2/codex2.json" --out "$o"
+holds "version 2: codex max chosen as xhigh reuses the xhigh target in both rungs" "$reused"
+
+fresh
+cv --policy "$w2/solo.json" --catalog "$w2/solo-catalog.json" --profiles "$p2" --out "$o"
+holds "version 2 validates the catalog against the --profiles folder" "c['providers']['onlyalt']['credential'] == tok"
+
+# unsupported <profile> <KEY> <value that no output may hold> <profile lines>...: exit 2 naming the profile and the key.
+unsupported() {
+	_p=$1 _k=$2 _v=$3
+	shift 3
+	profile "$p2/$_p" "$@" MODEL_OPUS=g-test
+	fresh
+	# shellcheck disable=SC2086
+	cv $one --order "$_p" --choices "$w2/c0.json" --out "$o"
+	if [ "$rc" = 2 ] && grep -qw "$_p" "$tmp/err" && grep -qw "$_k" "$tmp/err" && ! grep -qF -- "$_v" "$tmp/err" &&
+		[ ! -s "$tmp/out" ] && clean && nothing; then
+		pass "S49-AC-2 exit 2: unsupported $_k in profile $_p"
+	else fail "S49-AC-2 exit 2: unsupported $_k in profile $_p ($(why))"; fi
+}
+unsupported badharness HARNESS codx HARNESS=codx
+unsupported cxmetered METERED SENTINEL HARNESS=codex METERED=1
+unsupported cxurl BASE_URL url.example.test HARNESS=codex BASE_URL=https://url.example.test/api
+unsupported cxauth AUTH api-key HARNESS=codex AUTH=api-key
+unsupported cxtoken TOKEN_FILE SENTINEL HARNESS=codex "TOKEN_FILE=$key"
+unsupported cxsub MODEL_SUBAGENT sub-test HARNESS=codex MODEL_SUBAGENT=sub-test
+
+fresh
+# shellcheck disable=SC2086
+refused "a chosen codex effort of max" $one --order codex --choices "$w2/tomax.json" --out "$o"
+
 # --- README ----------------------------------------------------------------------------------------------------------------
 if awk '
 	function judge() {
