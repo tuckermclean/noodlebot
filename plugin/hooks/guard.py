@@ -19,15 +19,17 @@ A git commit during a merge (MERGE_HEAD names exactly one commit) is judged on t
 git's own merge of HEAD and that commit gives exactly as staged (the same mode and object, or absent from both) and
 does not report conflicted: a test or spec path the merge brought in, as git merged it, is not refused for that.
 Every other staged path is judged, and so is every path the same command adds, removes or names. While MERGE_HEAD
-exists, renames are not detected, so a removal is never hidden behind a similar new file. With more than one commit,
-when git cannot compute or read the merge, or when a conflicted path has a "~" (git moves a file aside to
-<path>~<side> in a file/directory conflict, and <path> is then in neither side), no path is excused.
+exists, renames are not detected, so a removal is never hidden behind a similar new file. When git's merge has any
+conflict, a staged removal is also judged unless HEAD holds that path as every merge base of the two does (the same mode
+and object): a conflict may have moved what the branch changed or added. With more than one commit, when git cannot
+compute or read the merge, when a conflicted path has a "~" (git moves a file aside to <path>~<side> in a
+file/directory conflict), or when the root is not the top level of the repository, no path is excused.
 
 A staged path is also not excused when an operand of git add, stage, rm, mv or commit in the same command is that
 path, a directory above it or something under it, or when add -A/-u/. or commit -a would add it. No path at all is
 excused when such an operand cannot be known ($, backquote, braces, a glob or ':' pathspec,
 --pathspec-from-file, an unknown directory), is the repository root (except add's "."), or comes with an option
-that may reach further (such as -p, --renormalize, or -f with add's ".").
+that may reach further (such as -p, --renormalize, or -f with add's "." or -A/-u).
 
 Paths come from `.noodlebot/roles.yaml` in the repository root (`tests:` and `specs:`,
 root-relative globs; a key that is present replaces that key's default). A malformed file
@@ -179,12 +181,16 @@ class Repo:
 
     def merge_excused(self, heads, names):
         """The names (bytes) that git's merge of HEAD and the one commit in MERGE_HEAD gives exactly as staged (the same
-        mode and object, or absent from both) and does not report conflicted. Empty unless MERGE_HEAD holds exactly one
-        commit and git computes the merge: exit 0 (clean) or 1 (conflicts), with output that parses."""
+        mode and object, or absent from both) and does not report conflicted; with any conflict, less the removals of paths
+        that HEAD does not hold as every merge base does. Empty unless the root is the top level, MERGE_HEAD holds exactly
+        one commit and git computes the merge: exit 0 (clean) or 1 (conflicts), with output that parses."""
         try:
             if not names or len(heads) != 1 or not OID.fullmatch(heads[0]):
                 return set()
-            r = subprocess.run(["git", "-C", self.root, "merge-tree", "--write-tree", "-z", "HEAD", heads[0].decode()],
+            if self.git_z("rev-parse", "--show-prefix") != [b"\n"]:  # below the top, handled paths would not match names
+                return set()
+            head = heads[0].decode()
+            r = subprocess.run(["git", "-C", self.root, "merge-tree", "--write-tree", "-z", "HEAD", head],
                                capture_output=True, timeout=20)
             if r.returncode not in (0, 1):
                 return set()
@@ -205,12 +211,23 @@ class Repo:
             if any(b"~" in c for c in conflicted):  # a file moved aside: its own path looks untouched
                 return set()
             # the index against git's merge tree; an unmerged path differs from it, so it is never equal
-            changed = self.git_z("diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none",
-                                 recs[0].decode(), "--")
+            diff = ("diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none")
+            changed = self.git_z(*diff, "--cached", recs[0].decode(), "--")
             if changed is None:
                 return set()
             changed = set(changed)
-            return {n for n in names if n not in conflicted and n not in changed}
+            excused = {n for n in names if n not in conflicted and n not in changed}
+            if conflicted:
+                removed = self.git_z(*diff, "--cached", "--diff-filter=D", "--")
+                bases = self.git_z("merge-base", "--all", "HEAD", head)
+                if removed is None or not bases:
+                    return set()
+                for base in bases[0].decode().split():
+                    branch = self.git_z(*diff, base, "HEAD", "--")
+                    if branch is None:
+                        return set()
+                    excused -= set(removed) & set(branch)
+            return excused
         except Exception:
             return set()
 
@@ -532,7 +549,7 @@ class Bash:
             self.handled.add(EVERY)
         if sub in ("add", "stage") and ("." in ops or any(
                 x in ("--all", "--update") or re.fullmatch(r"-\w*[Au]\w*", x) for x in opts)):
-            if "." in ops and any(x.startswith("--chmod") or x == "--force" or re.fullmatch(r"-\w*f\w*", x) for x in opts):
+            if any(x.startswith("--chmod") or x == "--force" or re.fullmatch(r"-\w*f\w*", x) for x in opts):
                 self.handled.add(EVERY)
             self.handle_listed("ls-files", "-m", "-o", "--exclude-standard")
             ops = [x for x in ops if x != "."]
@@ -600,7 +617,7 @@ class Bash:
             if any(x in ("-a", "--all") or (re.fullmatch(r"-[a-zA-Z]+", x) and "a" in x[1:]) for x in rest):
                 extra += repo.git_list("diff", "--name-only")
                 self.handle_listed("diff", "--name-only", "--no-renames")
-            elif any(x.startswith("--al") for x in rest):
+            elif any(x.startswith("--al") or re.match(r"-[^-mFCctSu]*a", x) for x in rest):  # also -am"a message"
                 self.handle_listed("diff", "--name-only", "--no-renames")
             j = 0
             while j < len(rest):
