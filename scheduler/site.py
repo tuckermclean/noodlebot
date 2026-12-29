@@ -656,7 +656,7 @@ def pools_file(root, repos, now):
     env = dict(os.environ)
     env["NOODLEBOT_DATA"] = root
     try:
-        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=20)
         if r.returncode != 0:
             log("pools.json: capacity.py pools failed (exit %d)" % r.returncode)
             return None

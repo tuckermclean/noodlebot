@@ -58,8 +58,11 @@ def selected():
 
 def profile_file(d):
     """The session's recorded profile (run-session.sh writes it before the harness starts), else anthropic."""
+    path = os.path.join(d, "profile")
+    if not os.path.isfile(path):   # never open a FIFO
+        return ANTHROPIC
     try:
-        with open(os.path.join(d, "profile"), encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.read().strip() or ANTHROPIC
     except OSError:
         return ANTHROPIC

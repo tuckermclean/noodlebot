@@ -565,8 +565,11 @@ def held(cl):
 def profile_of(d):
     """A unit folder's recorded profile: the `profile` file run-session.sh writes before the harness starts, else
     anthropic. usage.profile_file's rule, kept here so that the count does not depend on usage.py (T06-AC-6)."""
+    path = os.path.join(d, "profile")
+    if not regular_file(path):   # never open a FIFO
+        return "anthropic"
     try:
-        with open(os.path.join(d, "profile"), encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.read().strip() or "anthropic"
     except OSError:
         return "anthropic"
