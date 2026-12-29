@@ -250,20 +250,64 @@ def events(state_dir):
     return _backend().events(state_dir, write=False)
 
 
+def _attempt_base(state_dir):
+    """The raw log offset where the current attempt begins: target.pos's, 0 without one."""
+    try:
+        with open(os.path.join(state_dir, "target.pos"), encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
 def _attempt_lines(state_dir):
     """The raw lines of the current attempt (bytes): session.jsonl from the offset the registry wrote to target.pos (the
     whole log without one)."""
     try:
-        with open(os.path.join(state_dir, "target.pos"), encoding="utf-8") as f:
-            base = int(f.read().strip())
-    except (OSError, ValueError):
-        base = 0
-    try:
         with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
-            f.seek(base)
+            f.seek(_attempt_base(state_dir))
             return f.readlines()
     except OSError:
         return []
+
+
+def _count(v):
+    """A token count: a non-negative int (a bool is none), else None."""
+    return v if type(v) is int and v >= 0 else None
+
+
+RESULT_TYPES = ("turn.completed", "turn.failed", "error")   # the raw lines that the reader turns into a result event
+
+
+def usage(state_dir, start, end):
+    """The token evidence of the raw log from byte start to end (None: to the end). Not a target operation: it is read for
+    each attempt by target_billing. The last turn.completed usage of the range, normalized as result() reads it (input minus
+    cached_input_tokens; more cached input than input is ambiguous, so input and cache_read are None). codex reports no
+    cache write and no provider cost. ended: a result line is in the range."""
+    try:
+        with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
+            span = f.read()[start:end]
+    except OSError:
+        span = b""
+    ended, last = False, None
+    for line in span.split(b"\n"):
+        try:
+            d = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        ended = ended or d.get("type") in RESULT_TYPES
+        if d.get("type") == "turn.completed" and isinstance(d.get("usage"), dict):
+            last = d["usage"]
+    tokens = {k: None for k in _BUCKETS}
+    if last is not None:
+        inp, cached = _count(last.get("input_tokens")), _count(last.get("cached_input_tokens"))
+        if inp is not None and cached is not None and cached > inp:
+            inp, cached = None, None
+        elif inp is not None and cached is not None:
+            inp -= cached
+        tokens = {"input": inp, "output": _count(last.get("output_tokens")), "cache_read": cached, "cache_write": None}
+    return {"tokens": tokens, "provider_usd": None, "ended": ended}
 
 
 def finish(state_dir):
@@ -274,8 +318,9 @@ def finish(state_dir):
 
 
 def result(state_dir):
-    """The session's normalized result and token evidence, from the current attempt's lines alone: an attempt with no
-    result event that ended (session.rc) is a cutoff, with no text or tokens of an earlier one."""
+    """The session's normalized result and token evidence of the current attempt: its text and outcome from its result event,
+    its tokens from usage(). An attempt with no result event that ended (session.rc) is a cutoff, with no text or tokens of
+    an earlier one."""
     bc = _backend()
     evs = events(state_dir)
     start_event = next((e for e in evs if e.get("type") == "start"), {})
@@ -283,16 +328,12 @@ def result(state_dir):
     out = {"outcome": "unknown", "text": None, "exit_code": rc, "session_id": start_event.get("session"),
            "identity": _identity(state_dir),
            "tokens": {k: None for k in _BUCKETS}, "missing": list(_BUCKETS)}
+    tokens = usage(state_dir, _attempt_base(state_dir), None)["tokens"]
+    out["tokens"], out["missing"] = tokens, [k for k in _BUCKETS if tokens[k] is None]
     reader = bc._Reader(bc._profile_of(state_dir))
-    res, usage = None, None
+    res = None
     for line in _attempt_lines(state_dir):
         res = next((e for e in reader.feed(line) if e.get("type") == "result"), res)
-        try:
-            d = json.loads(line.decode("utf-8", "replace"))
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(d, dict) and d.get("type") == "turn.completed" and isinstance(d.get("usage"), dict):
-            usage = d["usage"]
     if res is None:
         if rc is not None:
             out["outcome"] = "cutoff"
@@ -302,12 +343,6 @@ def result(state_dir):
             out["outcome"] = "limit"
         elif res.get("subtype"):
             out["outcome"] = "success" if res["subtype"] == "success" else "error"
-    if usage is not None:
-        inp, cached = usage.get("input_tokens"), usage.get("cached_input_tokens")
-        tokens = {"input": inp - cached if isinstance(inp, int) and isinstance(cached, int) else inp,
-                  "output": usage.get("output_tokens"), "cache_read": cached, "cache_write": None}
-        out["tokens"] = tokens
-        out["missing"] = [k for k in _BUCKETS if tokens[k] is None]
     return out
 
 

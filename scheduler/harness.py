@@ -100,7 +100,7 @@ def codex_quota(now):
 # the names are the module's own objects, so their identities are stable.
 _TARGET_NAMES = ("TargetError", "TARGET_OPERATIONS", "TARGET_ADAPTERS", "register_adapter", "target_operations",
                  "target_validate", "target_capabilities", "target_start", "target_resume", "target_events",
-                 "target_result", "target_handoff")
+                 "target_result", "target_handoff", "target_billing")
 _TARGETS = []
 
 
