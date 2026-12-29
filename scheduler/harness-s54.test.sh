@@ -44,6 +44,7 @@ has S54-AC-1 'no CLI version' 'cli version: none' 'not installed'
 has S54-AC-1 'unattended mode, hook firing and denial are not established' \
 	'unattended invocation( mode)?: not established' 'hook firing: not established' 'denial( result)?: not established'
 has S54-AC-1 'the read and allowed-write control was not run' 'allowed[- ]write control: not run'
+has S54-AC-1 'the read control was not run' 'read(/allowed[- ]write| control)[^.]*: not run'
 has S54-AC-1 'no write was attempted' 'no write was attempted'
 has S54-AC-2 'the failed-hook control was not run' 'failed[- ]hook control: not run'
 # 3. the reported fail-open
