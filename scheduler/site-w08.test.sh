@@ -405,6 +405,55 @@ check("W08-AC-3 a FIFO named profile does not hang the build", fifo_profile)
 check("W08-AC-3 a FIFO named harness does not hang the build and the pool's harness is published",
       lambda: recent_is(session_build("fifo-harn", ("fifo", 10, "zed", FIFO)),
                         [rec("zed", "claude-code", "node", 10)]))
+# ---- W08-AC-3: the profile of a folder that capacity.py pools itself reads (session.pid or session.jsonl)
+USAGE_LINE = json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+    "status": "allowed", "rateLimitType": "five_hour", "resetsAt": RESET, "utilization": 0.1}}) + "\n"
+
+def pools_build(tag, profile, extra):
+    """One more node session with profile (FIFO, or its bytes) and a session.pid or session.jsonl beside it. The build
+    has 15 s; its whole process group is then killed, so that no reader stays blocked on the FIFO."""
+    r = "%s/root-%s" % (tmp, tag)
+    shutil.copytree(root, r)
+    put(r + "/state/capacities.json", json.dumps(led()))
+    d = "%s/state/%s/node/odd" % (r, A)
+    os.makedirs(d)
+    if profile is FIFO:
+        os.mkfifo(d + "/profile")
+    else:
+        with open(d + "/profile", "wb") as f:
+            f.write(profile)
+    os.utime(d + "/profile", (NOW - 10, NOW - 10))
+    if extra == "session.pid":
+        put(d + "/" + extra, "%d\n" % os.getpid())   # not a run-session.sh: no running session is added
+    else:
+        put(d + "/" + extra, USAGE_LINE)   # its real mtime: usage.py skips a log older than a week
+    out = "%s/out-%s" % (tmp, tag)
+    p = subprocess.Popen([sys.executable, "-I", "-B", src + "/site.py", "build", "--data-root", r, "--repos",
+                          fx + "/repos", "--out", out, "--now", str(NOW)], cwd=tmp, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        _, err = p.communicate(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, 9)
+        p.communicate()
+        raise AssertionError("the build did not finish in 15 s")
+    return {"rc": p.returncode, "err": err,
+            "files": {n: get(os.path.join(out, n)) for n in os.listdir(out)} if os.path.isdir(out) else {}}
+
+def pools_and_recent(b, *recents):
+    """pools.json is written, the three pools are reported as without that session, and recent is one of recents."""
+    if b["rc"] != 0:
+        return "rc=%s %r" % (b["rc"], b["err"][-150:])
+    why = [recent_is(b, added) for added in recents]
+    return equal(doc(b)["pools"], POOLS) or (all(why) and why[0])
+
+# as above: a session whose profile is a FIFO is left out or counted as having no profile file
+NO_FILE = ([], [rec("anthropic", None, "node", 10)])
+for extra, what in (("session.pid", "a session.pid"), ("session.jsonl", "a session.jsonl with a usage event")):
+    check("W08-AC-3 a FIFO named profile beside %s does not hang the build and pools.json is written" % what,
+          lambda: pools_and_recent(pools_build("fifo-" + extra, FIFO, extra), *NO_FILE))
+    check("W08-AC-3 a non-UTF-8 profile beside %s leaves that session alone out and pools.json is written" % what,
+          lambda: pools_and_recent(pools_build("utf8-" + extra, b"\xff\xfeMK\n", extra), []))
 sys.exit(1 if fails else 0)
 PY
 python3 -I -B "$tmp/check.py" "$src" "$tmp"
