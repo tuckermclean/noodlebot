@@ -50,6 +50,7 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -593,9 +594,24 @@ def usage_json(root):
         return {}
 
 
+def session_value(path):
+    """A session folder's one-word file, stripped: "" when the path is no regular file (never opened, so a FIFO
+    cannot block), None when it holds 4000 characters or more."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return ""
+    except OSError:
+        return ""
+    s = read(path, 4000) or ""
+    return s.strip() if len(s) < 4000 else None
+
+
 def recent_sessions(root, repos, harnesses):
     """At most ten unit sessions (pool, harness, kind, started), newest first, over every listed repository's
-    state/<name>/{node,issue,pr,adopt}/* folders (role subfolders excluded), with no repository, unit or path."""
+    state/<name>/{node,issue,pr,adopt}/* folders (role subfolders excluded), with no repository, unit or path.
+    A session whose profile file is not a profile name of at most 64 characters is left out; a harness file that
+    names no harness gives the pool's harness."""
+    import capacity  # here: only needed once capacity.py pools has answered
     kinds = (("node", "node"), ("issue", "triage"), ("pr", "update"), ("adopt", "adopt"))
     found = []
     for repo in repos:
@@ -619,12 +635,14 @@ def recent_sessions(root, repos, harnesses):
                         continue
                 if started is None:
                     continue
-                p = (read(os.path.join(d, "profile")) or "").strip()
+                p = session_value(os.path.join(d, "profile"))
+                if p is None or (p and (len(p) > 64 or not capacity.NAME.match(p))):
+                    continue
                 pool = p or "anthropic"
-                h = (read(os.path.join(d, "harness")) or "").strip()
-                harness = h or harnesses.get(pool)
-                found.append(((-started, pool, harness or "", kind, d),
-                              {"pool": pool, "harness": harness, "kind": kind, "started": started}))
+                h = session_value(os.path.join(d, "harness"))
+                named = h if h in harness.BACKENDS else harnesses.get(pool)
+                found.append(((-started, pool, named or "", kind, d),
+                              {"pool": pool, "harness": named, "kind": kind, "started": started}))
     found.sort(key=lambda e: e[0])
     return [e[1] for e in found[:10]]
 
@@ -638,7 +656,7 @@ def pools_file(root, repos, now):
     env = dict(os.environ)
     env["NOODLEBOT_DATA"] = root
     try:
-        r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             log("pools.json: capacity.py pools failed (exit %d)" % r.returncode)
             return None
@@ -646,7 +664,7 @@ def pools_file(root, repos, now):
         pools = data["pools"]
         if not isinstance(pools, list):
             raise ValueError("pools")
-    except (OSError, ValueError, KeyError, TypeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         log("pools.json: capacity.py pools: %s: %s" % (type(e).__name__, text(str(e))))
         return None
     if len(pools) < 2:
