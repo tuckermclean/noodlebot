@@ -647,6 +647,21 @@ def recent_sessions(root, repos, harnesses):
     return [e[1] for e in found[:10]]
 
 
+def pick(d, *keys):
+    """d's named keys (null for one it lacks): a field is chosen by name, never dumped (W08-AC-6)."""
+    return {k: d.get(k) for k in keys}
+
+
+def pool_fields(p, usage, now):
+    """One pool of pools.json: the pools command's fields by name at each level (site-pools-schema.json's keys), and
+    the pool's five-hour history."""
+    spend = p.get("spend")
+    return dict(pick(p, "name", "harness", "state", "reason", "reopens", "running", "max_sessions"),
+                windows=[pick(w, "name", "utilization", "resets_at", "status") for w in p.get("windows") or []],
+                spend=None if spend is None else pick(spend, "settled_usd", "unknown_usd", "reserved_usd", "limit_usd"),
+                history=pool_history(usage, p.get("name"), now))
+
+
 def pools_file(root, repos, now):
     """The pools.json document (W08-AC-3, -4), or None when state/capacities.json is absent, the capacity.py pools
     call fails (one log line) or the record holds fewer than two pools."""
@@ -655,6 +670,8 @@ def pools_file(root, repos, now):
     cmd = [sys.executable, "-I", os.path.join(HERE, "capacity.py"), "--now", str(now), "pools"]
     env = dict(os.environ)
     env["NOODLEBOT_DATA"] = root
+    # the weekly pace hold on as loop.sh's select has it: USAGE_7D_PACE unset or empty means 1 (W08-AC-1, -4)
+    env["USAGE_7D_PACE"] = env.get("USAGE_7D_PACE") or "1"
     try:
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=20)
         if r.returncode != 0:
@@ -671,12 +688,10 @@ def pools_file(root, repos, now):
         return None
     usage = usage_json(root)
     harnesses = {p.get("name"): p.get("harness") for p in pools if isinstance(p, dict)}
-    out_pools = []
-    for p in pools:
-        q = dict(p)
-        q["history"] = pool_history(usage, p.get("name"), now)
-        out_pools.append(q)
-    month = data.get("month") if any(p.get("spend") is not None for p in pools) else None
+    out_pools = [pool_fields(p, usage, now) for p in pools]
+    month = None   # the month's metered spend and budget, only when a pool is metered (W08 Contract)
+    if data.get("month") is not None and any(p.get("spend") is not None for p in pools):
+        month = pick(data["month"], "month", "spend_usd", "budget_usd")
     reopens = [p.get("reopens") for p in pools
                if p.get("state") in ("soft_hold", "hard_hold") and isinstance(p.get("reopens"), int)
                and not isinstance(p.get("reopens"), bool)]

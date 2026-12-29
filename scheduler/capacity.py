@@ -1150,7 +1150,8 @@ def reopens_of(c, fields, why):
 def pool_report(name, c):
     """One recorded pool as `pools` reports it (W08 Contract). Its refusals are view's, judged as select judges them:
     off when its settings or its credential cannot be read, eligible when nothing refuses it, soft_hold when only the
-    soft holds do (a priority start would take it), else hard_hold."""
+    soft holds do (a priority start would take it), else hard_hold. Every time it reports is a whole epoch second (an
+    integer, truncated as ends_of truncates a reopening time), though a stored or logged reset may be fractional."""
     fields, why, _ = view(name, c)
     try:
         off = not readable(settings(name)["cred"])
@@ -1164,11 +1165,11 @@ def pool_report(name, c):
         state = "hard_hold"
     else:
         state = "soft_hold"
-    wins = [{"name": n, "utilization": w["utilization"], "resets_at": w["resetsAt"], "status": w["status"]}
+    wins = [{"name": n, "utilization": w["utilization"], "resets_at": int(w["resetsAt"]), "status": w["status"]}
             for n, w in fields["windows"].items()]
     until = fields.get("usage_limit_until")
     if until is not None and until > c.now:
-        wins.append({"name": "usage_limit", "utilization": None, "resets_at": until, "status": "rejected"})
+        wins.append({"name": "usage_limit", "utilization": None, "resets_at": int(until), "status": "rejected"})
     spend = None
     if fields["metered"]:
         spend = {"settled_usd": fields["settled_usd"], "unknown_usd": fields["unknown_usd"],
