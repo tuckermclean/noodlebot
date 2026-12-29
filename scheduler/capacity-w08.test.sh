@@ -213,4 +213,55 @@ check("W08-AC-2: no key, endpoint, model or credential text of a profile file is
 sys.exit(1 if fails else 0)
 PY
 rc=$?
+
+# W08-AC-2, AC-3: every time pools prints is an integer, as site-pools-schema.json has it, though the Codex usage limit
+# of a message with no reset time ends a COOLDOWN after the log's fractional mtime and stored resetsAt are fractional.
+froot=$tmp/froot
+mkdir -p "$froot/state/repo/node/L1" || exit 1
+for p in elig rej codex; do
+	NOODLEBOT_DATA=$froot python3 -I -B "$src/capacity.py" --now "$T" refresh --profile "$p" >/dev/null 2>&1 ||
+		fail "fixture command: refresh $p (fractional)"
+done
+python3 -I -B - "$froot/state/capacities.json" "$T" <<'PY' || fail "fixture: the fractional record was not patched"
+import json, sys
+path, T = sys.argv[1], int(sys.argv[2])
+d = json.load(open(path))
+def w(u, reset, status="allowed"):
+    return {"utilization": u, "resetsAt": reset, "status": status, "observed": T - 60}
+d["profiles"]["elig"]["windows"] = {"five_hour": w(0.10, T + 3600.5), "seven_day": w(0.20, T + 3 * 86400 + 0.25)}
+d["profiles"]["rej"]["windows"] = {"seven_day": w(0.50, T + 2 * 86400 + 0.75, "rejected")}
+json.dump(d, open(path, "w"), indent=1, sort_keys=True)
+PY
+u=$froot/state/repo/node/L1
+printf 'codex\n' >"$u/profile"
+printf 'codex\n' >"$u/harness"
+msg="You've hit your usage limit. Upgrade to Plus to continue using Codex."
+printf '{"type":"thread.started","thread_id":"01a25a3e-e100-7a1b-82c3-d4e5f6071829"}\n{"type":"turn.started"}\n{"type":"error","message":"%s"}\n{"type":"turn.failed","error":{"message":"%s"}}\n' \
+	"$msg" "$msg" >"$u/session.jsonl"
+touch -d "@$T.5" "$u/session.jsonl" || fail "fixture: the log's mtime was not set"
+NOODLEBOT_DATA=$froot python3 -I -B "$src/capacity.py" --now "$NOW" pools >"$tmp/frac.json" 2>"$tmp/frac.err"
+frc=$?
+python3 -I -B - "$tmp" "$frc" <<'PY' || rc=1
+import json, sys
+tmp, frc = sys.argv[1], sys.argv[2]
+try:
+    pools = {p["name"]: p for p in json.load(open(tmp + "/frac.json"))["pools"]}
+except (OSError, ValueError, KeyError, TypeError):
+    pools = {}
+times = {}
+for n, p in pools.items():
+    times[n + ".reopens"] = p.get("reopens")
+    for w in p.get("windows", []):
+        times["%s.%s.resets_at" % (n, w.get("name"))] = w.get("resets_at")
+# the control: each fractional source reaches the output
+reached = all(times.get(k) is not None for k in ("elig.five_hour.resets_at", "elig.seven_day.resets_at",
+                                                "rej.seven_day.resets_at", "rej.reopens",
+                                                "codex.usage_limit.resets_at", "codex.reopens"))
+bad = {k: v for k, v in times.items() if v is not None and type(v) is not int}
+ok = frc == "0" and reached and not bad
+print("%s: W08-AC-2 W08-AC-3: every resets_at and reopens is an integer or null for a usage limit with no reset time "
+      "and fractional stored resets%s" % ("PASS" if ok else "FAIL",
+      "" if ok else " (rc %s, sources reached %s, not int: %r)" % (frc, reached, bad)))
+sys.exit(0 if ok else 1)
+PY
 [ "$rc" = 0 ] && [ "$fails" = 0 ]

@@ -454,6 +454,74 @@ for extra, what in (("session.pid", "a session.pid"), ("session.jsonl", "a sessi
           lambda: pools_and_recent(pools_build("fifo-" + extra, FIFO, extra), *NO_FILE))
     check("W08-AC-3 a non-UTF-8 profile beside %s leaves that session alone out and pools.json is written" % what,
           lambda: pools_and_recent(pools_build("utf8-" + extra, b"\xff\xfeMK\n", extra), []))
+# ---- W08-AC-1 / AC-4: the published verdict is select's, and loop.sh runs select with the weekly pace hold on by default
+def paced(tag, value):
+    """zed's state and summary.open when its 7-day window is far ahead of pace (90% used at a seventh of the week) and
+    USAGE_7D_PACE is value (None: unset) in the build's environment."""
+    d = led()
+    d["profiles"]["zed"]["windows"]["seven_day"].update(utilization=0.9, resetsAt=NOW + 6 * 86400)
+    r = "%s/root-%s" % (tmp, tag)
+    shutil.copytree(root, r)
+    put(r + "/state/capacities.json", json.dumps(d))
+    out = "%s/out-%s" % (tmp, tag)
+    env = dict(os.environ) if value is None else dict(os.environ, USAGE_7D_PACE=value)
+    p = run(["build", "--data-root", r, "--repos", fx + "/repos", "--out", out, "--now", str(NOW)], env=env)
+    got = doc({"rc": p.returncode, "err": p.stderr,
+               "files": {n: get(os.path.join(out, n)) for n in os.listdir(out)} if os.path.isdir(out) else {}})
+    return next(q["state"] for q in got["pools"] if q["name"] == "zed"), got["summary"]["open"]
+
+HELD, FREE = ("soft_hold", ["codex"]), ("eligible", ["zed", "codex"])
+
+def pace_unset():
+    got = paced("pace-unset", None), paced("pace-off", "0")
+    return got != (HELD, FREE) and "(unset, 0) gave %r, want %r" % (got, (HELD, FREE))
+check("W08-AC-1 W08-AC-4 a pool ahead of its 7-day pace is soft_hold and not open with USAGE_7D_PACE unset, and "
+      "eligible with USAGE_7D_PACE=0", pace_unset)
+
+def pace_empty():
+    got = paced("pace-empty", "")
+    return got != HELD and "gave %r, want %r" % (got, HELD)
+check("W08-AC-1 W08-AC-4 a pool ahead of its 7-day pace is soft_hold and not open with USAGE_7D_PACE empty", pace_empty)
+
+# ---- W08-AC-6: fields are chosen by name, never dumped
+STAND_IN = """import json, os, subprocess, sys
+REAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capacity_real.py")
+
+def extra(v):
+    if isinstance(v, list):
+        return [extra(x) for x in v]
+    if isinstance(v, dict):
+        return dict({k: extra(x) for k, x in v.items()}, odd_field="MK-extra")
+    return v
+
+if __name__ == "__main__":
+    p = subprocess.run([sys.executable, "-I", "-B", REAL] + sys.argv[1:], capture_output=True, text=True)
+    sys.stderr.write(p.stderr)
+    if p.returncode:
+        sys.exit(p.returncode)
+    print(json.dumps(extra(json.loads(p.stdout))))
+else:  # site.py also imports capacity
+    with open(REAL, encoding="utf-8") as f:
+        exec(compile(f.read(), REAL, "exec"))
+"""
+
+def extra_keys():
+    """site.py runs the capacity.py beside it: a copy of the scheduler folder whose capacity.py adds a key to every
+    object the real one prints."""
+    sched = tmp + "/sched-extra"
+    shutil.copytree(src, sched, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(src + "/capacity.py", sched + "/capacity_real.py")
+    put(sched + "/capacity.py", STAND_IN)
+    out = tmp + "/out-extra"
+    p = subprocess.run([sys.executable, "-I", "-B", sched + "/site.py", "build", "--data-root", main_root, "--repos",
+                        fx + "/repos", "--out", out, "--now", str(NOW)], cwd=tmp, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=60)
+    b = {"rc": p.returncode, "err": p.stderr,
+         "files": {n: get(os.path.join(out, n)) for n in os.listdir(out)} if os.path.isdir(out) else {}}
+    got = doc(b)
+    return leaks(b) or valid(got, EXPECTED) or equal(got["pools"], POOLS)
+check("W08-AC-6 an extra key the pools command prints (in a pool, window, spend or month) does not reach pools.json",
+      extra_keys)
 sys.exit(1 if fails else 0)
 PY
 python3 -I -B "$tmp/check.py" "$src" "$tmp"
