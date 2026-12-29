@@ -312,9 +312,12 @@ deployed session calls the target operations yet; the cutover (S52) moves the lo
 - **Billing (C06):** `launch.json` also holds the billing snapshot: `billing` (`"subscription"`, or the target's rate card as a
   plain dict), `target_name` (or null) and `unknown_usd` (the pool's unknown charge; 1.0 by default). A resume never rewrites
   it. A target name must be a non-empty string and the unknown charge a non-negative number, else `TargetError(invalid)` before
-  any file is written. Each start and resume that reaches its CLI first appends one line to `target.attempts`, which is never
-  truncated: `attempt` (`<conversation_id>:<n>`, n counting the conversation's attempts from 1), `offset` (the raw log's size
-  where the attempt begins), and the snapshot's `billing`, `target_name`, `pool`, `subscription` and `unknown_usd`.
+  any file is written. Each start and resume appends one line to `target.attempts`, which is never truncated, as its CLI is
+  about to run: the adapter calls `request["cli_begin"]()` at the start of its run (both built-in adapters do), so a refusal
+  before the CLI (`TargetError`) appends none; an adapter that does not call it is recorded when its call returns, and any other
+  failure records the attempt. A line holds `attempt` (`<conversation_id>:<n>`, n counting the conversation's attempts from 1),
+  `offset` (the raw log's size where the attempt begins), and the snapshot's `billing`, `target_name`, `pool`, `subscription` and
+  `unknown_usd`.
 - **Usage:** an adapter may export `usage(state_dir, start, end)` for a byte range of the raw log (end None: to the end):
   `{"tokens": {input, output, cache_read, cache_write}, "provider_usd": str or None, "ended": bool}`, `ended` meaning that a
   result line is in the range. It is not a target operation; an adapter without it has unknown usage. claude-code: a result

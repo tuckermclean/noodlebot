@@ -105,6 +105,9 @@ def _run(request, argv, env, fresh):
     import signal, subprocess, threading
     bc = _backend()
     state_dir = request["state_dir"]
+    begin = request.get("cli_begin")   # the registry's attempt record (C06), appended before the CLI runs
+    if callable(begin):
+        begin()
     base = bc._end_cut_line(state_dir, bc._out_base())
     fd, evf = bc._open_events(state_dir, fresh, base)
     proc, pending = [None], []

@@ -257,8 +257,7 @@ def target_start(request):
     launch = _make_launch(request, guarded)
     base = _begin_attempt(request["state_dir"])
     _write_launch(request["state_dir"], launch)
-    _record_attempt(request["state_dir"], launch, base)
-    rc = _target_call(target.harness, "start", request, launch)
+    rc = _run_attempt(target.harness, "start", request, launch, base)
     rc = 0 if rc is None else int(rc)
     _end_attempt(target.harness, request["state_dir"], rc)
     return rc
@@ -314,8 +313,7 @@ def target_resume(request):
     request = _resolved_plugin(request)
     _target_guard_checked(request)
     base = _begin_attempt(request["state_dir"])
-    _record_attempt(request["state_dir"], launch, base)
-    rc = _target_call(target.harness, "resume", request, launch)
+    rc = _run_attempt(target.harness, "resume", request, launch, base)
     rc = 0 if rc is None else int(rc)
     _end_attempt(target.harness, request["state_dir"], rc)
     return rc
@@ -442,6 +440,29 @@ def _record_attempt(state_dir, launch, base):
             f.write(lead + json.dumps(doc, sort_keys=True) + "\n")
     except OSError as e:
         raise TargetError("usage", "the session's target.attempts cannot be written (%s)" % type(e).__name__) from None
+
+
+def _run_attempt(name, op, request, launch, base):
+    """The adapter's start or resume, with the attempt's record appended as its CLI is about to run: an adapter calls
+    request["cli_begin"]() then (both built-in adapters do, at the start of their run). An adapter that does not is recorded
+    when its call returns. A refusal before the CLI (TargetError) leaves no record; any other failure records the attempt,
+    since its CLI may have run."""
+    state_dir = request["state_dir"]
+    done = []
+
+    def begin():
+        if not done:
+            _record_attempt(state_dir, launch, base)
+            done.append(True)
+    try:
+        rc = _target_call(name, op, dict(request, cli_begin=begin), launch)
+    except TargetError:
+        raise
+    except BaseException:
+        begin()
+        raise
+    begin()
+    return rc
 
 
 def _dec(v):
