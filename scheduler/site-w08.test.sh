@@ -346,6 +346,65 @@ def readme():
     missing = [k for k, rx in want.items() if not re.search(rx, said)]
     return missing and "the text on pools.json does not say: %s" % ", ".join(missing)
 check("W08-AC-6 the README's status-site section lists pools.json, when it is written and what it never holds", readme)
+# ---- W08-AC-3 / AC-6: what recent may publish from a session folder's profile and harness files
+def session_build(tag, *sessions):
+    """A copy of the runtime root with the capacity record and more sessions, each (unit id, seconds before NOW,
+    profile text, harness text); FIFO as a text makes that path a FIFO with no writer. The build is bounded."""
+    r = "%s/root-%s" % (tmp, tag)
+    shutil.copytree(root, r)
+    put(r + "/state/capacities.json", json.dumps(led()))
+    for uid, ago, prof, harn in sessions:
+        d = "%s/state/%s/node/%s" % (r, A, uid)
+        os.makedirs(d)
+        for n, body in (("profile", prof), ("harness", harn)):
+            if body is FIFO:
+                os.mkfifo(d + "/" + n)
+                os.utime(d + "/" + n, (NOW - ago, NOW - ago))
+            elif body is not None:
+                put(d + "/" + n, body + "\n", NOW - ago)
+    out = "%s/out-%s" % (tmp, tag)
+    p = subprocess.run([sys.executable, "-I", "-B", src + "/site.py", "build", "--data-root", r, "--repos",
+                        fx + "/repos", "--out", out, "--now", str(NOW)], cwd=tmp, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=20)
+    return {"rc": p.returncode, "err": p.stderr,
+            "files": {n: get(os.path.join(out, n)) for n in os.listdir(out)} if os.path.isdir(out) else {}}
+
+FIFO = object()
+
+def recent_is(b, added):
+    return leaks(b) or equal(doc(b)["recent"], (added + RECENT)[:10])
+
+for tag, what, value in (
+        ("url", "a URL with a password", "https://MKuser:MKpassword@MK-endpoint.example/v1"),
+        ("assign", "a key assignment and a repository name", "ANTHROPIC_API_KEY=MKx acme/MKprivate-repo"),
+        ("huge", "2 MB of text", "MK" * (1 << 20))):
+    check("W08-AC-6 a profile file holding %s leaves that session out of recent" % what,
+          lambda: recent_is(session_build("prof-" + tag, ("odd", 10, value, None)), []))
+
+# hyphenated, so that no run is long enough for site.py's token filter to redact it
+FITS, OVER = ("b" * 31 + "-") * 2, ("a" * 31 + "-") * 2 + "a"
+check("W08-AC-3 a profile name of 64 characters is published, one of 65 leaves its session out",
+      lambda: recent_is(session_build("prof-long", ("long", 10, OVER, None), ("fits", 20, FITS, None)),
+                        [rec(FITS, None, "node", 20)]))
+
+ODD_HARNESS = "https://MKuser:MKpassword@MK-endpoint.example ANTHROPIC_API_KEY=MKx"
+check("W08-AC-6 an odd harness file is replaced by the pool's harness",
+      lambda: recent_is(session_build("harn-pool", ("odd", 10, "zed", ODD_HARNESS)),
+                        [rec("zed", "claude-code", "node", 10)]))
+check("W08-AC-6 an odd harness file of an unrecorded pool is published as null",
+      lambda: recent_is(session_build("harn-null", ("odd", 10, "gone", ODD_HARNESS)),
+                        [rec("gone", None, "node", 10)]))
+
+def fifo_profile():
+    b = session_build("fifo-prof", ("fifo", 10, FIFO, None))
+    if b["rc"] != 0:
+        return "rc=%s %r" % (b["rc"], b["err"][-150:])
+    # the contract does not say whether such a session is left out or counted as having no profile file
+    return recent_is(b, []) and recent_is(b, [rec("anthropic", None, "node", 10)])
+check("W08-AC-3 a FIFO named profile does not hang the build", fifo_profile)
+check("W08-AC-3 a FIFO named harness does not hang the build and the pool's harness is published",
+      lambda: recent_is(session_build("fifo-harn", ("fifo", 10, "zed", FIFO)),
+                        [rec("zed", "claude-code", "node", 10)]))
 sys.exit(1 if fails else 0)
 PY
 python3 -I -B "$tmp/check.py" "$src" "$tmp"
