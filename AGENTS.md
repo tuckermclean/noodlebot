@@ -18,7 +18,8 @@ Agent guidance for noodlebot. Architecture and principles are in `SPEC.md`; usag
 - `make test`: the whole suite, which CI runs on the PR (a session runs the quick gate, see **Tests:**): every test (the scheduler's unit and end-to-end tests with fake `gh` and `claude`, and also
   `nbctl` and the site; the list is the Makefile's `TESTS`). Offline. It runs through `scheduler/runtests.sh`:
   the files run at once and print `TIME` lines per file, `SLOW` lines past a budget and a `TOTAL` line, tuned by
-  `TEST_JOBS`, `TEST_FILE_BUDGET`, `TEST_BUDGET` and `TEST_SHARD` (`k/n`: only the files at positions k, k+n, ...; CI runs three shards). It takes under three
+  `TEST_JOBS`, `TEST_FILE_BUDGET`, `TEST_BUDGET` and `TEST_SHARD` (`k/n`: only the files at positions k, k+n, ...; CI runs three shards). A run started in
+  the top folder of the checkout fails with a `LOST` line when a tracked file of that folder disappears. It takes under three
   minutes on the scheduler's machine (head runs measured about 175-220 s under load from other
   sessions).
 - `python3 -I plugin/skills/node/check-regime.py`: checks `docs/graph.yaml` against `nodes/`.
