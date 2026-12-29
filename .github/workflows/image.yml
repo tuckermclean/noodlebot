@@ -78,13 +78,14 @@ jobs:
         # The sharded test.yml workflow enforces time budgets in PR review.
         # This workflow verifies the full suite in the built image: all Makefile TESTS, unsharded, with the time
         # budgets advisory.
+        # TEST_JOBS=4 runs one test job per CPU, as the shards of test.yml do.
         # The clone and the tests' scratch folders (TMPDIR) sit on a volume, as production state sits on the home
         # volume.
         # The D06-AC-6 smoke start and D06-AC-8 manifest steps run even when this suite failed (their `if:` says
         # so), and the job still fails; a push to main pushes the image only when the whole test job succeeded.
         run: |
           docker run --rm --entrypoint bash -v nbtest-home:/home/noodlebot -e TMPDIR=/home/noodlebot/tmp \
-            -e SITE_TESTS=required -e TEST_FILE_BUDGET=60 -e TEST_BUDGET=360 \
+            -e SITE_TESTS=required -e TEST_FILE_BUDGET=60 -e TEST_BUDGET=360 -e TEST_JOBS=4 \
             "$IMAGE" -ec 'mkdir -p "$TMPDIR" && git clone -q /opt/noodlebot ~/nb && cd ~/nb && make test'
       - name: "D06-AC-6: smoke start with container/compose.yaml"
         # Runs once the image is loaded, even when an earlier check failed; the job still fails with that check.
