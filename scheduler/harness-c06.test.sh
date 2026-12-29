@@ -441,5 +441,102 @@ check("C06-AC-2 the launch's price snapshot holds after the rates are edited and
 check("C06-AC-1 codex: cached input is split from input and priced apart", codex_normalized)
 check("C06-AC-1 codex: more cached input than input is unknown", codex_ambiguous)
 check("C06-AC-1 codex: an unreported cache write that has a rate is unknown", codex_write_rate)
+
+
+# --- an unfinished turn, and when the attempt is recorded --------------------------------------------------------------
+
+INIT = {"type": "system", "subtype": "init", "session_id": "sess-c06"}
+ASSISTANT = {"type": "assistant", "message": {"content": [{"type": "text", "text": "more work"}]}}
+
+
+def left_unknown(lines, rc=1):
+    req = run(request(claude(RATES), unknown_usd=2.5), lines, rc=rc)
+    rec = bill(req)[0]
+    unknown(rec)
+    eq((rec["ended"], rec["unknown_usd"]), (True, 2.5), "(ended, unknown_usd)")
+
+
+def work_after_result(*tail):
+    left_unknown(one(model(1000, 200, 3000, 400), 0.5) + list(tail))
+
+
+def last_result_without_model_usage():
+    left_unknown(claude_lines(result_line("r1", {"claude-opus-5": model(1000, 200, 3000, 400)}, 0.5),
+                              result_line("r2", turn=(50, 10, 70, 0), cost=0.6)), rc=0)
+
+
+def other_lines_after_result():
+    tail = [{"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
+            {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
+            {"type": "system", "subtype": "task_notification", "session_id": "sess-c06"}]
+    req = run(request(claude(RATES)), one(model(1000, 200, 3000, 400), 0.5) + tail)
+    priced(bill(req)[0], "0.0084", toks(1000, 200, 3000, 400))
+
+
+# A CLI that first copies the session's target.attempts as it is while the CLI runs, then answers as the fakes above do.
+PEEK = os.path.join(tmp, "peek")
+os.makedirs(PEEK)
+for cli in ("claude", "codex"):
+    with open(os.path.join(PEEK, cli), "w") as f:
+        f.write('#!/bin/sh\nif [ "${1:-} ${2:-}" != "features list" ]; then\n'
+                '\tcat "$FAKE_ATTEMPTS" >"$FAKE_SEEN" 2>/dev/null || : >"$FAKE_SEEN"\nfi\n'
+                'exec "%s" "$@"\n' % os.path.join(tmp, "bin", cli))
+    os.chmod(os.path.join(PEEK, cli), 0o755)
+
+
+@contextlib.contextmanager
+def peeking(state):
+    saved = os.environ["PATH"]
+    seen = os.path.join(state, "seen")
+    os.environ.update(PATH=PEEK + os.pathsep + saved, FAKE_ATTEMPTS=os.path.join(state, "target.attempts"),
+                      FAKE_SEEN=seen)
+    try:
+        yield seen
+    finally:
+        os.environ["PATH"] = saved
+        del os.environ["FAKE_ATTEMPTS"], os.environ["FAKE_SEEN"]
+
+
+def recorded_before_cli(target, lines):
+    req = request(target)
+    with peeking(req["state_dir"]) as seen:
+        for n, resume in ((1, False), (2, True)):
+            run(req, lines, resume=resume)
+            with open(seen) as f:
+                got = [json.loads(x)["attempt"] for x in f]
+            conversation = launch_of(req)["conversation_id"]
+            eq(got, ["%s:%d" % (conversation, i) for i in range(1, n + 1)], "target.attempts while the CLI runs")
+
+
+def refused_not_recorded(target):
+    tp = (target[0], dataclasses.replace(target[1], credential=("env", "C06_ABSENT_CREDENTIAL")))
+    req = request(tp)
+    with peeking(req["state_dir"]) as seen:
+        try:
+            run(req, [])
+        except harness.TargetError:
+            pass
+        else:
+            raise AssertionError("the start was not refused")
+        assert not os.path.exists(seen), "the CLI ran"
+    assert not os.path.exists(os.path.join(req["state_dir"], "target.attempts")), "the refused start left a record"
+
+
+check("C06-AC-1 an assistant line after the last result (a cut turn) leaves spend unknown",
+      lambda: work_after_result(ASSISTANT))
+check("C06-AC-1 a new turn's init line after the last result leaves spend unknown", lambda: work_after_result(INIT))
+check("C06-AC-1 a last result without modelUsage after one that has it leaves spend unknown",
+      last_result_without_model_usage)
+check("C06-AC-1 user, rate limit and task notification lines after the last result stay priced",
+      other_lines_after_result)
+check("C06-AC-1 claude-code: the attempt is recorded before the CLI runs",
+      lambda: recorded_before_cli(claude(RATES), one(model(1000, 200, 3000, 400), 0.5)))
+check("C06-AC-1 codex: the attempt is recorded before the CLI runs",
+      lambda: recorded_before_cli(codex(NO_CACHE_WRITE), codex_lines((1000, 400, 50))))
+check("C06-AC-1 claude-code: a start refused before the CLI leaves no attempt record",
+      lambda: refused_not_recorded(claude(RATES)))
+check("C06-AC-1 codex: a start refused before the CLI leaves no attempt record",
+      lambda: refused_not_recorded(codex(NO_CACHE_WRITE)))
+
 sys.exit(1 if fails else 0)
 PY
