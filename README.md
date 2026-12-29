@@ -668,8 +668,8 @@ and `roles`; no other key is allowed at any level and keys are unique. A *subscr
 and credential reference and its windows (`five_hour`, `rolling`, `weekly`, `monthly`) with optional model identities
 and limits. A *provider* is the API it speaks (`native`, `anthropic-messages`, `openai-chat`, `openai-responses`), its
 endpoint (for a non-native API), its credential reference (`file`, `env`, `native`, `none`) and optional headers. A
-*pool* holds the sessions, cooldown, reserve, unknown and spend cap limits, the subscription it belongs to or metered
-rates; at most one pool belongs to a subscription. A *target* is a harness (`claude-code`, `codex`, `fake`), provider,
+*pool* holds the sessions, cooldown, reserve, unknown and spend cap limits and the subscription it belongs to (none
+when metered); at most one pool belongs to a subscription. A *target* is a harness (`claude-code`, `codex`, `fake`), provider,
 model, effort (`low`, `medium`, `high`, `xhigh`, `max`), pool and billing (`subscription` or prices per million
 tokens); `model_scope` is the subscription's model identity that holds the model. The *ladder* is a non-empty list of
 non-empty rungs of target names, and *roles* binds each of the eight roles (`orchestrator`, `pickup`, `triage`,
@@ -684,7 +684,19 @@ reference, endpoint or header value. A problem line never shows a value of the f
 turns a version 1 or version 2 model policy, the catalog (needed for a version 2 policy) and the profiles (default
 `~/.config/noodlebot/profiles`) into a candidate `inference.json`, written atomically with mode 0600 after it passes
 `check`. The same inputs give the same bytes. It never modifies an input file, and `--out` may not be an input file or
-lie inside the profiles folder. Where an input is ambiguous it writes nothing and exits 1 with one
+lie inside the profiles folder.
+
+`--order` is the profile failover order of a version 1 policy. It defaults to `anthropic` alone, so give the order of
+`SCHED_PROFILES` (such as `--order anthropic,deepseek`), or the other profiles are left out. A version 2 policy takes
+its profiles from the catalog.
+
+A profile with `METERED=1` is metered whatever its `AUTH` is. A profile with a `BASE_URL` keeps that endpoint; billed
+by subscription, it is its own service with no quota source, not a Claude subscription. The running loop reads
+`~/.config/noodlebot/oauth-token` for `AUTH=oauth` and ignores `TOKEN_FILE`, while the candidate names `TOKEN_FILE`
+(and `convert` says so): check that both hold the same credential, or name the `oauth-token` file in the `credentials`
+choice. What the running loop refuses, such as an unknown `HARNESS` or an `AUTH` key on a codex profile, exits 2.
+
+Where an input is ambiguous it writes nothing and exits 1 with one
 `choices.<path>: ...` line per decision needed, naming the `--choices` file keys: `models` (pool and tier to exact model
 id), `billing` (pool to rates or `subscription`), `credentials` (pool to a credential reference), `efforts` (pool and
 old to new effort), `roles` (role to a `target` or `rung` binding) and `ladder` (the rungs' target names). A profile's

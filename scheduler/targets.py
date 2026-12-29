@@ -13,6 +13,7 @@ opened, and no credential value, endpoint or header value is shown; a problem li
 (SPEC principle 4). Standard library only.
 """
 import dataclasses
+import errno
 import importlib.util
 import json
 import math
@@ -730,6 +731,9 @@ PROFILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 BACKENDS = ("claude-code", "codex", "fake")
 SERVICE_CLAUDE = "claude"
 FORBIDDEN_EFFORTS = ("low", "medium", "high", "xhigh")
+# the keys a codex profile does not take (harness.py refuses them); MODEL is refused there too, but is only noted here
+CODEX_KEYS_REFUSED = ("AUTH", "BASE_URL", "TOKEN_FILE", "MODEL_SUBAGENT")
+OAUTH_FILE = "~/.config/noodlebot/oauth-token"
 
 
 class ConvertError(Exception):
@@ -946,9 +950,54 @@ def load_profile_c(name, profiles_dir):
         if not sep:
             raise ConvertError("profile %s: %s line %d is not a KEY=value line" % (show(name), path, n))
         settings[k.strip()] = v.strip()
+    check_profile(name, settings)
     if name == "codex":
         settings["HARNESS"] = "codex"
     return settings, path
+
+
+def check_profile(name, settings):
+    """Refuse what the running loop refuses or would read differently; the message names no value of the file."""
+    named = settings.get("HARNESS", "")
+    if (named and named not in BACKENDS) or (name == "codex" and named not in ("", "codex")):
+        raise ConvertError("profile %s: HARNESS names no harness this profile can run" % show(name))
+    if settings.get("METERED", "") not in ("", "0", "1"):
+        raise ConvertError("profile %s: METERED must be 0 or 1" % show(name))
+    if name == "codex" or named == "codex":
+        if settings.get("METERED") == "1":
+            raise ConvertError("profile %s: the codex harness takes no METERED=1" % show(name))
+        for key in CODEX_KEYS_REFUSED:
+            if key in settings:
+                raise ConvertError("profile %s: the codex harness takes no %s key" % (show(name), key))
+    elif settings.get("AUTH", "") not in ("", "oauth", "api-key", "none"):
+        raise ConvertError("profile %s: AUTH is not oauth, api-key or none" % show(name))
+    url = settings.get("BASE_URL", "")
+    if url and not endpoint_ok(url):
+        raise ConvertError("profile %s: BASE_URL is not an http or https URL" % show(name))
+
+
+def catalog_profile(catalog, profiles_dir, pool):
+    """catalog.py's profile(), reading the --profiles folder instead of the one under HOME."""
+    if pool == "anthropic":
+        return {}
+    absent = {} if pool == "codex" else None
+    path = os.path.join(profiles_dir, pool)
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return absent
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR):
+            return absent
+        raise catalog.Unusable("cannot read profile %s: %s" % (show(pool), e.strerror or "unreadable"))
+    settings = {}
+    for line in text.splitlines():
+        line = line.strip()
+        k, sep, v = line.partition("=")
+        if sep and not line.startswith("#") and k.strip() in ("HARNESS", "METERED", "COOLDOWN"):
+            settings[k.strip()] = v.strip()
+    return settings
 
 
 def profile_token_paths(settings_by_pool):
@@ -1009,17 +1058,43 @@ def token_ref(pool, settings):
     return {"file": tok}
 
 
-def subscription_plan(pool, settings, ch, sizes, asks, service, source, quota_cred):
+def credential(pool, settings, ch, asks, notes, native=False):
+    """The credential reference of a profile: the chosen one, else what AUTH and TOKEN_FILE give; None when it is asked.
+    native: a metered profile without BASE_URL, whose TOKEN_FILE is the credential whatever AUTH is."""
     ref = ch["credentials"].get(pool)
-    if ref is None:
+    if ref is not None:
+        return ref
+    auth = settings.get("AUTH") or None
+    if auth == "none" and not native:
+        return {"none": True}
+    if auth is not None or native:
         ref = token_ref(pool, settings)
-    if ref is None and quota_cred:
-        ask(asks, "credentials." + pool,
-            "a credential reference (file, env, native or none) or TOKEN_FILE in the profile")
-    quota = {"source": source}
-    if quota_cred and ref is not None:
-        quota["credential"] = ref
-    prov = {"api": "native", "subscription": pool}
+    if ref is None:
+        text = "a credential reference (file, env, native or none), or AUTH and TOKEN_FILE in the profile"
+        if auth == "oauth":
+            text += " (the running loop reads %s for AUTH=oauth)" % OAUTH_FILE
+        ask(asks, "credentials." + pool, text)
+    elif auth == "oauth":
+        notes.append("note: profile %s: the running loop reads %s for AUTH=oauth and ignores TOKEN_FILE, which the "
+                     "candidate names" % (show(pool), OAUTH_FILE))
+    return ref
+
+
+def subscription_plan(pool, settings, ch, sizes, asks, notes):
+    """A profile billed by subscription. With BASE_URL it keeps its endpoint and is its own service with no quota
+    source: it is never attributed to Claude."""
+    url = settings.get("BASE_URL")
+    if not url and settings.get("AUTH") in ("api-key", "none"):
+        raise ConvertError("profile %s: BASE_URL is missing for its AUTH" % show(pool))
+    ref = credential(pool, settings, ch, asks, notes)
+    if url:
+        service, quota = pool, {"source": "none"}
+        prov = {"api": "anthropic-messages", "endpoint": url, "subscription": pool}
+    else:
+        service, quota = SERVICE_CLAUDE, {"source": "claude-code"}
+        prov = {"api": "native", "subscription": pool}
+        if ref is not None:
+            quota["credential"] = ref
     if ref is not None:
         prov["credential"] = ref
     return {"harness": harness_of(pool, settings), "kind": "subscription",
@@ -1028,28 +1103,10 @@ def subscription_plan(pool, settings, ch, sizes, asks, service, source, quota_cr
             "provider": prov, "pool": pool_obj(pool, sizes, False), "rates": None}
 
 
-def metered_plan(pool, settings, ch, sizes, asks, v2, bill_choice):
-    auth = settings.get("AUTH")
-    ref = ch["credentials"].get(pool)
-    if ref is None:
-        if auth == "none":
-            ref = {"none": True}
-        elif auth in (None, "api-key"):
-            ref = token_ref(pool, settings)
-            if ref is None:
-                ask(asks, "credentials." + pool,
-                    "a credential reference (file, env, native or none) or AUTH=none")
-        elif auth == "oauth":
-            ref = token_ref(pool, settings)
-            if ref is None:
-                ask(asks, "credentials." + pool,
-                    "a credential reference (file, env, native or none) or TOKEN_FILE in the profile")
-        else:
-            raise ConvertError("profile %s: AUTH is not oauth, api-key or none" % show(pool))
+def metered_plan(pool, settings, ch, sizes, asks, notes, v2, bill_choice):
     url = settings.get("BASE_URL")
-    if not (isinstance(url, str) and endpoint_ok(url)):
-        raise ConvertError("profile %s: BASE_URL is missing or not an http or https URL" % show(pool))
-    prov = {"api": "anthropic-messages", "endpoint": url}
+    ref = credential(pool, settings, ch, asks, notes, native=not url)
+    prov = {"api": "anthropic-messages", "endpoint": url} if url else {"api": "native"}
     if ref is not None:
         prov["credential"] = ref
     rates = bill_choice if isinstance(bill_choice, dict) else None
@@ -1059,7 +1116,7 @@ def metered_plan(pool, settings, ch, sizes, asks, v2, bill_choice):
             "provider": prov, "pool": pool_obj(pool, sizes, True), "rates": rates}
 
 
-def plan_pool(pool, settings, ch, v2, asks):
+def plan_pool(pool, settings, ch, v2, asks, notes):
     """The candidate's subscription, provider and pool for POOL, recording its ambiguities in asks."""
     sizes = {}
     for key, dest, integer in (("MAX_SESSIONS", "max_sessions", True),
@@ -1070,7 +1127,15 @@ def plan_pool(pool, settings, ch, v2, asks):
         if key in settings:
             sizes[dest] = profile_value(pool, key, settings[key], integer)
     harness = harness_of(pool, settings)
-    if pool == "anthropic" or pool == "codex" or settings.get("HARNESS") == "codex":
+    bill_choice = ch["billing"].get(pool)
+    if pool == "anthropic" or harness == "codex":
+        if isinstance(bill_choice, dict):
+            raise ConvertError('choices.billing: a subscription profile takes "subscription"')
+        if "max" in ch["efforts"].get(pool, {}).values() and harness == "codex":
+            raise ConvertError("choices.efforts.%s: codex has no effort max" % show(pool))
+        if "MODEL" in settings and harness == "codex":
+            notes.append("note: profile %s: MODEL is not converted (the running loop refuses it for codex)"
+                         % show(pool))
         service = SERVICE_CLAUDE if pool == "anthropic" else "openai"
         source = "claude-code" if pool == "anthropic" else "codex"
         return {"harness": harness, "kind": "subscription",
@@ -1078,24 +1143,22 @@ def plan_pool(pool, settings, ch, v2, asks):
                                  "windows": {"five_hour": {}, "weekly": {}}},
                 "provider": {"api": "native", "credential": {"native": True}, "subscription": pool},
                 "pool": pool_obj(pool, sizes, False), "rates": None}
-    auth = settings.get("AUTH")
-    bill_choice = ch["billing"].get(pool)
-    if auth == "oauth":
-        if isinstance(bill_choice, dict):
-            raise ConvertError('choices.billing: a subscription profile takes "subscription"')
-        return subscription_plan(pool, settings, ch, sizes, asks, SERVICE_CLAUDE, "claude-code", True)
     if settings.get("METERED") == "1":
         if bill_choice == "subscription":
             raise ConvertError("choices.billing: a metered profile takes rates")
-        return metered_plan(pool, settings, ch, sizes, asks, v2, bill_choice)
+        return metered_plan(pool, settings, ch, sizes, asks, notes, v2, bill_choice)
+    if settings.get("AUTH") == "oauth":
+        if isinstance(bill_choice, dict):
+            raise ConvertError('choices.billing: a subscription profile takes "subscription"')
+        return subscription_plan(pool, settings, ch, sizes, asks, notes)
     if bill_choice is None:
         ask(asks, "billing." + pool,
             'a rates object with input_usd_per_mtok and output_usd_per_mtok, or "subscription"')
         return {"harness": harness, "kind": None, "subscription": None, "provider": None,
                 "pool": None, "rates": None}
     if bill_choice == "subscription":
-        return subscription_plan(pool, settings, ch, sizes, asks, SERVICE_CLAUDE, "claude-code", True)
-    return metered_plan(pool, settings, ch, sizes, asks, v2, bill_choice)
+        return subscription_plan(pool, settings, ch, sizes, asks, notes)
+    return metered_plan(pool, settings, ch, sizes, asks, notes, v2, bill_choice)
 
 
 def check_chosen_ladder(ch, targets, impl):
@@ -1163,7 +1226,7 @@ def write_atomic(path, text):
         raise
 
 
-def finish_candidate(candidate, out):
+def finish_candidate(candidate, out, notes):
     problems, _ = validate(candidate)
     if problems:
         raise ConvertError("the candidate failed its own check (%d problem(s))" % len(problems))
@@ -1173,6 +1236,7 @@ def finish_candidate(candidate, out):
     except OSError as e:
         raise ConvertError("cannot write %s: %s" % (out, e.strerror or "unreadable"))
     sys.stdout.write("wrote %s\n" % out)
+    sys.stdout.write("".join(line + "\n" for line in notes))
     return 0
 
 
@@ -1180,6 +1244,7 @@ def add_target(targets, owners, name, entity, value):
     if len(name) > 64 or not NAME.fullmatch(name):
         raise ConvertError("a generated target name is not a valid name")
     if name in targets:
+        # the same pool, model and mapped effort is one target; anything else under its name is a collision
         if owners.get(name) != entity:
             raise Needs(["targets.%s: two names become one after characters outside a name are replaced"
                          % show(name)])
@@ -1216,12 +1281,15 @@ def convert(opts):
     if is_v2:
         if catalog is None:
             raise ConvertError("policy: a version 2 policy needs --catalog")
+        catalog_mod = sibling("catalog")
+        catalog_mod.profile = lambda pool: catalog_profile(catalog_mod, profiles_dir, pool)
         try:
-            catalog_models, cat_problems = models_mod.catalog_models(catalog)
-        except models_mod.Unreadable as e:
+            parsed, cat_problems = catalog_mod.load(catalog)
+        except catalog_mod.Unusable as e:
             raise ConvertError(str(e))
         if cat_problems:
             raise ConvertError("catalog: invalid (%d problem(s))" % len(cat_problems))
+        catalog_models = parsed["models"]
         problems = models_mod.check_policy(d, models=catalog_models)
         if problems:
             raise ConvertError("policy: invalid (%d problem(s))" % len(problems))
@@ -1238,7 +1306,7 @@ def convert(opts):
             raise ConvertError(str(e))
         ch = parse_choices(raw)
 
-    asks = {}
+    asks, notes = {}, []
     if not is_v2:
         order_raw = opts.get("--order", "anthropic")
         order = order_raw.split(",")
@@ -1252,7 +1320,7 @@ def convert(opts):
             if path:
                 loaded.append(path)
         refuse_out(out, protect + loaded + profile_token_paths(settings) + choices_file_refs(ch), profiles_dir)
-        plans = {name: plan_pool(name, settings[name], ch, False, asks) for name in order}
+        plans = {name: plan_pool(name, settings[name], ch, False, asks, notes) for name in order}
         targets, owners, cache = {}, {}, {}
 
         def v1_target(pool, tier, effort):
@@ -1280,7 +1348,7 @@ def convert(opts):
             emap = ch["efforts"].get(pool, {})
             if harness == "codex" and effort == "max":
                 mapped = emap.get("max")
-                if mapped is None or mapped == "max":
+                if mapped is None:
                     ask(asks, "efforts.%s.max" % pool,
                         "codex has no effort max; use one of %s" % ", ".join(FORBIDDEN_EFFORTS))
                 else:
@@ -1295,7 +1363,7 @@ def convert(opts):
             else:
                 billing = "subscription"
             name = sanitize_name("%s-%s-%s" % (pool, tier, eff))
-            name = add_target(targets, owners, name, key, {
+            name = add_target(targets, owners, name, (pool, tier, eff), {
                 "harness": harness, "provider": pool, "model": model if model is not None else "",
                 "effort": eff, "pool": pool, "billing": billing})
             cache[key] = name
@@ -1322,7 +1390,7 @@ def convert(opts):
             "ladder": [list(r) for r in chosen],
             "roles": roles,
         }
-        return finish_candidate(candidate, out)
+        return finish_candidate(candidate, out, notes)
 
     # version 2: rungs select catalog models by tier range and effort, in catalog order
     selections, used, used_set = {}, [], set()
@@ -1346,7 +1414,7 @@ def convert(opts):
         if path:
             loaded.append(path)
     refuse_out(out, protect + loaded + profile_token_paths(settings) + choices_file_refs(ch), profiles_dir)
-    plans = {pool: plan_pool(pool, settings[pool], ch, True, asks) for pool in used}
+    plans = {pool: plan_pool(pool, settings[pool], ch, True, asks, notes) for pool in used}
     targets, owners, cache = {}, {}, {}
 
     def v2_target(idx, m, effort_policy):
@@ -1356,7 +1424,7 @@ def convert(opts):
         emap = ch["efforts"].get(pool, {})
         if harness == "codex" and effort_policy == "max":
             mapped = emap.get("max")
-            if mapped is None or mapped == "max":
+            if mapped is None:
                 ask(asks, "efforts.%s.max" % pool,
                     "codex has no effort max; use one of %s" % ", ".join(FORBIDDEN_EFFORTS))
             else:
@@ -1379,7 +1447,7 @@ def convert(opts):
                 ask(asks, "billing." + pool, "a rates object with input_usd_per_mtok and output_usd_per_mtok")
         else:
             billing = "subscription"
-        name = add_target(targets, owners, sanitize_name("%s-%s" % (m["name"], eff)), key, {
+        name = add_target(targets, owners, sanitize_name("%s-%s" % (m["name"], eff)), (idx, eff), {
             "harness": harness, "provider": pool, "model": m["model"],
             "effort": eff, "pool": pool, "billing": billing})
         cache[key] = name
@@ -1406,7 +1474,7 @@ def convert(opts):
         "ladder": [list(r) for r in chosen],
         "roles": roles,
     }
-    return finish_candidate(candidate, out)
+    return finish_candidate(candidate, out, notes)
 
 
 def convert_options(a):
