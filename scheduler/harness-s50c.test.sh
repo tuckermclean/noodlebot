@@ -28,6 +28,7 @@ if [ -n "${FAKE_WAIT:-}" ]; then
 	while [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 	exit 0
 fi
+[ -n "${FAKE_ERR:-}" ] && printf '%s\n' "$FAKE_ERR" >&2
 cat "$FAKE_STREAM"
 exit "${FAKE_RC:-0}"
 SH
@@ -530,5 +531,185 @@ check("S50-AC-3 codex: a native or none credential sets no env_key", no_env_key)
 check("S50-AC-3 codex: a native api reports no mapped headers", native_not_mapped)
 check("S50-AC-3 synthetic: a held target's reason names the header", lambda: held("synth-held", SYNTH))
 check("S50-AC-3 the registry holds a header an adapter cannot supply", lambda: held("mute", mute))
+# --- review findings on slice C ----------------------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def raw_errors(state):
+    """stderr into <state_dir>/session.stderr, as run-session.sh redirects it."""
+    sys.stderr.flush()
+    saved = os.dup(2)
+    fd = os.open(os.path.join(state, "session.stderr"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    os.dup2(fd, 2)
+    try:
+        yield
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, 2)
+        os.close(saved)
+        os.close(fd)
+
+
+def resume_request(req):
+    with open(os.path.join(req["state_dir"], "launch.json")) as f:
+        conversation = json.load(f)["conversation_id"]
+    sid = next(e["session"] for e in harness.target_events(req["state_dir"]) if e["type"] == "start")
+    return dict(req, session_id=sid, conversation_id=conversation)
+
+
+def attempt(req, profile):
+    """The records run-session.sh writes before each harness start."""
+    state = req["state_dir"]
+    raw, err = os.path.join(state, "session.jsonl"), os.path.join(state, "session.stderr")
+    for name, text, mode in (("profile", profile, "w"), ("profiles", TS % 0 + " " + profile, "a"),
+                             ("profiles.pos", str(os.path.getsize(raw) if os.path.exists(raw) else 0), "a"),
+                             ("stderr.pos", str(os.path.getsize(err) if os.path.exists(err) else 0), "a")):
+        with open(os.path.join(state, name), mode) as f:
+            f.write(text + "\n")
+
+
+def live_and_replay(state):
+    """(the live events.jsonl, the events after events.jsonl and events.pos are deleted)."""
+    with open(os.path.join(state, "events.jsonl"), encoding="utf-8") as f:
+        live = [json.loads(x) for x in f]
+    for name in ("events.jsonl", "events.pos"):
+        if os.path.exists(os.path.join(state, name)):
+            os.remove(os.path.join(state, name))
+    return live, harness.target_events(state)
+
+
+def killed_resume(make):
+    claude_side = make is claude
+    stream(claude_lines(("success", "All done."), CL_USAGE) if claude_side
+           else codex_lines("completed", "All done.", CX_USAGE))
+    req = request(make())
+    eq(start(req), 0, "start")
+    again = resume_request(req)
+    stream(claude_lines() if claude_side else codex_lines())
+    with environ(FAKE_RC="143"), raw_stream(req["state_dir"]):
+        eq(harness.target_resume(again), 143, "resume exit code")
+    got = harness.target_result(req["state_dir"])
+    eq((got["outcome"], got["text"], got["exit_code"]), ("cutoff", None, 143), "(outcome, text, exit_code)")
+    eq(got["tokens"], NONE, "tokens")
+    eq(sorted(got["missing"]), sorted(BUCKETS), "missing")
+
+
+def result_of(lines, rc):
+    stream(lines)
+    req = request(claude())
+    with environ(FAKE_RC=str(rc)):
+        eq(start(req), rc, "exit code")
+    return harness.target_result(req["state_dir"])
+
+
+def api_error():
+    text = "API Error: 500 Internal server error"
+    lines = claude_lines(("success", text))
+    lines[-1]["is_error"] = True
+    eq(result_of(lines, 0)["outcome"], "error", "outcome of is_error true")
+
+
+def answer_mentions_limit():
+    text = "I fixed the rate limit handling."
+    got = result_of(claude_lines(("success", text)), 0)
+    eq((got["outcome"], got["text"]), ("success", text), "(outcome, text)")
+
+
+def same_after_exit(rc, stderr, want):
+    """Live events.jsonl equals the replay for a stream with no result line, and both carry the event `want`."""
+    stream(claude_lines())
+    req = request(claude())
+    attempt(req, "anthropic")
+    with environ(FAKE_RC=str(rc), FAKE_ERR=stderr), raw_errors(req["state_dir"]):
+        eq(start(req), rc, "exit code")
+    live, replay = live_and_replay(req["state_dir"])
+    assert any(all(e.get(k) == v for k, v in want.items()) for e in replay), "the replay has no %r: %r" % (want, replay)
+    eq(live, replay, "live events and replay")
+
+
+def resumed_starts(make):
+    stream(claude_lines(("success", "ok")) if make is claude else codex_lines("completed"))
+    req = request(make())
+    attempt(req, "first")
+    eq(start(req), 0, "start")
+    again = resume_request(req)
+    attempt(req, "second")
+    with raw_stream(req["state_dir"]):
+        eq(harness.target_resume(again), 0, "resume")
+    live, replay = live_and_replay(req["state_dir"])
+    starts = lambda evs: [e for e in evs if e["type"] == "start"]
+    eq(len(starts(replay)), 2, "start events")
+    eq(starts(live), starts(replay), "start events, live and replay")
+
+
+def stale_rc(make):
+    stream(claude_lines(("success", "ok")) if make is claude else codex_lines("completed"))
+    req = request(make(), kind="node")
+    eq(start(req), 0, "start")
+    again = resume_request(req)
+    clear()
+    with environ(FAKE_WAIT="1"):
+        pid = os.fork()
+        if pid == 0:   # the harness of the resume, in a process group of its own so that all of it can be killed
+            try:
+                os.setsid()
+                with raw_stream(req["state_dir"]):
+                    harness.target_resume(again)
+            finally:
+                os._exit(0)
+        try:
+            end = time.time() + 5
+            while not os.path.exists(os.path.join(LOG, "ready")):
+                assert time.time() < end, "the resumed CLI did not start"
+                time.sleep(0.02)
+        finally:
+            os.killpg(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+    refused(("guard",), lambda: handoff(req))
+
+
+def unsafe_plugin(make, plugin, cwd):
+    """A plugin path that is not absolute: refused as guard with no CLI run, or the CLI is given the absolute path that was
+    checked (the one the harness's directory holds; the worktree holds none)."""
+    req = request(make(), kind="node", plugin=plugin)
+    stream(claude_lines(("success", "ok")) if make is claude else codex_lines("completed"))
+    old = os.getcwd()
+    os.chdir(cwd)
+    try:
+        clear()
+        try:
+            start(req)
+        except harness.TargetError as e:
+            eq(e.kind, "guard", "TargetError.kind")
+            assert not ran(), "a CLI ran"
+            return
+    finally:
+        os.chdir(old)
+    args = argv()
+    if make is claude:
+        dirs = [args[i + 1] for i, a in enumerate(args) if a == "--plugin-dir"]
+        eq(dirs, [PLUGIN], "--plugin-dir of a started CLI")
+    else:
+        hooks = hooks_of(args)
+        assert len(hooks) == 1 and os.path.join(PLUGIN, "hooks", "codex.py") in hooks[0], "hook: %r" % hooks
+
+
+for name, make in BOTH:
+    check("S50-AC-3 %s: a resume killed with no result line is a cutoff with no earlier text or tokens" % name,
+          lambda: killed_resume(make))
+    check("S50-AC-3 %s: a resumed session's start events are the same live and replayed, profile too" % name,
+          lambda: resumed_starts(make))
+    check("S50-AC-3 %s: a killed resume leaves no session.rc to hand off on (guard)" % name, lambda: stale_rc(make))
+    check("S50-AC-3 %s: a relative plugin is not loaded from another folder than the checked one" % name,
+          lambda: unsafe_plugin(make, "plugin", os.path.dirname(PLUGIN)))
+    check("S50-AC-3 %s: an empty plugin is not checked as the current directory" % name,
+          lambda: unsafe_plugin(make, "", PLUGIN))
+check("S50-AC-3 claude-code: a success result with is_error true is an error", api_error)
+check("S50-AC-3 claude-code: a successful answer that mentions a rate limit is a success", answer_mentions_limit)
+check("S50-AC-3 claude-code: a provider error on stderr is in the live events as in the replay",
+      lambda: same_after_exit(1, "API Error: 500 Internal server error", {"type": "provider_error"}))
+check("S50-AC-3 claude-code: a cutoff on stderr is in the live events as in the replay",
+      lambda: same_after_exit(1, "2 background tasks still running after the last turn; stopping them", {"type": "cutoff"}))
+check("S50-AC-3 claude-code: an exit 124 timeout is in the live events as in the replay",
+      lambda: same_after_exit(124, "", {"type": "provider_error", "kind": "timeout"}))
 sys.exit(1 if fails else 0)
 PY
