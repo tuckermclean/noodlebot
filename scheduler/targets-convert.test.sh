@@ -361,6 +361,71 @@ fresh
 # shellcheck disable=SC2086
 refused "a chosen codex effort of max" $one --order codex --choices "$w2/tomax.json" --out "$o"
 
+# --- second review follow-up: one account, --order with version 2, an uncapped metered profile, blank values --------------
+# The choices below resolve everything else, so only the finding under test decides the outcome.
+m='"roles": {"difficult": {"rung": 1}}'
+echo "{\"models\": {\"codex\": {\"opus\": \"g-test\"}}, $m}" >"$w2/twocx.json"
+echo "{\"models\": {\"anthropic\": {\"opus\": \"o-test\"}}, $m}" >"$w2/anth.json"
+echo "{\"models\": {\"anthropic\": {\"opus\": \"o-test\"}}, $m, \"credentials\": {\"notok\": {\"file\": \"~/.config/noodlebot/oauth-token\"}}}" >"$w2/tilde.json"
+echo "{\"models\": {\"anthropic\": {\"opus\": \"o-test\"}}, $m, \"credentials\": {\"notok\": {\"file\": \"$conf/oauth-token\"}}}" >"$w2/abs.json"
+echo "{\"models\": {\"anthropic\": {\"opus\": \"o-test\"}}, $m, \"billing\": {\"planx\": \"subscription\"}}" >"$w2/spaced.json"
+echo "{$m, \"billing\": {\"nocap\": {\"input_usd_per_mtok\": 3, \"output_usd_per_mtok\": 9}}}" >"$w2/nocap.json"
+profile "$p2/cxtwo" HARNESS=codex MODEL_OPUS=g-test
+profile "$p2/owork2" AUTH=oauth "TOKEN_FILE=$key" MODEL=m-test
+
+# shared <what> <name> <name> <arguments...>: one account under two names: exit 2, stderr names both, nothing written.
+shared() {
+	_name=$1 _a=$2 _b=$3
+	shift 3
+	fresh
+	cv "$@" --out "$o"
+	if [ "$rc" = 2 ] && grep -qw "$_a" "$tmp/err" && grep -qw "$_b" "$tmp/err" && ! grep -q '^usage:' "$tmp/err" &&
+		[ ! -s "$tmp/out" ] && clean && nothing; then
+		pass "S49-AC-2 exit 2: one account is not two subscriptions, $_name"
+	else fail "S49-AC-2 exit 2: one account is not two subscriptions, $_name ($(why))"; fi
+}
+# shellcheck disable=SC2086
+shared "two codex profiles" codex cxtwo $one --order codex,cxtwo --choices "$w2/twocx.json"
+# shellcheck disable=SC2086
+shared "anthropic's oauth-token under ~/" anthropic notok $one --order anthropic,notok --choices "$w2/tilde.json"
+# shellcheck disable=SC2086
+shared "anthropic's oauth-token by its absolute path" anthropic notok $one --order anthropic,notok --choices "$w2/abs.json"
+# shellcheck disable=SC2086
+shared "two AUTH=oauth profiles with one TOKEN_FILE" owork owork2 $one --order owork,owork2 --choices "$w2/c0.json"
+
+fresh
+# shellcheck disable=SC2086
+cv $v2 --order anthropic --out "$o"
+if [ "$rc" = 2 ] && grep -q -e '--order' "$tmp/err" && ! grep -q '^usage:' "$tmp/err" && [ ! -s "$tmp/out" ] && clean &&
+	nothing; then pass "S49-AC-2 exit 2: --order with a version 2 policy"
+else fail "S49-AC-2 exit 2: --order with a version 2 policy ($(why))"; fi
+
+profile "$p2/nocap" AUTH=api-key BASE_URL=https://nocap.example.test/api "TOKEN_FILE=$key" METERED=1 MODEL=m-test
+fresh
+# shellcheck disable=SC2086
+cv $one --order nocap --choices "$w2/nocap.json" --out "$o"
+if [ "$rc" = 0 ] && grep -w nocap "$tmp/out" | grep -q SPEND_LIMIT_USD && clean; then
+	pass "S49-AC-2 a metered profile without SPEND_LIMIT_USD converts with a note"
+else fail "S49-AC-2 a metered profile without SPEND_LIMIT_USD converts with a note ($(why))"; fi
+
+profile "$p2/blank" AUTH=api-key BASE_URL=https://blank.example.test/api "TOKEN_FILE=$key" METERED=1 MODEL=m-test \
+	COOLDOWN= MAX_SESSIONS= SPEND_LIMIT_USD=30
+echo "{$m, \"billing\": {\"blank\": {\"input_usd_per_mtok\": 3, \"output_usd_per_mtok\": 9}}}" >"$w2/blank.json"
+fresh
+# shellcheck disable=SC2086
+cv $one --order blank --choices "$w2/blank.json" --out "$o"
+holds "blank COOLDOWN and MAX_SESSIONS are unset" \
+	"'cooldown_seconds' not in c['pools']['blank'] and 'max_sessions' not in c['pools']['blank']"
+
+profile "$p2/cxblank" HARNESS=codex MODEL_OPUS=
+# shellcheck disable=SC2086
+asks "a blank codex MODEL_OPUS asks the model" "models.cxblank.opus" $one --order cxblank --choices "$w2/c0.json"
+
+fresh
+# shellcheck disable=SC2086
+cv $one --order "anthropic, planx" --choices "$w2/spaced.json" --out "$o"
+holds "--order takes spaces after its commas" "sorted(c['pools']) == ['anthropic', 'planx']"
+
 # --- README ----------------------------------------------------------------------------------------------------------------
 if awk '
 	function judge() {
