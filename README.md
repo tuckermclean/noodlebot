@@ -688,13 +688,21 @@ lie inside the profiles folder.
 
 `--order` is the profile failover order of a version 1 policy. It defaults to `anthropic` alone, so give the order of
 `SCHED_PROFILES` (such as `--order anthropic,deepseek`), or the other profiles are left out. A version 2 policy takes
-its profiles from the catalog.
+its profiles from the catalog: `convert` refuses `--order` for it (exit 2), and the limit that `SCHED_PROFILES` puts on
+today's starts is not carried over, so every catalog model in a rung's tiers is in the candidate.
 
 A profile with `METERED=1` is metered whatever its `AUTH` is. A profile with a `BASE_URL` keeps that endpoint; billed
-by subscription, it is its own service with no quota source, not a Claude subscription. The running loop reads
-`~/.config/noodlebot/oauth-token` for `AUTH=oauth` and ignores `TOKEN_FILE`, while the candidate names `TOKEN_FILE`
-(and `convert` says so): check that both hold the same credential, or name the `oauth-token` file in the `credentials`
-choice. What the running loop refuses, such as an unknown `HARNESS` or an `AUTH` key on a codex profile, exits 2.
+by subscription, it is its own service with no quota source, not a Claude subscription. A metered profile without
+`SPEND_LIMIT_USD` converts to a pool with no spend cap, and `convert` says so (today's capacity selection refuses such a
+profile).
+
+The running loop reads `~/.config/noodlebot/oauth-token` for `AUTH=oauth` and ignores `TOKEN_FILE`, so today such a
+profile uses the same account as `anthropic`; the candidate names `TOKEN_FILE` (and `convert` says so), which makes it a
+subscription of its own: check that the file holds the credential you mean. One account is one subscription with one
+pool, so `convert` exits 2, naming both profiles, when two of them use one account: two codex profiles (there is one
+Codex login), or the same endpoint and credential file, such as two `AUTH=oauth` profiles with one `TOKEN_FILE`. Naming
+the `oauth-token` file in the `credentials` choice is therefore refused when `anthropic` is also converted: drop one of
+the two. What the running loop refuses, such as an unknown `HARNESS` or an `AUTH` key on a codex profile, exits 2.
 
 Where an input is ambiguous it writes nothing and exits 1 with one
 `choices.<path>: ...` line per decision needed, naming the `--choices` file keys: `models` (pool and tier to exact model

@@ -252,6 +252,8 @@ def load_profile_c(name, profiles_dir):
             raise ConvertError("profile %s: %s line %d is not a KEY=value line" % (show(name), path, n))
         settings[k.strip()] = v.strip()
     check_profile(name, settings)
+    # a blank value is an unset key to the running loop; check_profile has refused the keys a codex profile may not have
+    settings = {k: v for k, v in settings.items() if v != ""}
     if name == "codex":
         settings["HARNESS"] = "codex"
     return settings, path
@@ -373,11 +375,12 @@ def credential(pool, settings, ch, asks, notes, native=False):
     if ref is None:
         text = "a credential reference (file, env, native or none), or AUTH and TOKEN_FILE in the profile"
         if auth == "oauth":
-            text += " (the running loop reads %s for AUTH=oauth)" % OAUTH_FILE
+            text += " (the running loop reads %s for AUTH=oauth, the anthropic profile's account)" % OAUTH_FILE
         ask(asks, "credentials." + pool, text)
     elif auth == "oauth":
         notes.append("note: profile %s: the running loop reads %s for AUTH=oauth and ignores TOKEN_FILE, which the "
-                     "candidate names" % (show(pool), OAUTH_FILE))
+                     "candidate names; in today's loop this is the same account as the anthropic profile"
+                     % (show(pool), OAUTH_FILE))
     return ref
 
 
@@ -410,6 +413,9 @@ def metered_plan(pool, settings, ch, sizes, asks, notes, v2, bill_choice):
     prov = {"api": "anthropic-messages", "endpoint": url} if url else {"api": "native"}
     if ref is not None:
         prov["credential"] = ref
+    if "spend_cap_usd" not in sizes:
+        notes.append("note: profile %s: no SPEND_LIMIT_USD, so its pool has no spend cap (today's capacity selection "
+                     "refuses this profile)" % show(pool))
     rates = bill_choice if isinstance(bill_choice, dict) else None
     if not v2 and rates is None:
         ask(asks, "billing." + pool, "a rates object with input_usd_per_mtok and output_usd_per_mtok")
@@ -460,6 +466,31 @@ def plan_pool(pool, settings, ch, v2, asks, notes):
     if bill_choice == "subscription":
         return subscription_plan(pool, settings, ch, sizes, asks, notes)
     return metered_plan(pool, settings, ch, sizes, asks, notes, v2, bill_choice)
+
+
+def account(harness, provider):
+    """The account a subscription's sessions draw from: the one Codex login, else the endpoint and the credential."""
+    if harness == "codex":
+        return ("codex",)
+    kind, val = next(iter(provider["credential"].items()))
+    if kind == "native":
+        kind, val = "file", OAUTH_FILE
+    if kind == "file":
+        val = real(expand_path(val))
+    return (provider.get("endpoint", "native").rstrip("/"), kind, val)
+
+
+def refuse_shared_accounts(pools, plans):
+    """Exit 2 when two profiles use one account: it is one subscription with one pool (SPEC §2), never two."""
+    owner = {}
+    for pool in pools:
+        plan = plans[pool]
+        if plan["kind"] != "subscription" or "credential" not in plan["provider"]:
+            continue   # metered, or its billing or credential is still asked
+        first = owner.setdefault(account(plan["harness"], plan["provider"]), pool)
+        if first != pool:
+            raise ConvertError("profiles %s and %s use one account, so one subscription and one pool: convert only one "
+                               "of them" % (show(first), show(pool)))
 
 
 def check_chosen_ladder(ch, targets, impl):
@@ -578,6 +609,9 @@ def convert(opts):
     if top is not None or not isinstance(d, dict):
         raise ConvertError("policy: not a valid policy file")
     is_v2 = models_mod.version_2(d)
+    if is_v2 and "--order" in opts:
+        raise ConvertError("--order is for a version 1 policy: a version 2 policy takes its profiles from the catalog, "
+                           "and the SCHED_PROFILES limit is not carried over")
     catalog_models = None
     if is_v2:
         if catalog is None:
@@ -610,7 +644,7 @@ def convert(opts):
     asks, notes = {}, []
     if not is_v2:
         order_raw = opts.get("--order", "anthropic")
-        order = order_raw.split(",")
+        order = [n.strip() for n in order_raw.split(",")]
         if (not order or any(not PROFILE_NAME.fullmatch(n) for n in order)
                 or len(set(order)) != len(order)):
             raise ConvertError("--order: not a valid profile order")
@@ -622,6 +656,7 @@ def convert(opts):
                 loaded.append(path)
         refuse_out(out, protect + loaded + profile_token_paths(settings) + choices_file_refs(ch), profiles_dir)
         plans = {name: plan_pool(name, settings[name], ch, False, asks, notes) for name in order}
+        refuse_shared_accounts(order, plans)
         targets, owners, cache = {}, {}, {}
 
         def v1_target(pool, tier, effort):
@@ -716,6 +751,7 @@ def convert(opts):
             loaded.append(path)
     refuse_out(out, protect + loaded + profile_token_paths(settings) + choices_file_refs(ch), profiles_dir)
     plans = {pool: plan_pool(pool, settings[pool], ch, True, asks, notes) for pool in used}
+    refuse_shared_accounts(used, plans)
     targets, owners, cache = {}, {}, {}
 
     def v2_target(idx, m, effort_policy):
