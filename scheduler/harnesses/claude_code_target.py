@@ -100,30 +100,39 @@ def _run(request, argv, env, fresh):
     state_dir = request["state_dir"]
     base = bc._end_cut_line(state_dir, bc._out_base())
     fd, evf = bc._open_events(state_dir, fresh, base)
-    try:
-        proc = subprocess.Popen(argv, cwd=request["worktree"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    except OSError as e:
-        sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e.strerror or e))
-        sys.stderr.flush()
-        evf.close()
-        os.close(fd)
-        return 127
+    proc, pending = [None], []
 
     def fwd(signum, frame):
+        if proc[0] is None:   # arrived before Popen returned: deliver it once the child exists
+            pending.append(signum)
+            return
         try:
-            proc.send_signal(signum)
+            proc[0].send_signal(signum)
         except OSError:
             pass
     old = signal.signal(signal.SIGTERM, fwd)
-    th = threading.Thread(target=bc._record_stream,
-                          args=(proc.stdout, evf, bc._paths(state_dir)[2], base, sys.stdout.buffer,
-                                bc._event_profile(state_dir)), daemon=True)
-    th.start()
-    rc = proc.wait()
-    th.join(5)   # a background task that kept the pipe open must not hold the session
-    signal.signal(signal.SIGTERM, old)
-    os.close(fd)
-    return 128 - rc if rc < 0 else rc
+    try:
+        try:
+            proc[0] = subprocess.Popen(argv, cwd=request["worktree"], env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE)
+        except OSError as e:
+            sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e.strerror or e))
+            sys.stderr.flush()
+            evf.close()
+            return 127
+        for signum in pending:
+            fwd(signum, None)
+        del pending[:]
+        th = threading.Thread(target=bc._record_stream,
+                              args=(proc[0].stdout, evf, bc._paths(state_dir)[2], base, sys.stdout.buffer,
+                                    bc._event_profile(state_dir)), daemon=True)
+        th.start()
+        rc = proc[0].wait()
+        th.join(5)   # a background task that kept the pipe open must not hold the session
+        return 128 - rc if rc < 0 else rc
+    finally:
+        signal.signal(signal.SIGTERM, old)
+        os.close(fd)
 
 
 def start(request, launch):

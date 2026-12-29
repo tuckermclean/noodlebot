@@ -187,6 +187,49 @@ def _env(request, launch):
     return env
 
 
+def _run(request, argv, env, fresh):
+    """Runs codex in the request's worktree with its raw stream recorded as the backend records a session (the raw stream on
+    stdout, events.jsonl live); SIGTERM reaches codex. The handler is installed before Popen: a TERM that arrives in the
+    gap is forwarded once the child exists."""
+    import signal, subprocess, threading
+    bc = _backend()
+    worktree, state_dir = request["worktree"], request["state_dir"]
+    fd, evf, base = bc._open_events(state_dir, fresh)
+    reader = bc._Reader(bc._profile_of(state_dir), bc._prior(state_dir) if base else None)
+    proc, pending = [None], []
+
+    def fwd(signum, frame):
+        if proc[0] is None:
+            pending.append(signum)
+            return
+        try:
+            proc[0].send_signal(signum)
+        except OSError:
+            pass
+    old = signal.signal(signal.SIGTERM, fwd)
+    try:
+        try:
+            proc[0] = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        except OSError as e:
+            sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e))
+            sys.stderr.flush()
+            evf.close()
+            return 127
+        for signum in pending:
+            fwd(signum, None)
+        del pending[:]
+        th = threading.Thread(target=bc._record_stream,
+                              args=(proc[0].stdout, evf, bc._paths(state_dir)[2], base, sys.stdout.buffer, reader),
+                              daemon=True)
+        th.start()
+        rc = proc[0].wait()
+        th.join(5)   # a background task that kept the pipe open must not hold the session
+        return 128 - rc if rc < 0 else rc
+    finally:
+        signal.signal(signal.SIGTERM, old)
+        os.close(fd)
+
+
 def start(request, launch):
     """The codex run of a start, recorded as the backend records a session (the raw stream on stdout, events.jsonl live);
     SIGTERM reaches codex. A role session writes nothing into its worktree, so it gets no skill links."""
@@ -194,12 +237,11 @@ def start(request, launch):
     argv = _argv(request, launch)
     if request.get("guard") is None:
         bc._skill_links(request["worktree"], request.get("plugin") or bc.PLUGIN)
-    return bc._run(request["worktree"], request["state_dir"], argv, _env(request, launch), True)
+    return _run(request, argv, _env(request, launch), True)
 
 
 def resume(request, launch):
-    return _backend()._run(request["worktree"], request["state_dir"], _argv(request, launch, resume=True),
-                           _env(request, launch), False)
+    return _run(request, _argv(request, launch, resume=True), _env(request, launch), False)
 
 
 def events(state_dir):
