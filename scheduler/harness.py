@@ -160,9 +160,29 @@ def _target_call(name, op, *args):
     return fn(*args)
 
 
+def _supplied_headers(target, provider):
+    """(the native header names, lower-cased; whether the adapter maps headers): what the adapter's capabilities say it can
+    supply. An adapter without a capabilities operation supplies none."""
+    if not target_operations(target.harness)["capabilities"]:
+        return set(), False
+    headers = target_capabilities(target, provider)["headers"]
+    return {n.lower() for n in headers["native"]}, headers["mapped"]
+
+
 def target_validate(target, provider):
-    """The adapter's validation of target and provider: {"status": "ok"|"unavailable"|"invalid", "reasons": [str]}."""
-    return _target_call(target.harness, "validate", target, provider)
+    """The adapter's validation of target and provider: {"status": "ok"|"unavailable"|"invalid", "reasons": [str]}. A required
+    header that the adapter can neither send natively nor map makes the target unavailable, its reason naming the header only
+    (S50-AC-4); the adapter's own reasons stay."""
+    res = _target_call(target.harness, "validate", target, provider)
+    if not provider.headers or not isinstance(res, dict) or res.get("status") == "invalid":
+        return res
+    native, mapped = _supplied_headers(target, provider)
+    unsupplied = [h[0] for h in provider.headers if not mapped and h[0].lower() not in native]
+    if not unsupplied:
+        return res
+    reasons = list(res.get("reasons") or []) + [
+        "the target adapter %s cannot supply the required header %s" % (target.harness, h) for h in unsupplied]
+    return {"status": "unavailable", "reasons": reasons}
 
 
 def target_capabilities(target, provider):
@@ -229,7 +249,7 @@ def _target_guard_checked(request):
     target = request["target"]
     caps = target_capabilities(target, request["provider"])
     kind, guard = request.get("kind"), request.get("guard")
-    if kind is not None and kind not in caps["kinds"]:
+    if kind not in caps["kinds"]:
         raise TargetError("invalid", "kind %s is not supported by the target adapter %s" % (kind, target.harness))
     if guard is not None and guard not in caps["roles"]:
         raise TargetError("invalid", "guard role %s is not supported by the target adapter %s" % (guard, target.harness))
@@ -356,8 +376,12 @@ def target_result(state_dir):
 
 def target_handoff(state_dir, worktree):
     """Check a guarded handoff: launch.json exists, a guarded launch has guard_installed true and session.rc, and a guard
-    role's role_check.py check passes. Returns {"ok": True} or raises TargetError(guard | result_check)."""
-    name, launch = _launch_adapter(state_dir)
+    role's role_check.py check passes. Returns {"ok": True} or raises TargetError(guard | result_check). Evidence that is
+    missing or unreadable fails closed as guard."""
+    try:
+        name, launch = _launch_adapter(state_dir)
+    except TargetError as e:
+        raise TargetError("guard", "the session's launch.json cannot be read: %s" % e) from None
     guarded = launch.get("kind") in ("node", "pr") or launch.get("guard") is not None
     if guarded:
         if launch.get("guard_installed") is not True:
@@ -367,7 +391,7 @@ def target_handoff(state_dir, worktree):
             with open(rc, encoding="utf-8") as f:
                 f.read().strip()
         except OSError:
-            raise TargetError("result_check", "the session has no session.rc")
+            raise TargetError("guard", "the guarded session has no session.rc")
     guard = launch.get("guard")
     if guard is not None:
         snap = os.path.join(state_dir, "snapshot")

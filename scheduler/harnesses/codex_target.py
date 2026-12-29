@@ -59,18 +59,22 @@ def validate(target, provider):
 
 
 def capabilities(target, provider):
+    """Only an openai-responses endpoint maps headers (env_http_headers); a native api maps none, and sends none itself."""
+    mapped = provider.api == "openai-responses" and bool(provider.endpoint)
     return {"kinds": list(KINDS), "roles": list(_backend()._codex_roles()),
-            "headers": {"native": [], "mapped": True}}
+            "headers": {"native": [], "mapped": mapped}}
 
 
 def _hook_for(request):
+    """The guard hook the argv registers: a guard role's own (whatever the session's kind), else the orchestrator's for a
+    node or pr session; none for issue and adopt sessions, whose hook allows everything and is not strict."""
     bc = _backend()
     kind, guard = request.get("kind"), request.get("guard")
     plugin = request.get("plugin") or bc.PLUGIN
-    if kind in ("node", "pr"):
-        role, strict = "orchestrator", True
-    elif guard:
+    if guard:
         role, strict = guard, True
+    elif kind in ("node", "pr"):
+        role, strict = "orchestrator", True
     elif kind in ("issue", "adopt"):
         role, strict = None, False
     else:
@@ -112,12 +116,20 @@ def _header_env(provider, launch):
     return pairs, env
 
 
+def _env_keyed(provider):
+    """Whether the provider's credential is read into OPENAI_API_KEY (an env or file reference): only then codex takes its key
+    from the environment, so a native or none credential names no env_key."""
+    cred = provider.credential
+    return isinstance(cred, (tuple, list)) and len(cred) == 2 and cred[0] in ("env", "file")
+
+
 def _provider_options(provider, launch):
     opts = ["-c", 'model_provider="noodlebot"',
             "-c", 'model_providers.noodlebot.name="noodlebot"',
             "-c", "model_providers.noodlebot.base_url=" + json.dumps(provider.endpoint),
-            "-c", 'model_providers.noodlebot.wire_api="responses"',
-            "-c", "model_providers.noodlebot.env_key=" + json.dumps(_ENV_KEY)]
+            "-c", 'model_providers.noodlebot.wire_api="responses"']
+    if _env_keyed(provider):
+        opts += ["-c", "model_providers.noodlebot.env_key=" + json.dumps(_ENV_KEY)]
     pairs, _ = _header_env(provider, launch)
     if pairs:
         table = "{" + ", ".join("%s=%s" % (json.dumps(n), json.dumps(v)) for n, v in pairs) + "}"
@@ -125,10 +137,31 @@ def _provider_options(provider, launch):
     return opts
 
 
+def _instructions(request):
+    """The developer instructions: a guard role's agent definition, loaded as codex.py's _session_role loads it (the plugin's
+    agents/<role>.md for noodlebot:<role>). A bare agent named as its guard role, with no .claude/agents file of that name in
+    the worktree, is the plugin's too. Else the request's system prompt. TargetError(guard) when the role's definition cannot
+    be read: the role session does not start."""
+    bc = _backend()
+    guard = request.get("guard")
+    if guard is None:
+        return request.get("system_prompt") or ""
+    agent = request.get("agent") or guard
+    if not isinstance(agent, str) or agent.startswith("-") or "/" in agent:
+        raise TargetError("guard", "the role session names no usable agent")
+    worktree = request["worktree"]
+    if agent == guard and not os.path.isfile(os.path.join(worktree, ".claude", "agents", agent + ".md")):
+        agent = "noodlebot:" + guard
+    try:
+        return bc._agent_body(agent, worktree, request.get("plugin") or bc.PLUGIN)
+    except bc.RoleError:
+        raise TargetError("guard", "the role agent's definition cannot be read; the role session is not started") from None
+
+
 def _argv(request, launch, resume=False):
     bc = _backend()
     target, provider = request["target"], request["provider"]
-    argv = bc._options(request["worktree"], request["state_dir"], request.get("system_prompt") or "",
+    argv = bc._options(request["worktree"], request["state_dir"], _instructions(request),
                        target.model, target.effort, guard=request.get("guard"), hook=_hook_for(request))
     if provider.api == "openai-responses" and provider.endpoint:
         argv += _provider_options(provider, launch)
@@ -154,38 +187,25 @@ def _env(request, launch):
     return env
 
 
-def _run(worktree, argv, env):
-    import subprocess
-    try:
-        proc = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL)
-    except OSError as e:
-        sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e.strerror or e))
-        sys.stderr.flush()
-        return 127
-    rc = proc.wait()
-    return 128 - rc if rc < 0 else rc
-
-
 def start(request, launch):
-    return _run(request["worktree"], _argv(request, launch), _env(request, launch))
+    """The codex run of a start, recorded as the backend records a session (the raw stream on stdout, events.jsonl live);
+    SIGTERM reaches codex. A role session writes nothing into its worktree, so it gets no skill links."""
+    bc = _backend()
+    argv = _argv(request, launch)
+    if request.get("guard") is None:
+        bc._skill_links(request["worktree"], request.get("plugin") or bc.PLUGIN)
+    return bc._run(request["worktree"], request["state_dir"], argv, _env(request, launch), True)
 
 
 def resume(request, launch):
-    return _run(request["worktree"], _argv(request, launch, resume=True), _env(request, launch))
+    return _backend()._run(request["worktree"], request["state_dir"], _argv(request, launch, resume=True),
+                           _env(request, launch), False)
 
 
 def events(state_dir):
-    """The session's events, translated from its raw log (session.jsonl) with the backend's reader."""
-    bc = _backend()
-    reader = bc._Reader(None, None)
-    out = []
-    try:
-        with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
-            for line in f:
-                out.extend(reader.feed(line))
-    except OSError:
-        return []
-    return out
+    """The session's events, translated in memory from its raw log (session.jsonl) by the backend's reader, the reader the
+    live recorder of start and resume writes with. No file is written."""
+    return _backend().events(state_dir, write=False)
 
 
 def result(state_dir):
@@ -204,6 +224,8 @@ def result(state_dir):
             out["outcome"] = "success"
         elif res.get("subtype"):
             out["outcome"] = "error"
+    elif _exit_code(state_dir) is not None:   # the session ended (session.rc) with no result event: a cutoff
+        out["outcome"] = "cutoff"
     usage = _last_usage(state_dir)
     if usage is not None:
         inp, cached = usage.get("input_tokens"), usage.get("cached_input_tokens")

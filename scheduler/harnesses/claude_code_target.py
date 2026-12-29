@@ -82,36 +82,55 @@ def _argv_env(request, launch, resume=False):
     return argv, env
 
 
-def _run(worktree, argv, env):
-    import subprocess
+def _run(request, argv, env, fresh):
+    """Runs claude in the request's worktree with its raw stream recorded as the backend records a session: the stream on
+    this process's stdout, events.jsonl written as it runs with the profile source a rebuild uses. SIGTERM reaches the CLI,
+    which then ends. Returns its exit code."""
+    import signal, subprocess, threading
+    bc = _backend()
+    state_dir = request["state_dir"]
+    base = bc._end_cut_line(state_dir, bc._out_base())
+    fd, evf = bc._open_events(state_dir, fresh, base)
     try:
-        proc = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL)
+        proc = subprocess.Popen(argv, cwd=request["worktree"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except OSError as e:
         sys.stderr.write("harness.py: cannot run %s: %s\n" % (argv[0], e.strerror or e))
         sys.stderr.flush()
+        evf.close()
+        os.close(fd)
         return 127
+
+    def fwd(signum, frame):
+        try:
+            proc.send_signal(signum)
+        except OSError:
+            pass
+    old = signal.signal(signal.SIGTERM, fwd)
+    th = threading.Thread(target=bc._record_stream,
+                          args=(proc.stdout, evf, bc._paths(state_dir)[2], base, sys.stdout.buffer,
+                                bc._start_profile_source(state_dir)), daemon=True)
+    th.start()
     rc = proc.wait()
+    th.join(5)   # a background task that kept the pipe open must not hold the session
+    signal.signal(signal.SIGTERM, old)
+    os.close(fd)
     return 128 - rc if rc < 0 else rc
 
 
 def start(request, launch):
     argv, env = _argv_env(request, launch)
-    return _run(request["worktree"], argv, env)
+    return _run(request, argv, env, True)
 
 
 def resume(request, launch):
     argv, env = _argv_env(request, launch, resume=True)
-    return _run(request["worktree"], argv, env)
+    return _run(request, argv, env, False)
 
 
 def events(state_dir):
-    """The session's events, translated from its raw log (session.jsonl) with the backend's translate()."""
-    bc = _backend()
-    try:
-        with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
-            return [e for line in f for e in bc.translate(line.decode("utf-8", "replace"))]
-    except OSError:
-        return []
+    """The session's events, translated in memory from its raw log (session.jsonl) by the backend's reader, the reader the
+    live recorder of start and resume writes with. No file is written."""
+    return _backend().events(state_dir, write=False)
 
 
 def result(state_dir):
@@ -132,6 +151,8 @@ def result(state_dir):
             out["outcome"] = "success"
         elif res.get("subtype"):
             out["outcome"] = "error"
+    elif _exit_code(state_dir) is not None:   # the session ended (session.rc) with no result line: a cutoff
+        out["outcome"] = "cutoff"
     usage = _result_usage(state_dir)
     if usage is not None:
         tokens = {"input": usage.get("input_tokens"), "output": usage.get("output_tokens"),
