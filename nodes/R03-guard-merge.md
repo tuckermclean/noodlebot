@@ -18,6 +18,8 @@ After this node a role can commit a merge from `main` that carries test or spec 
 1. **Git's own merge.** While `MERGE_HEAD` names one commit, the guard computes git's merge of `HEAD` and that commit without touching the index or the work tree (`git merge-tree --write-tree`), and leaves out of the staged paths it judges each path that this merge does not report as conflicted and whose staged mode and content, or absence, equal the merge's. *R03-AC-1, R03-AC-2.*
 2. **Everything else is still judged.** While `MERGE_HEAD` exists, the staged paths are listed with rename detection off, so a removal is never hidden behind a similar added file. The paths that the same command adds, removes or names to commit are judged as today, whatever the index holds for them. *R03-AC-3, R03-AC-4, R03-AC-5.*
 3. **No excuse on doubt.** When `MERGE_HEAD` names more than one commit, or git cannot compute the merge or be read (a failed or timed-out command), no path is excused. A failure here never raises: the guard's entry point allows a command on an internal error. *R03-AC-5.*
+
+   The guard also excuses less where its own checks cannot show an excuse is safe: when the merge has any conflict, a removal of a path that `HEAD` does not hold as every merge base does; when a conflicted path has a `~` (a file git moved aside); when the guard's root is below the top of the repository; and, for the paths the same command handles, when they reach a staged path through a directory, `mv` or `stage`, or cannot be known (all excuses are then dropped). *R03-AC-3, R03-AC-4, R03-AC-5.*
 4. **The guard's header comment** states the rule for a commit during a merge. *R03-AC-1.*
 
 ## Gate
@@ -33,3 +35,6 @@ After this node a role can commit a merge from `main` that carries test or spec 
 - The guard judges the index before the command runs. A command that changes a test file by `git checkout` or `git restore` and commits in the same call is judged on the earlier index, as outside a merge.
 - The excuse covers whatever the merged commit carries, from `main` or any other ref. `git merge` and `git merge --continue` already commit without the guard judging the paths; the guard is a guardrail for cooperative agents, not a sandbox.
 - `git merge-tree --write-tree` needs git 2.38 or later; with an older git no path is excused and the refusal stays as before. A merge made with a strategy option (`-X theirs`) differs from git's plain merge where it chose a side, so those test paths are refused.
+- In a clean merge where the incoming commit renames a test file the branch changed, removing the new name drops the branch's change unjudged: the old name's absence is git's merge and the new name is not in `HEAD`.
+- In a conflicted merge, a clean incoming rename or removal of a test file the branch changed is refused.
+- A command that changes the index in a way the guard does not recognise (for example through `xargs`, `bash -c` or `git update-index`) and commits in the same call is judged on the earlier index.
