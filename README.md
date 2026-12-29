@@ -680,11 +680,11 @@ one path-specific line per problem and exits 1; an unreadable file exits 2. `pyt
 prints a redacted one-line-per-role-and-target view (`--json` for one JSON object): it never holds a credential
 reference, endpoint or header value. A problem line never shows a value of the file.
 
-`scheduler/targets.py convert --policy FILE [--catalog FILE] [--profiles DIR] [--order a,b] [--choices FILE] --out FILE`
+`python3 -I scheduler/targets.py convert --policy FILE [--catalog FILE] [--profiles DIR] [--order a,b] [--choices FILE] --out FILE`
 turns a version 1 or version 2 model policy, the catalog (needed for a version 2 policy) and the profiles (default
 `~/.config/noodlebot/profiles`) into a candidate `inference.json`, written atomically with mode 0600 after it passes
 `check`. The same inputs give the same bytes. It never modifies an input file, and `--out` may not be an input file or
-lie inside the profiles folder.
+`~/.config/noodlebot/oauth-token`, or lie inside the profiles folder.
 
 `--order` is the profile failover order of a version 1 policy. It defaults to `anthropic` alone, so give the order of
 `SCHED_PROFILES` (such as `--order anthropic,deepseek`), or the other profiles are left out. A version 2 policy takes
@@ -709,6 +709,18 @@ Where an input is ambiguous it writes nothing and exits 1 with one
 id), `billing` (pool to rates or `subscription`), `credentials` (pool to a credential reference), `efforts` (pool and
 old to new effort), `roles` (role to a `target` or `rung` binding) and `ladder` (the rungs' target names). A profile's
 `MAX_SESSIONS`, `COOLDOWN`, `SPEND_RESERVE_USD`, `SPEND_UNKNOWN_USD` and `SPEND_LIMIT_USD` become the pool's limits.
+
+The `roles` and `ladder` choices use the candidate's target names: `<pool>-<tier>-<effort>` for a version 1 policy (the
+pool is the profile's name, such as `anthropic-opus-high`) and `<catalog name>-<effort>` for version 2, where the
+catalog name is the model's `name` in the catalog (such as `opus-high`). The effort is the chosen one where `efforts`
+changes it, and a character that a name cannot hold becomes `_`. A `choices.roles.<role>` line lists the target names of
+each rung, the targets in no rung and what the old policy selects for the role; a name longer than 32 characters shows
+as `?` there, and the rule above gives it.
+
+A version 2 policy's metered prices come from the catalog. A rates object in `billing` replaces the catalog's prices for
+every model of that pool, and `convert` prints a note when it does. The catalog's `token_mix` is not carried over,
+because `inference.json` has no field for it; `convert` prints a note when the candidate has a metered target.
+
 The monthly budget file (`~/.config/noodlebot/budget`) is unchanged: it is neither read into the candidate nor written,
 and environment settings such as `USAGE_5H_LIMIT` are not converted.
 

@@ -78,10 +78,12 @@ def same_path(a, b):
 
 
 def refuse_out(out, protect, profiles_dir):
-    """Exit 2 when --out lies inside the profiles folder or is one of the protected input files."""
+    """Exit 2 when --out lies inside the profiles folder, is the oauth-token file or is one of the protected files."""
     out_r, prof_r = real(out), real(profiles_dir)
     if out_r == prof_r or (prof_r != os.sep and out_r.startswith(prof_r + os.sep)):
         raise ConvertError("--out lies inside the profiles folder")
+    if same_path(out, expand_path(OAUTH_FILE)):
+        raise ConvertError("--out is the anthropic profile's oauth-token file")
     for p in protect:
         if p is not None and same_path(out, p):
             raise ConvertError("--out is one of the input files")
@@ -503,6 +505,31 @@ def check_chosen_ladder(ch, targets, impl):
     return ch["ladder"]
 
 
+def target_words(names, targets):
+    """Target names in a question. A codex target still at effort max is renamed by the effort chosen for it."""
+    words = []
+    for name in names:
+        t = targets[name]
+        pending = t["harness"] == "codex" and t["effort"] == "max"
+        words.append(show(name) + (" (its name follows the chosen effort)" if pending else ""))
+    return ", ".join(words) or "none"
+
+
+def rung_words(ladder, targets):
+    return "; ".join("rung %d: %s" % (n, target_words(rung, targets)) for n, rung in enumerate(ladder, 1))
+
+
+def role_question(chosen, old, targets):
+    """What a role's question offers: each rung's targets, the targets in no rung, and what the old policy selects."""
+    text = "a target name or rung (1 to %d); %s" % (len(chosen), rung_words(chosen, targets))
+    others = [name for name in targets if not any(name in rung for rung in chosen)]
+    if others:
+        text += "; in no rung: " + target_words(others, targets)
+    if old:
+        text += "; the old policy selects: " + "; then ".join(target_words(rung, targets) for rung in old)
+    return text
+
+
 def bind_roles(role_ladders, chosen, ch, targets, asks, absent=()):
     roles = {}
     for role in ROLES:
@@ -517,11 +544,11 @@ def bind_roles(role_ladders, chosen, ch, targets, asks, absent=()):
                     raise ConvertError("choices.roles: a rung is not in the ladder")
                 roles[role] = {"rung": b["rung"]}
             continue
-        text = "a target name or rung (1 to %d)" % len(chosen)
+        rl = role_ladders.get(role)
+        text = role_question(chosen, rl, targets)
         if role in absent:
             ask(asks, "roles." + role, text)
             continue
-        rl = role_ladders.get(role)
         if not rl or not all(rl):
             ask(asks, "roles." + role, text)
             continue
@@ -801,6 +828,16 @@ def convert(opts):
     roles = bind_roles(role_ladders, chosen, ch, targets, asks)
     if asks:
         raise Needs(needs_lines(asks))
+    if "token_mix" in parsed and any(isinstance(t["billing"], dict) for t in targets.values()):
+        notes.append("note: the catalog's token_mix, which weighs input and output prices, is not carried over: "
+                     "inference.json has no field for it")
+    # a rates choice is for a whole pool: say where it takes the place of a price the catalog gives
+    for pool in used:
+        rates = plans[pool]["rates"]
+        if rates is not None and any(isinstance(m["cost"], dict) and clean_rates(m["cost"]) != rates
+                                     for m in catalog_models if m["pool"] == pool):
+            notes.append("note: pool %s: the chosen rates replace the catalog's prices for every model of the pool"
+                         % show(pool))
     candidate = {
         "version": VERSION,
         "subscriptions": {pool: plans[pool]["subscription"] for pool in used
