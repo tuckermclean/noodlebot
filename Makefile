@@ -31,8 +31,6 @@ TESTS = \
 	scheduler/scope.test.sh \
 	scheduler/models.test.sh \
 	scheduler/catalog.test.sh \
-	scheduler/targets.test.sh \
-	scheduler/targets-convert.test.sh \
 	scheduler/loop-s23-none.test.sh \
 	scheduler/loop-s23-hold.test.sh \
 	scheduler/loop-s30.test.sh \
@@ -446,7 +444,9 @@ TESTS = \
 	scheduler/loop-d32-deferral.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh \
-	scheduler/loop-s45.test.sh
+	scheduler/loop-s45.test.sh \
+	scheduler/targets.test.sh \
+	scheduler/targets-convert.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)
