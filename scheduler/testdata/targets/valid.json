@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "subscriptions": {
+    "claude": {
+      "service": "claude",
+      "quota": {"source": "claude-code", "credential": {"file": "~/.config/noodlebot/SENTINEL-claude.token"}},
+      "windows": {"five_hour": {"max_utilization": 90}, "weekly": {}}
+    },
+    "openai": {
+      "service": "openai",
+      "quota": {"source": "codex", "credential": {"native": true}},
+      "windows": {"five_hour": {}, "weekly": {"max_utilization": 85}}
+    },
+    "go": {
+      "service": "opencode-go",
+      "quota": {"source": "opencode-go", "credential": {"env": "SENTINEL_GO_QUOTA_KEY"}},
+      "windows": {"rolling": {"max_utilization": 80}, "weekly": {}, "monthly": {"max_utilization": 95}},
+      "models": {
+        "glm": {"ids": ["go/glm-5-anthropic", "glm-5-chat"], "windows": {"monthly": {"max_utilization": 70}}, "monthly_usd_equivalent": 60}
+      }
+    }
+  },
+  "providers": {
+    "claude": {"api": "native", "subscription": "claude", "credential": {"native": true}},
+    "openai": {"api": "native", "subscription": "openai", "credential": {"native": true}},
+    "go-anthropic": {"api": "anthropic-messages", "endpoint": "https://go.example.test/SENTINEL-path/anthropic", "subscription": "go",
+      "credential": {"env": "SENTINEL_GO_KEY"},
+      "headers": [{"name": "x-tenant", "value": "SENTINEL-header-value"}, {"name": "x-session-id", "source": "conversation_id"}]},
+    "go-chat": {"api": "openai-chat", "endpoint": "https://go.example.test/SENTINEL-path/v1", "subscription": "go",
+      "credential": {"file": "~/.config/noodlebot/SENTINEL-go.key"}},
+    "meter": {"api": "openai-responses", "endpoint": "http://meter.example.test/SENTINEL-path/v1",
+      "credential": {"file": "/nonexistent/SENTINEL-meter.key"}}
+  },
+  "pools": {
+    "claude": {"subscription": "claude", "max_sessions": 2},
+    "openai": {"subscription": "openai"},
+    "go": {"subscription": "go", "max_sessions": 3, "quota": {"opt_out": false, "max_utilization": {"rolling": 75}}},
+    "meter": {"max_sessions": 1, "cooldown_seconds": 30, "reserve_usd": 1.5, "unknown_usd": 2, "spend_cap_usd": 25}
+  },
+  "targets": {
+    "claude-haiku": {"harness": "claude-code", "provider": "claude", "model": "claude-haiku-5", "effort": "low", "pool": "claude", "billing": "subscription"},
+    "claude-opus": {"harness": "claude-code", "provider": "claude", "model": "claude-opus-5", "effort": "max", "pool": "claude", "billing": "subscription"},
+    "gpt-medium": {"harness": "codex", "provider": "openai", "model": "gpt-6", "effort": "medium", "pool": "openai", "billing": "subscription"},
+    "go-a": {"harness": "claude-code", "provider": "go-anthropic", "model": "go/glm-5-anthropic", "effort": "high", "pool": "go", "billing": "subscription"},
+    "go-c": {"harness": "codex", "provider": "go-chat", "model": "glm-5-chat", "effort": "xhigh", "pool": "go", "billing": "subscription"},
+    "go-kimi": {"harness": "codex", "provider": "go-chat", "model": "kimi-k3", "effort": "high", "pool": "go", "billing": "subscription"},
+    "meter-x": {"harness": "codex", "provider": "meter", "model": "meter-large", "effort": "high", "pool": "meter",
+      "billing": {"input_usd_per_mtok": 3, "output_usd_per_mtok": 15, "cache_read_usd_per_mtok": 0.3, "cache_write_usd_per_mtok": 3.75}}
+  },
+  "ladder": [
+    ["claude-haiku"],
+    ["go-a", "gpt-medium", "go-c"],
+    ["claude-opus", "meter-x", "go-kimi"],
+    ["claude-opus"]
+  ],
+  "roles": {
+    "orchestrator": {"target": "claude-opus"},
+    "pickup": {"target": "go-a"},
+    "triage": {"rung": 1},
+    "tester": {"rung": 2},
+    "implementer": {"rung": 1},
+    "slice_reviewer": {"rung": 3},
+    "final_reviewer": {"target": "claude-opus"},
+    "difficult": {"rung": 4}
+  }
+}

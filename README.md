@@ -657,6 +657,79 @@ owner fixes the file, the next tick starts the waiting work.
 The router (S31) reads the catalog to choose a model. With a version 2 policy and a valid catalog, the loop starts every
 session on its pick (see Model policy, the routed start); without a version 2 policy a valid catalog changes no session.
 
+## Inference targets
+
+Inference targets are the owner's next configuration for models, subscriptions and pools, in
+`~/.config/noodlebot/inference.json`. Nothing reads `inference.json` until cutover (S52): today's loop keeps
+running on the profile, policy and catalog files, and those files are left as they are.
+
+The file is JSON with the keys `version` (the number 1), `subscriptions`, `providers`, `pools`, `targets`, `ladder`
+and `roles`; no other key is allowed at any level and keys are unique. A *subscription* is a service, its quota source
+and credential reference and its windows (`five_hour`, `rolling`, `weekly`, `monthly`) with optional model identities
+and limits. A *provider* is the API it speaks (`native`, `anthropic-messages`, `openai-chat`, `openai-responses`), its
+endpoint (for a non-native API), its credential reference (`file`, `env`, `native`, `none`) and optional headers. A
+*pool* holds the sessions, cooldown, reserve, unknown and spend cap limits and the subscription it belongs to (none
+when metered); at most one pool belongs to a subscription. A *target* is a harness (`claude-code`, `codex`, `fake`), provider,
+model, effort (`low`, `medium`, `high`, `xhigh`, `max`), pool and billing (`subscription` or prices per million
+tokens); `model_scope` is the subscription's model identity that holds the model. The *ladder* is a non-empty list of
+non-empty rungs of target names, and *roles* binds each of the eight roles (`orchestrator`, `pickup`, `triage`,
+`tester`, `implementer`, `slice_reviewer`, `final_reviewer`, `difficult`) to a fixed `target` or a starting `rung`.
+
+`python3 -I scheduler/targets.py check FILE` prints `OK` and exits 0 for a valid file; for an invalid file it prints
+one path-specific line per problem and exits 1; an unreadable file exits 2. `python3 -I scheduler/targets.py list FILE`
+prints a redacted one-line-per-role-and-target view (`--json` for one JSON object): it never holds a credential
+reference, endpoint or header value. A problem line never shows a value of the file.
+
+`python3 -I scheduler/targets.py convert --policy FILE [--catalog FILE] [--profiles DIR] [--order a,b] [--choices FILE] --out FILE`
+turns a version 1 or version 2 model policy, the catalog (needed for a version 2 policy) and the profiles (default
+`~/.config/noodlebot/profiles`) into a candidate `inference.json`, written atomically with mode 0600 after it passes
+`check`. The same inputs give the same bytes. It never modifies an input file, and `--out` may not be an input file or
+`~/.config/noodlebot/oauth-token`, or lie inside the profiles folder.
+
+`--order` is the profile failover order of a version 1 policy. It defaults to `anthropic` alone, so give the order of
+`SCHED_PROFILES` (such as `--order anthropic,deepseek`), or the other profiles are left out. A version 2 policy takes
+its profiles from the catalog: `convert` refuses `--order` for it (exit 2), and the limit that `SCHED_PROFILES` puts on
+today's starts is not carried over, so every catalog model in a rung's tiers is in the candidate.
+
+A profile with `METERED=1` is metered whatever its `AUTH` is. A profile with a `BASE_URL` keeps that endpoint; billed
+by subscription, it is its own service with no quota source, not a Claude subscription. A metered profile without
+`SPEND_LIMIT_USD` converts to a pool with no spend cap, and `convert` says so (today's capacity selection refuses such a
+profile).
+
+The running loop reads `~/.config/noodlebot/oauth-token` for `AUTH=oauth` and ignores `TOKEN_FILE`, so today such a
+profile uses the same account as `anthropic`; the candidate names `TOKEN_FILE` (and `convert` says so), which makes it a
+subscription of its own: check that the file holds the credential you mean. One account is one subscription with one
+pool, so `convert` exits 2, naming both profiles, when two of them use one account: two codex profiles (there is one
+Codex login), or the same endpoint and credential file, such as two `AUTH=oauth` profiles with one `TOKEN_FILE`. Naming
+the `oauth-token` file in the `credentials` choice is therefore refused when `anthropic` is also converted: drop one of
+the two. What the running loop refuses, such as an unknown `HARNESS` or an `AUTH` key on a codex profile, exits 2.
+
+Where an input is ambiguous it writes nothing and exits 1 with one
+`choices.<path>: ...` line per decision needed, naming the `--choices` file keys: `models` (pool and tier to exact model
+id), `billing` (pool to rates or `subscription`), `credentials` (pool to a credential reference), `efforts` (pool and
+old to new effort), `roles` (role to a `target` or `rung` binding) and `ladder` (the rungs' target names). A profile's
+`MAX_SESSIONS`, `COOLDOWN`, `SPEND_RESERVE_USD`, `SPEND_UNKNOWN_USD` and `SPEND_LIMIT_USD` become the pool's limits.
+
+The `roles` and `ladder` choices use the candidate's target names: `<pool>-<tier>-<effort>` for a version 1 policy (the
+pool is the profile's name, such as `anthropic-opus-high`) and `<catalog name>-<effort>` for version 2, where the
+catalog name is the model's `name` in the catalog (such as `opus-high`). The effort is the chosen one where `efforts`
+changes it, and a character that a name cannot hold becomes `_`. A `choices.roles.<role>` line lists the target names of
+each rung, the targets in no rung and what the old policy selects for the role; a name longer than 32 characters shows
+as `?` there, and the rule above gives it.
+
+A version 2 policy's metered prices come from the catalog. A rates object in `billing` replaces the catalog's prices for
+every model of that pool, and `convert` prints a note when it does. The catalog's `token_mix` is not carried over,
+because `inference.json` has no field for it; `convert` prints a note when the candidate has a metered target.
+
+The monthly budget file (`~/.config/noodlebot/budget`) is unchanged: it is neither read into the candidate nor written,
+and environment settings such as `USAGE_5H_LIMIT` are not converted.
+
+Validate the candidate before activation: run `targets.py check` on it, review `targets.py list` against the owner's
+intent, and test it with the new configuration in a copy or a scratch runtime before switching. Activation and
+rollback are paired: deploy the prior release together with the prior configuration files (the converter leaves them
+untouched), and roll back the release and the configuration files together, never one without the other; nothing reads
+`inference.json` until cutover (S52), so a candidate may be checked and listed now without changing a running loop.
+
 ## Work scope
 
 `SCHED_SCOPE_ISSUES` confines the loop to an allowlist of issues, for example
@@ -787,6 +860,11 @@ deploys it to GitHub Pages when `site/**` changes on `main` (or by hand, with `w
    gist's ID. The workflow writes it to `site/config.json` and fails with a message while it is unset.
 
 The page also takes `?gist=<id>`, which wins over `config.json`.
+
+**`pools.json`** lists the inference pools from the capacity record: each pool's state, reason, reopening time, windows,
+running sessions, spend and five-hour history, the month's metered spend, the last ten sessions and the summary of
+eligible pools. It is written only when two or more pools are recorded; with fewer it is left out, as when there is no
+capacity record. It never holds credentials or keys, endpoints, repository names, unit IDs or local paths.
 
 ## API
 

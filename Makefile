@@ -181,6 +181,7 @@ TESTS = \
 	plugin/hooks/guard-git.test.sh \
 	plugin/hooks/guard-shell.test.sh \
 	plugin/hooks/guard-s33.test.sh \
+	plugin/hooks/guard-merge.test.sh \
 	scheduler/loop.test.sh \
 	scheduler/loop-s07-kinds.test.sh \
 	scheduler/loop-s07-units.test.sh \
@@ -351,6 +352,7 @@ TESTS = \
 	scheduler/harness-s42.test.sh \
 	scheduler/harness-s44.test.sh \
 	scheduler/capacity-s42.test.sh \
+	scheduler/capacity-w08.test.sh \
 	scheduler/loop-s42.test.sh \
 	scheduler/roles.test.sh \
 	scheduler/role-check.test.sh \
@@ -393,6 +395,7 @@ TESTS = \
 	scheduler/site-u05.test.sh \
 	scheduler/site-u07.test.sh \
 	scheduler/site-w07.test.sh \
+	scheduler/site-w08.test.sh \
 	scheduler/nbctl.test.sh \
 	scheduler/feedback.test.sh \
 	scheduler/pickup.test.sh \
@@ -424,6 +427,7 @@ TESTS = \
 	scheduler/runtests-d08.test.sh \
 	scheduler/runtests-d11.test.sh \
 	scheduler/runtests-d16.test.sh \
+	scheduler/runtests-d36.test.sh \
 	scheduler/check-ci-workflow.test.sh \
 	scheduler/scratch-guard.test.sh \
 	scheduler/kill-own.test.sh \
@@ -444,7 +448,9 @@ TESTS = \
 	scheduler/loop-d35.test.sh \
 	container/entrypoint.test.sh \
 	container/container.test.sh \
-	scheduler/loop-s45.test.sh
+	scheduler/loop-s45.test.sh \
+	scheduler/targets.test.sh \
+	scheduler/targets-convert.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)

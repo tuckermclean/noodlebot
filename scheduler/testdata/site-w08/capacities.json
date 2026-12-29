@@ -1,0 +1,18 @@
+{
+ "profiles": {
+  "zed": {
+   "windows": {
+    "five_hour": {"observed": 1795089540, "resetsAt": 1795093200, "status": "allowed", "utilization": 0.4},
+    "seven_day": {"observed": 1795089540, "resetsAt": 1795348800, "status": "allowed", "utilization": 0.2}
+   }
+  },
+  "paid": {
+   "cooldown_until": 1795090500,
+   "settled_usd": 0.6,
+   "unknown_usd": 0.25,
+   "months": {"2026-11": {"settled_usd": 0.6, "unknown_usd": 0.25}},
+   "ended": [{"claim": "/x/u/k1", "time": 1795089500, "reserve": 0.4}]
+  },
+  "codex": {}
+ }
+}

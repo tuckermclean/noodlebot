@@ -1,0 +1,68 @@
+{
+  "models": [
+    {
+      "cost": "subscription",
+      "efforts": [
+        "low",
+        "medium"
+      ],
+      "model": "claude-haiku-test",
+      "name": "small",
+      "pool": "anthropic",
+      "tier": 1
+    },
+    {
+      "cost": "subscription",
+      "efforts": [
+        "medium",
+        "high"
+      ],
+      "model": "gpt-mid-test",
+      "name": "mid",
+      "pool": "codex",
+      "tier": 3
+    },
+    {
+      "cost": {
+        "input_usd_per_mtok": 0.27,
+        "output_usd_per_mtok": 1.1
+      },
+      "efforts": [
+        "medium"
+      ],
+      "model": "meter-test",
+      "name": "paid",
+      "pool": "meter",
+      "tier": 3
+    },
+    {
+      "cost": "subscription",
+      "efforts": [
+        "high",
+        "xhigh"
+      ],
+      "model": "claude-work-test",
+      "name": "worksub",
+      "pool": "work",
+      "tier": 5
+    },
+    {
+      "cost": {
+        "input_usd_per_mtok": 0,
+        "output_usd_per_mtok": 0
+      },
+      "efforts": [
+        "high"
+      ],
+      "model": "local-test",
+      "name": "own",
+      "pool": "local",
+      "tier": 5
+    }
+  ],
+  "token_mix": {
+    "input": 3,
+    "output": 1
+  },
+  "version": 1
+}

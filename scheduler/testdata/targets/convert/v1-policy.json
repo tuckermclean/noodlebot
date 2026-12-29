@@ -1,0 +1,43 @@
+{
+  "final_reviewer": {
+    "effort": "low",
+    "model": "sonnet"
+  },
+  "implementer": {
+    "ladder": [
+      {
+        "effort": "high",
+        "model": "haiku"
+      },
+      {
+        "effort": "medium",
+        "model": "sonnet"
+      },
+      {
+        "effort": "max",
+        "model": "opus"
+      }
+    ]
+  },
+  "orchestrator": {
+    "effort": "xhigh",
+    "model": "sonnet"
+  },
+  "pickup": {
+    "effort": "medium",
+    "model": "haiku"
+  },
+  "slice_reviewer": {
+    "effort": "max",
+    "model": "haiku"
+  },
+  "tester": {
+    "effort": "medium",
+    "model": "opus"
+  },
+  "triage": {
+    "effort": "low",
+    "model": "haiku"
+  },
+  "version": 1
+}

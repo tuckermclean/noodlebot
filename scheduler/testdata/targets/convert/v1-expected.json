@@ -1,0 +1,140 @@
+{
+  "ladder": [
+    [
+      "anthropic-haiku-high"
+    ],
+    [
+      "anthropic-sonnet-medium"
+    ],
+    [
+      "anthropic-opus-max"
+    ]
+  ],
+  "pools": {
+    "anthropic": {
+      "subscription": "anthropic"
+    }
+  },
+  "providers": {
+    "anthropic": {
+      "api": "native",
+      "credential": {
+        "native": true
+      },
+      "subscription": "anthropic"
+    }
+  },
+  "roles": {
+    "difficult": {
+      "rung": 3
+    },
+    "final_reviewer": {
+      "target": "anthropic-sonnet-low"
+    },
+    "implementer": {
+      "rung": 1
+    },
+    "orchestrator": {
+      "target": "anthropic-sonnet-xhigh"
+    },
+    "pickup": {
+      "target": "anthropic-haiku-medium"
+    },
+    "slice_reviewer": {
+      "target": "anthropic-haiku-max"
+    },
+    "tester": {
+      "target": "anthropic-opus-medium"
+    },
+    "triage": {
+      "target": "anthropic-haiku-low"
+    }
+  },
+  "subscriptions": {
+    "anthropic": {
+      "quota": {
+        "source": "claude-code"
+      },
+      "service": "claude",
+      "windows": {
+        "five_hour": {},
+        "weekly": {}
+      }
+    }
+  },
+  "targets": {
+    "anthropic-haiku-high": {
+      "billing": "subscription",
+      "effort": "high",
+      "harness": "claude-code",
+      "model": "claude-haiku-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-haiku-low": {
+      "billing": "subscription",
+      "effort": "low",
+      "harness": "claude-code",
+      "model": "claude-haiku-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-haiku-max": {
+      "billing": "subscription",
+      "effort": "max",
+      "harness": "claude-code",
+      "model": "claude-haiku-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-haiku-medium": {
+      "billing": "subscription",
+      "effort": "medium",
+      "harness": "claude-code",
+      "model": "claude-haiku-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-opus-max": {
+      "billing": "subscription",
+      "effort": "max",
+      "harness": "claude-code",
+      "model": "claude-opus-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-opus-medium": {
+      "billing": "subscription",
+      "effort": "medium",
+      "harness": "claude-code",
+      "model": "claude-opus-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-sonnet-low": {
+      "billing": "subscription",
+      "effort": "low",
+      "harness": "claude-code",
+      "model": "claude-sonnet-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-sonnet-medium": {
+      "billing": "subscription",
+      "effort": "medium",
+      "harness": "claude-code",
+      "model": "claude-sonnet-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    },
+    "anthropic-sonnet-xhigh": {
+      "billing": "subscription",
+      "effort": "xhigh",
+      "harness": "claude-code",
+      "model": "claude-sonnet-test",
+      "pool": "anthropic",
+      "provider": "anthropic"
+    }
+  },
+  "version": 1
+}

@@ -9,12 +9,18 @@ Writes to --out (replacing its contents), as sorted-key JSON without spaces:
   activity.json             the last 100 status-log events, the triage issues, the deploy record
   stats.json                the public repositories' role-run counters per local day, the last 90 days (W07); only
                             when a public ledger has a line (scheduler/site-stats-schema.json names its keys and types)
+  pools.json                each recorded inference pool's state, reason, reopening time, windows, running sessions,
+                            spend and five-hour history, the month's metered spend, the last ten sessions and the
+                            summary (W08); only when two or more pools are recorded and state/capacities.json exists
+                            (scheduler/site-pools-schema.json names its keys and types)
 scheduler/site-schema.json names every key and type. Fields are chosen by name, never dumped; every
 string read from a file goes through text() (local paths and token-shaped strings removed), then the
 length cuts apply. A pr-open node has merge_ready and merge_why (report.json's merge record of its PR, its head and
 mergeable from open-prs.tsv, pr/<N>'s session, FAILED and QUESTION.md; null in other states). Node states: ready.py is run over the files the loop cached (never re-implemented),
-a loop's lock is read from /proc/locks as loops.sh does. Session logs, session.stderr, environment
-files, prompts and ~/.config/noodlebot/ (but for the --repos list) are never opened.
+a loop's lock is read from /proc/locks as loops.sh does. site.py itself never opens session logs, session.stderr,
+environment files, prompts or ~/.config/noodlebot/ (but for the --repos list); its pools.json child (capacity.py
+pools, run only when state/capacities.json exists) reads the profile files, the budget file, the credential file a
+profile names, and the session folders' profile, harness, session.pid and session logs under state/.
 Exits 1 when the list is unreadable or --out is unwritable; a repository's own bad files give defaults.
 
   site.py publish --data-root DIR --repos FILE --gist ID [--throttle LINE] [--now EPOCH]
@@ -44,6 +50,7 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -544,6 +551,156 @@ def throttle_file(root, line, now):
             "history": thin(samples)}
 
 
+# ---- the pools file (W08)
+
+def text_all(v):
+    """Every string in a JSON value through text()."""
+    if isinstance(v, str):
+        return text(v)
+    if isinstance(v, list):
+        return [text_all(x) for x in v]
+    if isinstance(v, dict):
+        return {k: text_all(x) for k, x in v.items()}
+    return v
+
+
+def pool_history(usage, name, now):
+    """A pool's five-hour samples from usage.json profiles.<name>.samples5h, filtered as throttle_file does for a
+    profile's current five_hour window and thinned; [] when it has no current window."""
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None  # noqa: E731
+    profs = usage.get("profiles")
+    prof = profs.get(name) if isinstance(profs, dict) else None
+    if not isinstance(prof, dict):
+        return []
+    wins = prof.get("windows")
+    five = wins.get("five_hour") if isinstance(wins, dict) else None
+    reset = num(five.get("resetsAt")) if isinstance(five, dict) else None
+    if reset is None or reset <= now or not isinstance(prof.get("samples5h"), list):
+        return []
+    samples = []
+    for s in prof["samples5h"]:
+        if isinstance(s, list) and len(s) >= 3 and num(s[0]) is not None and num(s[1]) is not None and \
+                s[2] == reset and s[0] < reset and s[0] <= now:
+            samples.append({"t": int(s[0]), "u": s[1]})
+    return thin(samples)
+
+
+def usage_json(root):
+    try:
+        with open(os.path.join(root, "state", "usage.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def session_value(path):
+    """A session folder's one-word file, stripped: "" when the path is no regular file (never opened, so a FIFO
+    cannot block), None when it holds 4000 characters or more."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return ""
+    except OSError:
+        return ""
+    s = read(path, 4000) or ""
+    return s.strip() if len(s) < 4000 else None
+
+
+def recent_sessions(root, repos, harnesses):
+    """At most ten unit sessions (pool, harness, kind, started), newest first, over every listed repository's
+    state/<name>/{node,issue,pr,adopt}/* folders (role subfolders excluded), with no repository, unit or path.
+    A session whose profile file is not a profile name of at most 64 characters is left out; a harness file that
+    names no harness gives the pool's harness."""
+    import capacity  # here: only needed once capacity.py pools has answered
+    kinds = (("node", "node"), ("issue", "triage"), ("pr", "update"), ("adopt", "adopt"))
+    found = []
+    for repo in repos:
+        name = repo.split("/")[1]
+        for folder, kind in kinds:
+            base = os.path.join(root, "state", name, folder)
+            try:
+                units = sorted(os.listdir(base))
+            except OSError:
+                continue
+            for uid in units:
+                d = os.path.join(base, uid)
+                if not os.path.isdir(d):
+                    continue
+                started = None
+                for n in ("profile", "starts", "session.pid", "session.jsonl"):
+                    try:
+                        started = int(os.stat(os.path.join(d, n)).st_mtime)
+                        break
+                    except OSError:
+                        continue
+                if started is None:
+                    continue
+                p = session_value(os.path.join(d, "profile"))
+                if p is None or (p and (len(p) > 64 or not capacity.NAME.match(p))):
+                    continue
+                pool = p or "anthropic"
+                h = session_value(os.path.join(d, "harness"))
+                named = h if h in harness.BACKENDS else harnesses.get(pool)
+                found.append(((-started, pool, named or "", kind, d),
+                              {"pool": pool, "harness": named, "kind": kind, "started": started}))
+    found.sort(key=lambda e: e[0])
+    return [e[1] for e in found[:10]]
+
+
+def pick(d, *keys):
+    """d's named keys (null for one it lacks): a field is chosen by name, never dumped (W08-AC-6)."""
+    return {k: d.get(k) for k in keys}
+
+
+def pool_fields(p, usage, now):
+    """One pool of pools.json: the pools command's fields by name at each level (site-pools-schema.json's keys), and
+    the pool's five-hour history."""
+    spend = p.get("spend")
+    return dict(pick(p, "name", "harness", "state", "reason", "reopens", "running", "max_sessions"),
+                windows=[pick(w, "name", "utilization", "resets_at", "status") for w in p.get("windows") or []],
+                spend=None if spend is None else pick(spend, "settled_usd", "unknown_usd", "reserved_usd", "limit_usd"),
+                history=pool_history(usage, p.get("name"), now))
+
+
+def pools_file(root, repos, now):
+    """The pools.json document (W08-AC-3, -4), or None when state/capacities.json is absent, the capacity.py pools
+    call fails (one log line) or the record holds fewer than two pools."""
+    if not os.path.exists(os.path.join(root, "state", "capacities.json")):
+        return None
+    cmd = [sys.executable, "-I", os.path.join(HERE, "capacity.py"), "--now", str(now), "pools"]
+    env = dict(os.environ)
+    env["NOODLEBOT_DATA"] = root
+    # the weekly pace hold on as loop.sh's select has it: USAGE_7D_PACE unset or empty means 1 (W08-AC-1, -4)
+    env["USAGE_7D_PACE"] = env.get("USAGE_7D_PACE") or "1"
+    try:
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            log("pools.json: capacity.py pools failed (exit %d)" % r.returncode)
+            return None
+        data = json.loads(r.stdout)
+        pools = data["pools"]
+        if not isinstance(pools, list):
+            raise ValueError("pools")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+        log("pools.json: capacity.py pools: %s: %s" % (type(e).__name__, text(str(e))))
+        return None
+    if len(pools) < 2:
+        return None
+    usage = usage_json(root)
+    harnesses = {p.get("name"): p.get("harness") for p in pools if isinstance(p, dict)}
+    out_pools = [pool_fields(p, usage, now) for p in pools]
+    month = None   # the month's metered spend and budget, only when a pool is metered (W08 Contract)
+    if data.get("month") is not None and any(p.get("spend") is not None for p in pools):
+        month = pick(data["month"], "month", "spend_usd", "budget_usd")
+    reopens = [p.get("reopens") for p in pools
+               if p.get("state") in ("soft_hold", "hard_hold") and isinstance(p.get("reopens"), int)
+               and not isinstance(p.get("reopens"), bool)]
+    return text_all({"pools": out_pools, "month": month,
+                     "recent": recent_sessions(root, repos, harnesses),
+                     "summary": {"open": [p.get("name") for p in pools if p.get("state") == "eligible"],
+                                 "reopens": min(reopens) if reopens else None}})
+
+
 # ---- the activity file
 
 def tail_lines(path, n):
@@ -759,6 +916,12 @@ def build(a):
             files["stats.json"] = counters
     except Exception as e:  # noqa: BLE001 - a bad ledger gives no stats.json; the other files are built as before
         log("stats.json: %s: %s" % (type(e).__name__, e))
+    try:
+        pools = pools_file(root, repos, a.now if a.now is not None else time.time())
+        if pools is not None:
+            files["pools.json"] = jdump(pools)
+    except Exception as e:  # noqa: BLE001 - a bad capacity record gives no pools.json; the other files are built as before
+        log("pools.json: %s: %s" % (type(e).__name__, e))
     write_out(a.out, files)
     return files
 
