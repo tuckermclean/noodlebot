@@ -450,6 +450,9 @@ TESTS = \
 	scheduler/loop-s45.test.sh \
 	scheduler/targets.test.sh \
 	scheduler/targets-convert.test.sh \
+	scheduler/harness-s50.test.sh \
+	scheduler/harness-s50b.test.sh \
+	scheduler/harness-s50c.test.sh \
 	scheduler/site-w10.test.sh
 
 test:
