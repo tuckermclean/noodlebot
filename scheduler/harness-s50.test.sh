@@ -565,5 +565,11 @@ for name, make, sid in (("claude-code", endpoint_claude, "sess-s50"), ("codex", 
     check("S50-AC-2 %s refuses a resume with only the api changed" % name, lambda: api_only(make, sid))
     check("S50-AC-2 %s refuses a resume whose endpoint is no longer verified" % name,
           lambda: no_longer_verified(make, sid))
+def guard_only():
+    for make, sid, role, other in ((claude, "sess-s50", "tester", "implementer"), (codex, CODEX_SID, "reviewer", "tester")):
+        guarded_resume(make, sid, {"guard": role, "agent": role}, [("guard only", {"guard": other})])
+
+
+check("S50-AC-2 a resume changing only the guard, with the same agent, is refused", guard_only)
 sys.exit(1 if fails else 0)
 PY
