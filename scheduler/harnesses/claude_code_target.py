@@ -74,8 +74,11 @@ def _argv_env(request, launch, resume=False):
     argv = bc.target_argv(request["prompt"], request.get("system_prompt") or "", request.get("plugin") or "",
                           conversation_id=None if resume else launch["conversation_id"], resume=sid,
                           model=target.model, effort=target.effort, role=role)
-    env = bc.target_env(provider.api, provider.endpoint, provider.credential, target.model, role=role,
-                        headers=provider.headers, conversation_id=launch["conversation_id"])
+    try:
+        env = bc.target_env(provider.api, provider.endpoint, provider.credential, target.model, role=role,
+                            headers=provider.headers, conversation_id=launch["conversation_id"])
+    except bc.ProfileError:   # its message names the credential's path, which TargetError must not
+        raise TargetError("unavailable", "the provider credential is not available") from None
     return argv, env
 
 

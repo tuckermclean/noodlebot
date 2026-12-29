@@ -291,6 +291,9 @@ def _target_identity_ok(launch, request):
     for key in ("model", "effort", "pool", "subscription"):
         if launch.get(key) != getattr(target, key):
             return False
+    for key in ("kind", "guard", "agent"):   # the guard pinned on start: dropping or changing it would lift it
+        if launch.get(key) != request.get(key):
+            return False
     if route.get("name") != target.provider or route.get("api") != provider.api \
             or route.get("endpoint") != provider.endpoint or route.get("subscription") != provider.subscription:
         return False
