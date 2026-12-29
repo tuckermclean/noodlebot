@@ -318,8 +318,8 @@ no `agy` or `antigravity*` file under `~/.local/bin`, `/usr/local/bin`, `/usr/bi
 signing in is not authorized for this unattended run.
 
 - CLI version: none (not installed). Unattended invocation mode: not established. Hook firing: not established.
-  Denial result: not established. Allowed-write control: not run. Failed-hook control: not run. No write was attempted
-  and no filesystem change was made.
+  Denial result: not established. Read/allowed-write control: not run. Failed-hook control: not run. No write was
+  attempted, and no before/after worktree state was recorded because no control ran.
 - The reported fail-open on a hook crash (a hook that lets an action through when it crashes, from issue #440) is
   unverified.
 - Eligibility decision: Antigravity is not eligible for production; no guarded capability, role or kind is advertised;
