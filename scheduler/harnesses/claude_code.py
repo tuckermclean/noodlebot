@@ -1563,3 +1563,58 @@ def dispatches(state_dir):
     except OSError:
         return []
     return [_dispatch_object(rec) for rec in recs]
+
+
+# --- S50: the target environment, used by harnesses/claude_code_target.py. target_env stays in this file, with the
+# credential reader it calls, because it names Claude Code's own variables (CLAUDE_CODE_OAUTH_TOKEN,
+# CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS), which agnostic.test.sh allows only in this file.
+
+def _target_credential(credential):
+    """(kind, value text) of a target provider's credential reference (kind, reference): env/file read here, once, into the
+    child only; native/none give (kind, None). A missing env variable or unreadable file raises ProfileError naming the
+    variable or path, never a value."""
+    try:
+        kind, ref = credential if isinstance(credential, (tuple, list)) and len(credential) == 2 else ("none", None)
+    except TypeError:
+        kind, ref = "none", None
+    if kind == "env":
+        value = os.environ.get(ref)
+        if value is None:
+            raise ProfileError("target credential: environment variable %s is not set" % ref)
+        return kind, value
+    if kind == "file":
+        path = os.path.expanduser(ref)
+        try:
+            with open(path, encoding="utf-8") as f:
+                return kind, f.read().rstrip("\n")
+        except OSError as e:
+            raise ProfileError("target credential: cannot read %s: %s" % (path, e.strerror or e))
+    return kind, None
+
+
+def target_env(api, endpoint, credential, model, role=None, headers=None, conversation_id=None):
+    """S50: the child environment of a target start or resume: PROVIDER_VARS removed; the provider's credential (file/env)
+    as CLAUDE_CODE_OAUTH_TOKEN for a native api or ANTHROPIC_AUTH_TOKEN for an endpoint; a non-native endpoint as
+    ANTHROPIC_BASE_URL with the target's model in the alias variables; required headers through the native session header
+    (nothing injected) or mapped as ANTHROPIC_CUSTOM_HEADERS lines; a role session's NOODLEBOT_ROLE and ROLE_DROPPED. An
+    ANTHROPIC_CUSTOM_HEADERS inherited from this process is dropped: a target session sends only its target's headers."""
+    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_VARS and k != "ANTHROPIC_CUSTOM_HEADERS"}
+    kind, value = _target_credential(credential)
+    if kind in ("file", "env"):
+        env["CLAUDE_CODE_OAUTH_TOKEN" if api == "native" else "ANTHROPIC_AUTH_TOKEN"] = value
+    if api != "native" and endpoint:
+        env["ANTHROPIC_BASE_URL"] = endpoint
+        for k in ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                  "ANTHROPIC_SMALL_FAST_MODEL"):
+            env[k] = model
+    lines = []
+    for h in headers or ():
+        name, value, source = h
+        if name.lower() == "x-claude-code-session-id" and source == "conversation_id":
+            continue   # the CLI sends it itself with the conversation id
+        lines.append("%s: %s" % (name, conversation_id if source == "conversation_id" else value))
+    if lines:
+        env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(lines)
+    if not env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
+        env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
+    return _role_env(env, role)
