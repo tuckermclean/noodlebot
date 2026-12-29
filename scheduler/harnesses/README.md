@@ -277,11 +277,14 @@ session calls the target operations yet; the cutover (S52) moves the loop to the
   claude-code: `<plugin>/hooks/hooks.json` parses, has a PreToolUse command naming `claude_code.py`, and
   `<plugin>/hooks/claude_code.py` exists. codex: the plugin's `hooks/codex.py` exists and `codex features list` reports hooks
   enabled. A guard role also takes a `role_check.py snapshot` into `<state_dir>/snapshot` before its CLI runs. A failure is
-  `TargetError(guard)` and no CLI runs. A codex role keeps its guard role's hook, and its developer instructions are the
+  `TargetError(guard)` and no CLI runs. The request's plugin is resolved once to an absolute real path (a relative one
+  against the harness's own directory), which is both checked and given to the CLI; a guarded launch with an empty plugin
+  is refused. A codex role keeps its guard role's hook, and its developer instructions are the
   agent's definition: the plugin's `agents/<role>.md` for `noodlebot:<role>`, and for a bare guard-role name with no
   `.claude/agents/<name>.md` in the worktree.
 - **Handoff:** `target_handoff(state_dir, worktree)` returns `{"ok": True}`, or raises `TargetError(guard)` when launch.json
-  cannot be read or a guarded launch lacks `guard_installed: true` or `session.rc`. A guard role's
+  cannot be read or a guarded launch lacks `guard_installed: true` or `session.rc`. Each start and resume removes `session.rc` before its
+  CLI runs, so an interrupted run has none. A guard role's
   `role_check.py check --role <guard>` against its snapshot must exit 0; when it fails or cannot run, a missing snapshot
   included, the handoff raises `TargetError(result_check)`. An unguarded session passes.
 - **Headers:** each `provider.headers` entry is (name, value, source). `capabilities()` names the headers the CLI sends itself
@@ -291,15 +294,18 @@ session calls the target operations yet; the cutover (S52) moves the loop to the
   native nor mapped makes `validate` `unavailable`, its reason naming the header only, and `start` refuses without running
   anything.
 - **Events and result:** a start or resume copies the CLI's stream to stdout (`session.jsonl` when the caller redirects it there,
-  as run-session.sh does) and writes `events.jsonl` as the lines arrive, with the backend's own reader. `target_events` translates the raw log in memory with that reader, so deleting
-  `events.jsonl` gives the same events. `target_result` gives `outcome` (`success`, `error`, `limit`, `cutoff` when the session
-  ended with `session.rc` and no result event, or `unknown`), `text`, `exit_code` (from `session.rc`), `session_id` (the start
-  event's), `identity` (launch.json's fields) and `tokens`. A SIGTERM to the harness reaches the CLI, and `session.rc` is then
-  its exit code (143).
+  as run-session.sh does) and writes `events.jsonl` as the lines arrive, with the backend's own reader. After the CLI ends and
+  `session.rc` is written, `events.jsonl` is rebuilt from the raw log with the backend's replay, so it also holds the events
+  that come from `session.stderr` and the exit code, and deleting it gives the same events through `target_events`.
+  `target_result` reads the current attempt's part of the raw log only (from the offset in `target.pos`): `outcome`
+  (`success`; `error`, also for a result marked `is_error`; `limit`, for a failed result or a nonzero exit that names a
+  usage limit; `cutoff` when the attempt ended with `session.rc` and no result; or `unknown`), `text` and `tokens` of that
+  attempt, `exit_code` (from `session.rc`), `session_id` (the start event's) and `identity` (launch.json's fields). A SIGTERM
+  to the harness reaches the CLI, and `session.rc` is then its exit code (143).
 - **Token buckets:** `input`, `output`, `cache_read` and `cache_write`, each disjoint, an int or None; `missing` lists the None
   ones. claude-code: `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens` of the result
   line's usage. codex: `input` is `input_tokens` minus `cached_input_tokens`, `cache_read` is `cached_input_tokens`,
-  `cache_write` is None, and `output` is `output_tokens`, all from the last `turn.completed` usage.
+  `cache_write` is None, and `output` is `output_tokens`, all from the current attempt's last `turn.completed` usage.
 
 ## Across harnesses
 

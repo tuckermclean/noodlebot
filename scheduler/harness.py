@@ -243,6 +243,43 @@ def _read_launch(state_dir):
     return doc
 
 
+def _resolved_plugin(request):
+    """The request with its plugin as one absolute real path, resolved here so that the folder the guard check reads is the
+    folder the CLI loads (the CLI runs in the worktree). An empty plugin stays empty."""
+    plugin = request.get("plugin")
+    return dict(request, plugin=os.path.realpath(plugin)) if plugin else request
+
+
+def _begin_attempt(state_dir):
+    """Before the CLI of a start or resume runs: drop the earlier run's session.rc, so that an interrupted run leaves no
+    exit code to hand off on, and record in target.pos the raw log's size, where this attempt's lines begin."""
+    try:
+        try:
+            os.remove(os.path.join(state_dir, "session.rc"))
+        except FileNotFoundError:
+            pass
+        try:
+            base = os.path.getsize(os.path.join(state_dir, "session.jsonl"))
+        except FileNotFoundError:
+            base = 0
+        with open(os.path.join(state_dir, "target.pos"), "w", encoding="utf-8") as f:
+            f.write("%d\n" % base)
+    except OSError as e:
+        raise TargetError("usage", "the session's state folder cannot be prepared (%s)" % type(e).__name__) from None
+
+
+def _end_attempt(name, state_dir, rc):
+    """After the CLI: session.rc, then the adapter's optional finish(state_dir), which makes the live records what a
+    replay gives. A failure there is logged and survived."""
+    _write_rc(state_dir, rc)
+    finish = getattr(_target_module(name), "finish", None)
+    if callable(finish):
+        try:
+            finish(state_dir)
+        except Exception as e:
+            sys.stderr.write("harness.py: the session's events were not rebuilt: %s\n" % type(e).__name__)
+
+
 def _target_guard_checked(request):
     """Guard installation verified for a guarded launch (kind node or pr, or a guard role); returns whether the launch
     is guarded. Failure raises TargetError(guard) before any CLI runs."""
@@ -254,6 +291,8 @@ def _target_guard_checked(request):
     if guard is not None and guard not in caps["roles"]:
         raise TargetError("invalid", "guard role %s is not supported by the target adapter %s" % (guard, target.harness))
     guarded = kind in ("node", "pr") or guard is not None
+    if guarded and not request.get("plugin"):
+        raise TargetError("guard", "a guarded launch names no plugin")
     if guarded:
         fn = getattr(_target_module(target.harness), "guard_install", None)
         if not callable(fn):
@@ -291,12 +330,14 @@ def target_start(request):
     if not ops["start"]:
         raise TargetError("unsupported_operation", "the target adapter %s has no start operation" % target.harness)
     _target_validated(target, request["provider"])
+    request = _resolved_plugin(request)
     guarded = _target_guard_checked(request)
+    _begin_attempt(request["state_dir"])
     launch = _make_launch(request, guarded)
     _write_launch(request["state_dir"], launch)
     rc = _target_call(target.harness, "start", request, launch)
     rc = 0 if rc is None else int(rc)
-    _write_rc(request["state_dir"], rc)
+    _end_attempt(target.harness, request["state_dir"], rc)
     return rc
 
 
@@ -347,10 +388,12 @@ def target_resume(request):
     if not _target_identity_ok(launch, request):
         raise TargetError("identity", "the resume request differs from the session's launch identity")
     _target_validated(target, request["provider"])
+    request = _resolved_plugin(request)
     _target_guard_checked(request)
+    _begin_attempt(request["state_dir"])
     rc = _target_call(target.harness, "resume", request, launch)
     rc = 0 if rc is None else int(rc)
-    _write_rc(request["state_dir"], rc)
+    _end_attempt(target.harness, request["state_dir"], rc)
     return rc
 
 

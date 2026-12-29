@@ -108,7 +108,7 @@ def _run(request, argv, env, fresh):
     old = signal.signal(signal.SIGTERM, fwd)
     th = threading.Thread(target=bc._record_stream,
                           args=(proc.stdout, evf, bc._paths(state_dir)[2], base, sys.stdout.buffer,
-                                bc._start_profile_source(state_dir)), daemon=True)
+                                bc._event_profile(state_dir)), daemon=True)
     th.start()
     rc = proc.wait()
     th.join(5)   # a background task that kept the pipe open must not hold the session
@@ -133,52 +133,69 @@ def events(state_dir):
     return _backend().events(state_dir, write=False)
 
 
+def _attempt_lines(state_dir):
+    """The raw lines of the current attempt (bytes): session.jsonl from the offset the registry wrote to target.pos (the
+    whole log without one)."""
+    try:
+        with open(os.path.join(state_dir, "target.pos"), encoding="utf-8") as f:
+            base = int(f.read().strip())
+    except (OSError, ValueError):
+        base = 0
+    try:
+        with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
+            f.seek(base)
+            return f.readlines()
+    except OSError:
+        return []
+
+
+def finish(state_dir):
+    """After session.rc is written: events.jsonl rebuilt from the raw log with the backend's replay, so that the live file
+    holds what a replay gives (the events of session.stderr and of the exit code, and the profile tags)."""
+    if os.path.exists(os.path.join(state_dir, "session.jsonl")):
+        _backend().rebuild(state_dir)
+
+
 def result(state_dir):
-    """The session's normalized result and token evidence (S50-AC-3 completes the outcome and tokens)."""
+    """The session's normalized result and token evidence, from the current attempt's result line alone: an attempt that
+    wrote none and ended (session.rc) is a cutoff, with no text or tokens of an earlier one."""
     bc = _backend()
     evs = events(state_dir)
     start_event = next((e for e in evs if e.get("type") == "start"), {})
-    out = {"outcome": "unknown", "text": None, "exit_code": None, "session_id": start_event.get("session"),
+    rc = _exit_code(state_dir)
+    out = {"outcome": "unknown", "text": None, "exit_code": rc, "session_id": start_event.get("session"),
            "identity": _identity(state_dir),
            "tokens": {"input": None, "output": None, "cache_read": None, "cache_write": None},
            "missing": ["input", "output", "cache_read", "cache_write"]}
-    res = next((e for e in reversed(evs) if e.get("type") == "result"), None)
-    if res is not None:
-        out["text"] = res.get("text")
-        if res.get("limit"):
-            out["outcome"] = "limit"
-        elif res.get("subtype") == "success":
-            out["outcome"] = "success"
-        elif res.get("subtype"):
-            out["outcome"] = "error"
-    elif _exit_code(state_dir) is not None:   # the session ended (session.rc) with no result line: a cutoff
-        out["outcome"] = "cutoff"
-    usage = _result_usage(state_dir)
-    if usage is not None:
+    last = None
+    for line in _attempt_lines(state_dir):
+        try:
+            d = json.loads(line.decode("utf-8", "replace"))
+            res = next((e for e in bc.translate(line.decode("utf-8", "replace")) if e.get("type") == "result"), None)
+        except (ValueError, RecursionError):
+            continue
+        if res is not None:
+            last = (d, res)
+    if last is None:
+        if rc is not None:
+            out["outcome"] = "cutoff"
+        return out
+    d, res = last
+    out["text"] = res.get("text")
+    failed = d.get("is_error") is True
+    if res.get("limit") and (failed or rc not in (0, None)):   # an answer may mention a rate limit
+        out["outcome"] = "limit"
+    elif failed:
+        out["outcome"] = "error"
+    elif res.get("subtype"):
+        out["outcome"] = "success" if res["subtype"] == "success" else "error"
+    usage = d.get("usage")
+    if isinstance(usage, dict):
         tokens = {"input": usage.get("input_tokens"), "output": usage.get("output_tokens"),
                   "cache_read": usage.get("cache_read_input_tokens"), "cache_write": usage.get("cache_creation_input_tokens")}
         out["tokens"] = tokens
         out["missing"] = [k for k in ("input", "output", "cache_read", "cache_write") if tokens[k] is None]
-    out["exit_code"] = _exit_code(state_dir)
     return out
-
-
-def _result_usage(state_dir):
-    try:
-        with open(os.path.join(state_dir, "session.jsonl"), encoding="utf-8", errors="replace") as f:
-            last = None
-            for line in f:
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(d, dict) and d.get("type") == "result":
-                    last = d
-    except OSError:
-        return None
-    if not isinstance(last, dict) or not isinstance(last.get("usage"), dict):
-        return None
-    return last["usage"]
 
 
 def _exit_code(state_dir):
