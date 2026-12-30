@@ -32,6 +32,8 @@ when it cannot be (the session or the dispatches cannot be read: nothing is chan
 C07 also records routed role sessions. `launch` persists a unique request launch before route.json is reused; `finish`
 closes that launch with its status and duration. `fill` expands judged requests into one line per launch and includes
 waiting requests and launches that have no judgment. These records use the same locked repository ledger and replay keys.
+A worktree line belongs to a request of the state folder by the producing launch, unit, node or PR it names (bound); any
+other line stays as it is. A judgment that no launch can take is kept as one line of its own, "status": "unlinked".
 """
 import argparse
 import datetime
@@ -255,9 +257,10 @@ def launch_request(q, repo, unit_kind, unit_key):
     print(launch_id)
 
 
-def usage_buckets(q, route_harness):
-    """The four token buckets as the target adapter's usage() reads the launch's log (all of it: each start has a fresh
-    one). The adapter is the one of the folder's harness file, else of the route. {} without an adapter or evidence."""
+def usage_evidence(q, route_harness):
+    """The four token buckets, and the provider's own amount as "provider_usd", as the target adapter's usage() reads the
+    launch's log (all of it: each start has a fresh one). The adapter is the one of the folder's harness file, else of the
+    route. {} without an adapter or evidence."""
     try:
         with open(os.path.join(q, "harness"), encoding="utf-8") as f:
             name = f.read().strip()
@@ -272,7 +275,8 @@ def usage_buckets(q, route_harness):
     evidence, _ = harness_targets._usage_of(name, q, 0, None)
     if evidence is None:
         return {}
-    return {k + "_tokens": evidence["tokens"].get(k) for k in ("input", "output", "cache_read", "cache_write")}
+    return dict({k + "_tokens": evidence["tokens"].get(k) for k in ("input", "output", "cache_read", "cache_write")},
+                provider_usd=evidence.get("provider_usd"))
 
 
 def observed(q):
@@ -334,7 +338,12 @@ def finish_launch(q, status):
             found["wall_s"] = max(0, round(now - started, 3))
         found["status"] = status
         found.update(observed(q))
-        found.update(usage_buckets(q, found.get("harness")))
+        usage = usage_evidence(q, found.get("harness"))
+        # the provider's amount is evidence only: it sets no basis and no cost_usd
+        amount = usage.pop("provider_usd", None)
+        if found.get("billing") is None or isinstance(found["billing"], dict):
+            found["billing"] = dict(found.get("billing") or {}, provider_usd=amount)
+        found.update(usage)
         out = render(lines)
         if out != data:
             replace(path, out)
@@ -397,6 +406,27 @@ def producing_launch(judgment_producer, matching):
     return able[-1] if able else None
 
 
+def bound(o, path, own, elsewhere):
+    """The key of the one request of this state folder that a worktree line is about, or None: the line is another
+    parent's, or more than one request fits. own: per request key, the nodes, PRs and launch IDs it is known by;
+    elsewhere: the launch IDs the ledger has under other requests. Nothing the line or its folder names may disagree with
+    the request, and the producing launch, the unit, the node or the PR it names must agree."""
+    kind, name = os.path.normpath(path).split(os.sep)[-3:-1]
+    nodes = {str(n) for n in (o.get("node"), name if kind == "node" else None) if n}
+    prs = {str(n) for n in (o.get("pr"), name[3:] if kind == "triage" and name.startswith("pr-") else None) if n}
+    says = (o.get("repo"), o.get("parent_session") or o.get("session"), o.get("unit_kind"), o.get("unit_key"))
+    producer = o.get("producing_launch_id") if isinstance(o.get("producing_launch_id"), str) else None
+    fits = []
+    for key, (own_nodes, own_prs, launch_ids) in own.items():
+        if (o["request_id"] != key[4] or any(s and str(s) != str(k) for s, k in zip(says, key))
+                or own_nodes and nodes - own_nodes or own_prs and prs - own_prs
+                or producer in elsewhere and producer not in launch_ids):
+            continue
+        if producer in launch_ids or says[2] and says[3] or nodes & own_nodes or prs & own_prs:
+            fits.append(key)
+    return fits[0] if len(fits) == 1 else None
+
+
 def judged_row(launch, judgment, matching, repo, session):
     """One launch's record under its request's judgment; only the producing launch takes the verdict and findings."""
     row = dict(launch)
@@ -450,16 +480,7 @@ def fill_role_evidence(worktree, state_dir, repo):
     session = session_of(events)
     if session is None:
         return
-    unit_kind, unit_key = None, None
-    for p in paths:
-        parts = os.path.normpath(p).split(os.sep)
-        if "out" in parts:
-            i = len(parts) - 1 - parts[::-1].index("out")
-            if i + 2 < len(parts):
-                unit_kind, unit_key = parts[i + 1], parts[i + 2]
-                break
-    if unit_kind == "triage" and isinstance(unit_key, str) and unit_key.startswith("pr-") and unit_key[3:].isdigit():
-        unit_kind, unit_key = "pr", unit_key[3:]
+    unit_kind, unit_key = os.path.abspath(state_dir).split(os.sep)[-2:]
     launches = launch_rows(state_dir)
     requests = role_requests(state_dir)
     for request, status, result in requests:
@@ -478,7 +499,21 @@ def fill_role_evidence(worktree, state_dir, repo):
         if not any(c07_key(l, repo, session, unit_kind, unit_key) == key for l in launches):
             wait_by_key[key] = (request, status, result)
     # Only the requests this state folder has are this fill's: another parent's line stays as it is and reaches no ledger.
-    own = set(wait_by_key) | {c07_key(l, repo, session, unit_kind, unit_key) for l in launches}
+    own, by_key = {}, {}
+    for launch in launches:
+        by_key.setdefault(c07_key(launch, repo, session, unit_kind, unit_key), []).append(launch)
+    for source in [request for request, _, _ in requests] + launches:
+        key = c07_key(source, repo, session, unit_kind, unit_key)
+        nodes, prs, launch_ids = own.setdefault(key, (set(), set(), set()))
+        nodes.update(str(n) for n in (source.get("node"), key[3] if key[2] == "node" else None) if n)
+        prs.update(str(n) for n in (source.get("pr"), key[3] if key[2] == "pr" else None) if n)
+        launch_ids.update([source["launch_id"]] if source.get("launch_id") else [])
+        if key[2:4] == ("pr", unit_key):
+            try:   # the loop's record of the node an update run is for
+                with open(os.path.join(state_dir, "node"), encoding="utf-8") as f:
+                    nodes.update(f.read().split())
+            except OSError:
+                pass
 
     ledger = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(state_dir))), "role-runs.jsonl")
     fd = os.open(ledger + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
@@ -489,35 +524,48 @@ def fill_role_evidence(worktree, state_dir, repo):
         file_by_key = {}
         file_updates = []
         files = [(path,) + read_file(path) for path in paths]
-        # The latest judgment of each request, and the rows an earlier fill already made for its launches.
-        judgments, earlier = {}, {}
-        for _, _, lines in files:
+        led_data, led = read_file(ledger)
+        elsewhere = {e["obj"]["launch_id"] for e in led if e["obj"] and e["obj"].get("launch_id")
+                     and c07_key(e["obj"], repo, session, unit_kind, unit_key) not in own}
+        claims = {}
+        for path, _, lines in files:
             for e in lines:
                 o = e["obj"]
-                if not o or o.get("kind") != "run" or "request_id" not in o:
-                    continue
-                key = c07_key(o, repo, session, unit_kind, unit_key)
-                if o.get("launch_id"):
+                e["key"] = (bound(o, path, own, elsewhere) if o and o.get("kind") == "run" and "request_id" in o else None)
+                claims.setdefault(e["key"], set()).add(path)
+        # The latest judgment of each request that a launch can take, a later one that none can (loose), and the rows an
+        # earlier fill already made for its launches.
+        judgments, loose, earlier = {}, {}, {}
+        for _, _, lines in files:
+            for e in lines:
+                o, key = e["obj"], e["key"]
+                if key is None or len(claims[key]) > 1:
+                    e["key"] = None   # lines in two folders claim the request: neither is taken
+                elif o.get("launch_id"):
                     earlier[(key, o["launch_id"])] = o
-                elif "session" not in o:
-                    judgments[key] = o
-        waited = []
+                elif "session" not in o or o.get("outcome") is not None:
+                    producer = o.get("producing_launch_id")
+                    # a line an earlier fill found no launch for gets none that started later, unless it names it
+                    if (producer or "session" not in o) and producing_launch(producer, by_key.get(key, [])):
+                        judgments[key] = o
+                        loose.pop(key, None)
+                    else:
+                        loose[key] = o
+        waited = set()
         for path, data, lines in files:
             updated = []
             for e in lines:
-                o = e["obj"]
-                if (not o or o.get("kind") != "run" or "request_id" not in o
-                        or c07_key(o, repo, session, unit_kind, unit_key) not in own):
+                o, key = e["obj"], e["key"]
+                if key is None:
                     updated.append(e)
                     continue
-                key = c07_key(o, repo, session, unit_kind, unit_key)
                 file_by_key.setdefault(key, updated)
-                matching = [l for l in launches if c07_key(l, repo, session, unit_kind, unit_key) == key]
-                if matching:
-                    if o.get("launch_id") and not any(l["launch_id"] == o["launch_id"] for l in matching):
-                        updated.append(e)
-                        archive.append(o)
-                        continue
+                matching = by_key.get(key, [])
+                identity = dict(zip(("repo", "session", "unit_kind", "unit_key", "request_id"), key), parent_session=key[1])
+                if o.get("launch_id") and not any(l["launch_id"] == o["launch_id"] for l in matching):
+                    updated.append(e)
+                    archive.append(o)
+                elif matching:
                     if any((key, l["launch_id"]) in expanded for l in matching):
                         continue   # this request's launches are listed already: a repeat adds nothing
                     judgment = judgments.get(key)
@@ -539,30 +587,20 @@ def fill_role_evidence(worktree, state_dir, repo):
                             row.setdefault("windows", pool_windows(state_dir, launch.get("pool")))
                         archive.append(row)
                         updated.append({"raw": None, "obj": row, "old": None})
-
                         expanded.add((key, launch["launch_id"]))
-                elif "session" in o:
-                    updated.append(e)
-                    archive.append(o)
-                else:
+                    if key in loose:
+                        row = dict(loose[key], **identity, status="unlinked")
+                        archive.append(row)
+                        updated.append({"raw": None, "obj": row, "old": None})
+                elif key not in waited:   # one line per request with no launch: its latest judgment, else its wait
+                    waited.add(key)
                     req, req_status, result = wait_by_key[key]
-                    row = dict(o)
-                    row.update({"repo": req.get("repo") or o.get("repo") or repo,
-                                "session": req.get("parent_session") or session,
-                                "parent_session": req.get("parent_session") or session,
-                                "unit_kind": req.get("unit_kind") or unit_kind,
-                                "unit_key": req.get("unit_key") or unit_key,
-                                "request_id": req.get("request_id", o.get("request_id")),
-                                "status": "waiting" if req_status.startswith("waiting") or not req_status else req_status})
+                    row = dict(loose.get(key, o), **identity)
+                    row["status"] = "waiting" if req_status.startswith("waiting") or not req_status else req_status
                     for k in ("role", "guard", "rung", "node", "pr", "slice", "attempt", "review", "label", "reviewed_work"):
                         if k not in row and req.get(k) is not None:
                             row[k] = req[k]
                     row.pop("attempt", None)
-                    row.pop("outcome", None)
-                    row.pop("findings", None)
-                    if row in waited:
-                        continue
-                    waited.append(row)
                     archive.append(row)
                     updated.append({"raw": None, "obj": row, "old": None})
             file_updates.append((path, data, updated))
@@ -618,7 +656,9 @@ def fill_role_evidence(worktree, state_dir, repo):
             cancelled = result.get("outcome") == "stopped" or status == "stopped"
             violated = result.get("reason", "").startswith("role violation:")
             for row in rows:
-                launch = launch_by_key.get(key, {}).get(row.get("launch_id"), {})
+                launch = launch_by_key.get(key, {}).get(row.get("launch_id"))
+                if launch is None:
+                    continue   # its launch record is gone: the row is all that is left of it
                 current_status = launch.get("status") or row.get("status") or "unrecorded"
                 is_final = final is not None and row.get("launch_id") == final.get("launch_id")
                 is_closing = closing is not None and row.get("launch_id") == closing.get("launch_id")
@@ -671,39 +711,30 @@ def fill_role_evidence(worktree, state_dir, repo):
                 row["outcome"] = "violation"
             archive.append(row)
 
-        led_data, led = read_file(ledger)
-        keys = {}
-        request_lines = {}
+        # The line without a launch of a request whose judgment a launch has taken since goes: a request has one verdict.
+        settled = {c07_key(row, repo, session, unit_kind, unit_key) for row in archive if row.get("launch_id")
+                   and row.get("outcome") not in (None, "unrecorded", "cancelled", "violation")} - set(loose)
+        keys, kept = {}, []
         for e in led:
             o = e["obj"]
-            if not o:
-                continue
-            if o.get("launch_id"):
-                keys[c07_key(o, repo, session, unit_kind, unit_key) + (o.get("launch_id"),)] = e
-            elif "request_id" in o:
-                request_lines[c07_key(o, repo, session, unit_kind, unit_key) + (None,)] = e
+            if o and (o.get("launch_id") or "request_id" in o):
+                key = c07_key(o, repo, session, unit_kind, unit_key)
+                if not o.get("launch_id") and o.get("outcome") is not None and key in settled:
+                    continue
+                keys[key + (o.get("launch_id"),)] = e
+            kept.append(e)
         new = []
         for row in archive:
             key = c07_key(row, repo, session, unit_kind, unit_key) + (row.get("launch_id"),)
-            if row.get("launch_id"):
-                prior = keys.get(key)
-                if prior is None:
-                    keys[key] = {"raw": None, "obj": dict(row), "old": None}
-                    new.append(keys[key])
-                else:
-                    merged = merged_row(prior["obj"], row)
-                    if merged != prior["obj"]:
-                        prior["raw"], prior["obj"] = None, merged
+            prior = keys.get(key)
+            if prior is None:
+                keys[key] = {"raw": None, "obj": dict(row), "old": None}
+                new.append(keys[key])
             else:
-                prior = request_lines.get(key)
-                if prior is None:
-                    request_lines[key] = {"obj": row}
-                    new.append({"raw": None, "obj": dict(row), "old": None})
-                elif prior["obj"] != row:
-                    at = led.index(prior)
-                    led[at] = {"raw": None, "obj": dict(row), "old": None}
-                    request_lines[key] = led[at]
-        out = render(led + new)
+                merged = merged_row(prior["obj"], row)
+                if merged != prior["obj"]:
+                    prior["raw"], prior["obj"] = None, merged
+        out = render(kept + new)
         if out != led_data:
             replace(ledger, out)
     finally:

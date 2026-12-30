@@ -38,8 +38,6 @@ TESTS = \
 	scheduler/loop-s33.test.sh \
 	scheduler/loop-s33-resume.test.sh \
 	scheduler/loop-s33-end.test.sh \
-	scheduler/role-runs-c07.test.sh \
-	scheduler/loop-c07.test.sh \
 	scheduler/loop-s33-limits.test.sh \
 	scheduler/loop-s36.test.sh \
 	scheduler/loop-s36-end.test.sh \
@@ -466,7 +464,10 @@ TESTS = \
 	scheduler/readme-t12.test.sh \
 	scheduler/api-p05.test.sh \
 	scheduler/role-runs-c07-evidence.test.sh \
-	scheduler/role-runs-c07-gaps.test.sh
+	scheduler/role-runs-c07-gaps.test.sh \
+	scheduler/role-runs-c07.test.sh \
+	scheduler/loop-c07.test.sh \
+	scheduler/role-runs-c07-resume.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)

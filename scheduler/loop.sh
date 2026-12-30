@@ -2261,7 +2261,7 @@ unit_kind() {
 role_env() {
 	rl=()
 	[ "$route_on" = 1 ] && [ -e "$1/route.json" ] || return 0
-	case $2 in node | followup | update | feedback | adopt) rl=(NOODLEBOT_STATE="$1" NOODLEBOT_FORGE_REPO="$repo" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
+	case $2 in node | followup | update | feedback) rl=(NOODLEBOT_STATE="$1" NOODLEBOT_FORGE_REPO="$repo" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
 }
 # router_call <router.py arguments>: one router.py call under the loop's runtime root: its stdout in rt_out, its status returned. Its stderr
 # lines go to the status log as capacity()'s do (each line once, and again after $quiet_s seconds).
@@ -2592,8 +2592,9 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 	fi
 	local launch_note prompt
 	prompt=$(cat "$q/prompt.md" 2>/dev/null)
-	# C07: a prompt too long for one argument never reaches run-session.sh, so it is no start; the spawn below fails the same way, into session.stderr
-	if env true "$prompt" >/dev/null 2>&1; then
+	# C07: a missing or non-executable run-session.sh, or a prompt too long for one argument, is never entered, so it is no start; the spawn below
+	# fails the same way, into session.stderr
+	if [ -f "$here/run-session.sh" ] && [ -x "$here/run-session.sh" ] && env true "$prompt" >/dev/null 2>&1; then
 		launch_note=$(python3 -I "$here/role_runs.py" launch "$q" --repo "$repo" --unit-kind "${u%%/*}" --unit-key "${u#*/}" 2>&1) ||
 			say "${saw:+$saw; }$(task_name "$d"): role request $n: launch evidence could not be recorded${launch_note:+ ($launch_note)}"
 	fi
@@ -2892,11 +2893,11 @@ role_stop() {
 # throttle, the disk hold) or the routed starts are off (route_on). A request that has a result is done.
 role_tick() {
 	local rf q d id p live wt
-	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json "$state"/adopt/*/roles/*/request.json; do
+	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json; do
 		[ -e "$rf" ] || continue
 		q=${rf%/request.json} d=${q%/roles/*} id=${d##*/}
 		[ -e "$q/result.json" ] && continue
-		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; */adopt) wt=$wtroot/adopt-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
+		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
 		[ -z "${role_pending[$q]:-}" ] || { role_handoff "$q" "$wt"; continue; }
 		live=0 p=$(cat "$d/session.pid" 2>/dev/null)
 		[ -n "$p" ] && alive "$p" "$id" && live=1
@@ -2914,7 +2915,6 @@ role_tick() {
 		case ${d%/*} in
 		*/node) role_serve "$q" "$d" "node/$id" "$wt" ;;
 		*/pr) role_serve "$q" "$d" "pr/$id" "$wt" ;;
-		*/adopt) role_serve "$q" "$d" "adopt/$id" "$wt" ;;
 		esac
 	done
 }
