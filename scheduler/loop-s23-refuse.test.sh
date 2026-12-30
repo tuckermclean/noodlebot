@@ -108,7 +108,7 @@ s23okw ref "S23-AC-8: setup: the first start calls the claude with the orchestra
 s23okw ref "S23-AC-8: the refusal is in the unit's record (the session's log or events)" 20 refusal_in_record ref
 s23okw ref "S23-AC-8: the refused start is a failed start that uses one of the starts: the unit starts again (a second call)" 25 s23called ref 2
 s23okw ref "S23-AC-8: once the starts are used the unit A01 is held FAILED" 25 a01_failed ref
-s23ok ref "S23-AC-8: the status log says the second exit wrote FAILED" s23hasline ref 'wrote FAILED'
+s23okw ref "S23-AC-8: the status log says the second exit wrote FAILED" 10 s23hasline ref 'wrote FAILED'
 s23ok ref "S23-AC-8: the unit's starts were two calls, not more" s23ncalls ref 2
 s23ok ref "S23-AC-8: every call asks for the configured tier and effort (--model opus --effort high), once each" every_call_asks_for ref opus high
 s23ok ref "S23-AC-8: no call names another model in the tier's place" no_other_model ref

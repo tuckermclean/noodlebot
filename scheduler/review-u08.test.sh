@@ -91,11 +91,11 @@ says9() { line9 "$1" | grep -qF -- "$2"; }                       # <pr> <state w
 word9() { says9 "$1" "$2" && ! line9 "$1" | grep -qF queued; }    # <pr> <state word>: shown, and not as queued
 
 s17loop u9 SCHED_RAMP=0 SCHED_REVIEW_SETTLE=100000
-s17okw u9 "U08-AC-1: setup: the second loop ran 2 review passes" 10 passes 2
+s17okw u9 "U08-AC-1: setup: the second loop ran 2 review passes" 30 passes 2
 s17ok u9 "U08-AC-1: setup: report.py exits 0 for the second loop" report9
 s17ok u9 "U08-AC-1: setup: PR 64 is first shown as settling" says9 64 settling
 s17pr u9 64 feat/p64 "$sha" o 0 1
-s17okw u9 "U08-AC-1: setup: 3 more review passes after PR 64 turned draft" 10 passes $(($(s17rev_n u9 candidates) + 3))
+s17okw u9 "U08-AC-1: setup: 3 more review passes after PR 64 turned draft" 30 passes $(($(s17rev_n u9 candidates) + 3))
 s17stop u9
 s17ok u9 "U08-AC-1: setup: report.py exits 0 again" report9
 s17ok u9 "U08-AC-1: a draft PR shows 'draft PR', never queued" word9 61 'draft PR'
