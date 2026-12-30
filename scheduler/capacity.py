@@ -5,6 +5,7 @@
   capacity.py [--now EPOCH] release --profile P --claim KEY
   capacity.py [--now EPOCH] settle --profile P --claim KEY --basis reported|unknown|none [--cost USD]
                             [--earlier-cost USD] [--earlier-unknown N]
+  capacity.py [--now EPOCH] settle-target --state-dir DIR --claim KEY
   capacity.py [--now EPOCH] hold --profile P --kind cooldown|balance [--until EPOCH]
   capacity.py [--now EPOCH] provider --profile P [--cap USD] [--balance USD]
   capacity.py [--now EPOCH] refresh --profile P
@@ -61,6 +62,18 @@ pool, its spend against its limit. The refusals are view's, as select judges the
 spend against MONTHLY_USD when the budget file is readable. It takes no lock, claim or reservation, writes nothing (not the
 ledger, its marker, the lock or the state folder), makes no provider call and reads the Codex quota from its cache only.
 A ledger that is missing, lost or corrupt gives "pools": [].
+
+C06 (C06-AC-2, C06-AC-3): settle-target settles a target session's attempts, one billing record each from
+harness.target_billing of DIR (its launch.json and target.attempts), into the pool each attempt names, once each. A
+target-priced attempt adds its USD to the pool's settled_usd and to the UTC month's (--now). An unknown metered attempt
+adds its unknown_usd to unknown_usd and to the month's, and the claim's reservation is kept as exposure in ended. A
+subscription attempt is charged nothing and records the pool's windows observed at --now (observation) with
+allowance_delta "unavailable". The records are the pool's settled_attempts, keyed by attempt id: an id already there adds
+nothing (a repeat, a resume, a later month). The claim KEY is released; it is kept as ended only when a new attempt is
+unknown. DIR's billing.jsonl is rewritten from the ledger's records. settle-target exits 1 and records nothing without
+launch.json or attempts, or when the ledger is unreadable or not writable; when billing.jsonl cannot be written it exits 1
+after recording the ledger, and the next call rewrites it. observation gives a pool's windows not yet reset at now: []
+when there are none (unavailable).
 """
 import argparse
 import fcntl
@@ -329,6 +342,9 @@ def values(en):
                                            or number(m.get("settled_usd")) is None
                                            or number(m.get("unknown_usd")) is None for k, m in months.items()):
         raise ValueError("months")
+    settled = en.get("settled_attempts", {})   # C06-AC-2: the attempts settled into this pool, {attempt id: its record}
+    if not isinstance(settled, dict) or any(not isinstance(rec, dict) for rec in settled.values()):
+        raise ValueError("settled_attempts")
     hold = en.get("balance_hold", False)
     if not isinstance(hold, bool):
         raise ValueError("balance_hold")
@@ -420,6 +436,15 @@ def monthly(led, now, key=None):
         reserved += sum(cl["reserve"] for k, cl in v["claims"].items() if k != key)
         reserved += sum(e["reserve"] for e in v["ended"] if month_of(e["time"]) == month)
     return month, settled, unknown, reserved, settled + unknown + reserved
+
+
+def observation(led, pool, now):
+    """The observed windows of a pool that have not reset at now (C06-AC-3): [{"window", "utilization", "observed" (epoch or
+    None), "resetsAt"}] in the record's order; a window whose resetsAt is not after now is left out. [] (unavailable) when
+    the pool has no record or none of its windows is unexpired."""
+    en = led["profiles"].get(pool) or {}
+    return [{"window": n, "utilization": w["utilization"], "observed": w.get("observed"), "resetsAt": w["resetsAt"]}
+            for n, w in values(en)["windows"].items() if w["resetsAt"] > now]
 
 
 def load(state):
@@ -681,25 +706,47 @@ def codex_holds(state):
 
 
 def quota_facts(c):
-    """The shared Codex observation's freshness and normalized five-hour window for one Codex profile."""
+    """The shared Codex observation for one Codex profile (T12): the first retained window whose reset is ahead, five-hour
+    before seven-day, else the first past one, each with its own read time and reset. missing when no usable window is
+    retained; expired when its reset has passed or its
+    read is over 120 seconds old; stale when over 60 seconds; current otherwise. The status refuses nothing by itself:
+    reserve_held decides the five-hour reserve, whatever the read's age."""
     if not isinstance(c.quota, dict):
         return {"status": "missing", "age_seconds": None, "window": None, "error": None}
-    windows = c.quota.get("windows")
-    five = windows.get("five_hour") if isinstance(windows, dict) else None
-    observed = number(c.quota.get("observed"))
-    if not isinstance(five, dict) or observed is None:
-        return {"status": "missing", "age_seconds": None, "window": None, "error": c.quota.get("error")}
+    windows = c.quota.get("windows") if isinstance(c.quota.get("windows"), dict) else {}
+    error = c.quota.get("error")
+    names = [k for k in ("five_hour", "seven_day") if isinstance(windows.get(k), dict)]
+    name = next((k for k in names if (number(windows[k].get("resetsAt")) or 0) > c.now), names[0] if names else None)
+    window = windows.get(name) if name else None
+    observed = number(window.get("observed")) if window else None
+    reset = number(window.get("resetsAt")) if window else None
+    used = number(window.get("utilization")) if window else None
+    if observed is None or reset is None or used is None:
+        return {"status": "missing", "age_seconds": None, "window": None, "error": error}
     age = c.now - observed
-    reset = number(five.get("resetsAt"))
-    if age < 0 or age > 120 or reset is None or reset <= c.now:
+    if age < 0 or age > 120 or reset <= c.now:
         status = "expired"
     elif age > 60:
         status = "stale"
     else:
         status = "current"
     return {"status": status, "age_seconds": max(0, int(age)), "observed": observed,
-            "resetsAt": reset, "utilization": number(five.get("utilization")),
-            "window": five, "error": c.quota.get("error")}
+            "resetsAt": reset, "utilization": used, "window": name, "error": error}
+
+
+def window_states(wins, now):
+    """What the capacity output says of each Codex window without a reading ahead of its reset (T12): expired, with its
+    read age and no percentage, or not reported. With no window at all the reading is missing, which select says."""
+    out = []
+    for key, label in (("five_hour", "five-hour"), ("seven_day", "seven-day")) if wins else ():
+        w = wins.get(key)
+        if w is None:
+            out.append("%s window not reported" % label)
+        elif (number(w.get("resetsAt")) or 0) <= now:
+            observed = number(w.get("observed"))
+            age = "" if observed is None else ", read %ds ago" % max(0, int(now - observed))
+            out.append("%s window expired (reset passed%s)" % (label, age))
+    return out
 
 
 def cooldown_text(until):
@@ -717,20 +764,20 @@ def reserve_text(used, limit):
     return "Codex five-hour quota %.0f%% used reaches reserve %.0f%%" % (used * 100, limit * 100)
 
 
+def reserve_held(c, quota):
+    """Whether the retained five-hour reading holds the throttle's reserve (T12-AC-3): its reset is ahead and its use is
+    at the limit, whatever the read's age. A missing or five-hour-less reading holds nothing, and so does SCHED_THROTTLE=0."""
+    return bool(quota) and bool(c.quota_gate) and quota.get("window") == "five_hour" and quota["resetsAt"] > c.now \
+        and quota["utilization"] >= c.lim5
+
+
 def codex_refusals(name, c, quota):
     reasons = []
     until = c.codex.get(name)   # S27's provider rejection holds through its reset.
     if until is not None and until > c.now:
         reasons.append(usage_limit_text(until))
-    if quota and c.quota_gate:
-        if quota["status"] == "missing":
-            reasons.append("Codex quota reading missing; no usable five-hour headroom")
-        elif quota["status"] == "expired":
-            detail = "reset passed" if quota.get("resetsAt") is not None and quota["resetsAt"] <= c.now \
-                else "read is over 120 seconds old"
-            reasons.append("Codex quota reading expired (%s)" % detail)
-        elif quota["utilization"] is not None and quota["utilization"] >= c.lim5:
-            reasons.append(reserve_text(quota["utilization"], c.lim5))
+    if reserve_held(c, quota):   # T12: a missing, stale or expired reading refuses nothing; only the reserve holds
+        reasons.append(reserve_text(quota["utilization"], c.lim5))
     return reasons
 
 
@@ -835,7 +882,7 @@ def view(name, c, key=None, priority=False, candidate=None):
               "max_sessions": s["max"] if s else None, "metered": metered, "settled_usd": v["settled_usd"],
               "reserved_usd": reserved, "unknown_usd": v["unknown_usd"], "exposure_usd": expo,
               "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
-              "quota_reading": {k: value for k, value in quota.items() if k != "window"},
+              "quota_reading": dict(quota),
               "quota_applies": codex, "quota_gate": c.quota_gate, "quota_limit": c.lim5,
               "quota_context": quota_context if codex else None,
               "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
@@ -888,7 +935,10 @@ def select(a, c, writable, state):
         if codex and quota["status"] != "current":
             age = " (read %ds ago)" % quota["age_seconds"] if quota["age_seconds"] is not None else ""
             detail = "" if quota["error"] is None else "; refresh %s" % quota["error"]
-            say("capacity: %s: Codex quota reading %s%s%s" % (name, quota["status"], age, detail))
+            unavailable = "; unavailable, it holds nothing" if quota["status"] == "missing" else ""
+            say("capacity: %s: Codex quota reading %s%s%s%s" % (name, quota["status"], age, detail, unavailable))
+        for text in window_states(fields["windows"], c.now) if codex else ():
+            say("capacity: %s: %s" % (name, text))
         lacks = lacks_roles(name) if a.kind in ROLE_KINDS else None   # S28: a role-dispatching kind needs roles
         if lacks:
             say("capacity: %s: harness %s lacks roles" % (name, lacks))
@@ -963,12 +1013,12 @@ def revalidate(c):
     c.now = c.fixed_now if c.fixed_now is not None else time.time()
     c.readings = usage.readings(c.state, c.now, c.quota_context) if usage is not None else {}
     c.codex = codex_holds(c.state)
-    if c.quota_locked:
+    if usage is not None:   # the committed observation, whether or not the quota lock was taken (T12-AC-3)
         try:
             c.quota = usage.read_codex_quota(c.state)
         except Exception:
             c.quota = None
-            say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
+            say("capacity: Codex quota observation cannot be read; the reading is unavailable")
 
 
 def cooldown_of(name):
@@ -1012,6 +1062,119 @@ def settle(en, a, c):
     mon = en.setdefault("months", {}).setdefault(month_of(c.now), {"settled_usd": 0.0, "unknown_usd": 0.0})
     mon["settled_usd"] += spent
     mon["unknown_usd"] += unk
+
+
+def target_records(folder_):
+    """harness.target_billing(folder_): one billing record per attempt of a target session, in order (C06-AC-2). Only
+    settle-target reads them, so harness.py is imported here, and the module's other commands run without it."""
+    import harness
+    return harness.target_billing(folder_)
+
+
+def write_lines(path, lines):
+    """path replaced atomically by lines: a temporary file beside it, then os.replace (C06-AC-2)."""
+    fd, tmp = tempfile.mkstemp(prefix="billing.", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def settle_target(state, folder_, key, now):
+    """settle-target (C06-AC-1 and -2, the ledger side): the target session in folder_ settles each of its attempts into the
+    pool the attempt names, once, and into the UTC month of now. Exit 0 when recorded; 1 with nothing recorded without a
+    launch.json or attempts, or when the ledger is unreadable or cannot be written; 1 also when billing.jsonl cannot be
+    written, after the ledger is recorded (the next call rewrites it). Per attempt, in order: a target-priced
+    attempt adds its usd to settled_usd and to the month's; an unknown metered attempt adds its unknown_usd to unknown_usd
+    and to the month's, and the claim's reservation is kept in ended; a subscription attempt is charged nothing and keeps
+    the pool's windows observed at now, with allowance_delta "unavailable". Each record is the attempt's billing record
+    plus "time", kept under the attempt's id in the pool's settled_attempts: an id already there adds nothing. The claim
+    is popped once per pool and kept as ended only when one of that pool's new attempts is unknown. Then folder_'s
+    billing.jsonl is rewritten from the ledger's records of its attempts, which repairs a write that was lost. The records
+    are read and billing.jsonl is written while the ledger lock is held, so two calls cannot leave an older list in place.
+    settle-target is called only after the session's CLI has ended and before the next claim under the same key."""
+    if not folder_ or not key:
+        say("capacity: settle-target needs a state folder and a claim key; nothing is recorded")
+        return 1
+    folder_ = folder(folder_)
+    if not os.path.isfile(os.path.join(folder_, "launch.json")):
+        say("capacity: settle-target: %s has no launch.json; nothing is recorded" % folder_)
+        return 1
+    try:
+        os.makedirs(state, exist_ok=True)
+    except OSError:
+        pass   # the lock below then fails, and nothing is recorded
+    fd = lock(state)
+    if fd is None:
+        say("capacity: settle-target: capacities.json cannot be locked; nothing is recorded")
+        return 1
+    try:
+        led, writable, acct = accounting(state, fd)
+        if not writable:
+            say("capacity: settle-target: capacities.json %s; nothing is recorded" % acct)
+            return 1
+        recs = target_records(folder_)   # under the lock (C06-AC-2): read with the ledger, then billing.jsonl below
+        if not recs:
+            say("capacity: settle-target: %s has no target attempts; nothing is recorded" % folder_)
+            return 1
+        if any(not isinstance(r.get("pool"), str) or not r["pool"] for r in recs):
+            say("capacity: settle-target: an attempt of %s names no pool; nothing is recorded" % folder_)
+            return 1
+        where = {att: name for name, en in led["profiles"].items() for att in en.get("settled_attempts", {})}
+        touched = {}   # pool -> whether one of its new attempts is unknown
+        for r in recs:
+            pool = r["pool"]
+            touched.setdefault(pool, False)
+            if r["attempt"] in where:
+                continue   # settled already: a repeat, a resume's earlier attempt or a later month (C06-AC-2)
+            en = led["profiles"].setdefault(pool, {})
+            v = values(en)
+            rec = dict(r, time=now)
+            if r.get("billing") == "subscription":
+                rec["allowance_delta"] = "unavailable"
+                rec["windows"] = {w["window"]: {k: w[k] for k in ("utilization", "observed", "resetsAt")}
+                                  for w in observation(led, pool, now)}
+            else:
+                mon = en.setdefault("months", {}).setdefault(month_of(now), {"settled_usd": 0.0, "unknown_usd": 0.0})
+                if r.get("basis") == "target-priced" and r.get("usd") is not None:
+                    en["settled_usd"] = v["settled_usd"] + float(r["usd"])
+                    mon["settled_usd"] += float(r["usd"])
+                else:
+                    en["unknown_usd"] = v["unknown_usd"] + float(r["unknown_usd"])
+                    mon["unknown_usd"] += float(r["unknown_usd"])
+                    touched[pool] = True
+            en.setdefault("settled_attempts", {})[r["attempt"]] = rec
+            where[r["attempt"]] = pool
+        for pool, unknown in touched.items():
+            en = led["profiles"].get(pool, {})   # a pool with no record holds no claim
+            claim = en.get("claims", {}).pop(key, None)
+            if claim is not None and unknown:
+                en.setdefault("ended", []).append({"claim": key, "time": now, "reserve": claim["reserve"]})
+        try:
+            write(state, led)
+        except OSError as e:
+            say("capacity: settle-target: capacities.json cannot be written (%s)" % (e.strerror or e))
+            return 1
+        lines, seen = [], set()
+        for r in recs:
+            if r["attempt"] not in seen:
+                seen.add(r["attempt"])
+                rec = led["profiles"][where[r["attempt"]]]["settled_attempts"][r["attempt"]]
+                lines.append(json.dumps(rec, sort_keys=True) + "\n")
+        path = os.path.join(folder_, "billing.jsonl")
+        try:
+            write_lines(path, lines)
+        except OSError as e:
+            say("capacity: settle-target: %s cannot be written (%s)" % (path, e.strerror or e))
+            return 1
+    finally:
+        os.close(fd)
+    return 0
 
 
 def change(a, c, writable, state):
@@ -1065,13 +1228,12 @@ def run(a, now, state, fixed_now=None):
     quota_gate = os.environ.get("SCHED_THROTTLE", "1") == "1"
     quota = None
     quota_fd = None
-    quota_locked = False
     if codex_profiles and usage is not None:
         if a.command == "select":
             try:
                 usage.refresh_codex_quota(state, fixed_now)
             except Exception:
-                say("capacity: Codex quota refresh or cache failed; no usable five-hour headroom")
+                say("capacity: Codex quota refresh or cache failed; the reading is unavailable")
     # A selecting process takes the per-login quota lock before the shared ledger lock.
     # Refresh has finished above, outside the ledger lock; holding both here prevents a
     # quota publication from crossing the final claim. Other ledger commands never take
@@ -1079,9 +1241,8 @@ def run(a, now, state, fixed_now=None):
     if a.command == "select" and codex_profiles and quota_gate and usage is not None:
         try:
             quota_fd = usage.codex_quota_lock(state)
-            quota_locked = True
         except Exception:
-            say("capacity: Codex quota lock failed; no usable five-hour headroom")
+            say("capacity: Codex quota lock failed; the committed reading is used")
     fd = lock(state)
     try:
         # Re-read the clock and S27 events after waiting for the ledger lock. The quota app-server
@@ -1092,11 +1253,11 @@ def run(a, now, state, fixed_now=None):
         codex = codex_holds(state)
         if codex_profiles and usage is not None:
             try:
-                if a.command == "select" and quota_gate and not quota_locked:
-                    raise OSError("quota lock unavailable")
-                quota = usage.read_codex_quota(state)   # atomic committed cache read; never waits for the app server
+                # The atomic committed cache read: it never waits for the app server, and a failed quota lock
+                # still uses it (T12-AC-3).
+                quota = usage.read_codex_quota(state)
             except Exception:
-                say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
+                say("capacity: Codex quota observation cannot be read; the reading is unavailable")
         led, writable, acct = accounting(state, fd)
         c = types.SimpleNamespace(
             now=decision_now, state=state, led=led, acct=acct, readings=readings, codex=codex, gap=start_gap(),
@@ -1104,7 +1265,7 @@ def run(a, now, state, fixed_now=None):
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
             pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err,
             quota=quota, quota_gate=quota_gate,
-            quota_context=quota_context, quota_locked=quota_locked, fixed_now=fixed_now,
+            quota_context=quota_context, fixed_now=fixed_now,
             ledger_fd=fd)
         if a.command == "select":
             return select(a, c, writable, state), 0
@@ -1131,16 +1292,14 @@ def ends_of(c, fields):
     if until is not None and until > c.now:
         ends[usage_limit_text(until)] = int(until)
     quota = quota_facts(c) if fields["quota_applies"] else {}
-    if quota and c.quota_gate and quota["status"] in ("current", "stale") and quota["utilization"] is not None \
-            and quota["utilization"] >= c.lim5:
+    if reserve_held(c, quota):
         ends[reserve_text(quota["utilization"], c.lim5)] = int(quota["resetsAt"])
     return ends
 
 
 def reopens_of(c, fields, why):
     """When a refused pool reopens (W08 Contract): the latest end among its refusals, or None when it has none, or when
-    one of them has no end (a balance hold, a budget, the session cap, the credential or the settings, a quota with no
-    reading)."""
+    one of them has no end (a balance hold, a budget, the session cap, the credential or the settings)."""
     ends = ends_of(c, fields)
     if not why or any(r not in ends for r in why):
         return None
@@ -1248,6 +1407,10 @@ def main():
                    help="the reported cost in USD of the session's earlier attempts (a resumed session's), spent too")
     t.add_argument("--earlier-unknown", type=count_arg, default=0,
                    help="how many earlier attempts had no authoritative cost: each is charged as unknown")
+    st = sub.add_parser("settle-target",
+                        help="a target session's attempts settled into their pool and UTC month, each once (C06)")
+    st.add_argument("--state-dir", required=True, help="the session's state folder: its launch.json and target.attempts")
+    st.add_argument("--claim", required=True, help="the claim's key: the unit folder")
     h = sub.add_parser("hold", help="a provider-error cooldown, or a balance hold")
     h.add_argument("--profile", required=True)
     h.add_argument("--kind", required=True, choices=("cooldown", "balance"))
@@ -1266,6 +1429,8 @@ def main():
         if a.command == "pools":
             print(json.dumps(pools(os.path.join(data, "state"), now), sort_keys=True))
             return 0
+        if a.command == "settle-target":
+            return settle_target(os.path.join(data, "state"), a.state_dir, a.claim, now)
         out, rc = run(a, now, os.path.join(data, "state"), fixed_now=a.now)
     except Exception as e:   # the reason on stderr and exit 1: a crash starts nothing, as a refusal does
         print("capacity.py: %s" % e, file=sys.stderr)

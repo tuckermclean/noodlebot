@@ -122,6 +122,12 @@ the candidate before activation and can roll back using the paired prior release
 Runtime records from earlier releases remain readable. The shared monthly budget remains in
 `~/.config/noodlebot/budget` and uses UTC months.
 
+The blended price of a metered target weighs its input and output rates by the owner's `token_mix`, an optional
+top-level object of `inference.json`: `{"input": n, "output": n}`, finite non-negative numbers, not both 0, and
+`{"input": 3, "output": 1}` when absent. The price is the input rate times `input / (input + output)` plus the output
+rate times `output / (input + output)`. Cache rates are not part of it. An offline, read-only command shows the token
+mix observed in recorded usage beside the configured one, so the owner can set it.
+
 For a fixed binding, capacity unavailability waits on that target. For a ladder binding, selection
 is confined to the current rung. Among candidates admitted by capability, freshness, capacity and spend,
 the router prefers subscriptions with usable allowance, least used first, then metered targets by

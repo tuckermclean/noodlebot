@@ -41,9 +41,11 @@ def claim_publication(event):
     check(f"AC-2 publication fixture prepared the {event} contender",
           picked(seed) and prepared)
     reason = "expired" if event == "expiry" else "usage limit"
-    check(f"AC-2/S45-AC-3 claim publication refuses {event} after ledger preparation",
-          picked(seed) and prepared and status == 0 and selected.startswith("none:")
-          and reason in selected and contender not in world.claims()
+    lapsed = event == "expiry"   # an expired reading refuses nothing (T12)
+    check(f"AC-2/S45-AC-3 claim publication {'admits' if lapsed else 'refuses'} {event} after ledger preparation",
+          picked(seed) and prepared and status == 0
+          and (selected == "codex" and contender in world.claims() if lapsed
+               else selected.startswith("none:") and reason in selected and contender not in world.claims())
           and world.claim("seed") in world.claims())
 
 

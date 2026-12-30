@@ -51,10 +51,12 @@ def final_claim(event):
         selected, status = capacity.run(args, now, str(world.state))
     reason = "expired" if event == "expiry" else "usage limit"
     boundary = "after the second snapshot" if event != "role rejection" else "before the loop records a cooldown"
-    check(f"AC-2/S45-AC-3 final claim refuses {event} {boundary}",
-          picked(seeded) and (event == "role rejection" or crossed)
-          and status == 0 and selected.startswith("none:") and reason in selected
-          and contender not in world.claims() and world.claim("seed") in world.claims())
+    lapsed = event == "expiry"   # an expired reading refuses nothing (T12)
+    check(f"AC-2/S45-AC-3 final claim {'admits' if lapsed else 'refuses'} {event} {boundary}",
+          picked(seeded) and (event == "role rejection" or crossed) and status == 0
+          and (selected == "codex" and contender in world.claims() if lapsed
+               else selected.startswith("none:") and reason in selected and contender not in world.claims())
+          and world.claim("seed") in world.claims())
 
 
 def missing_usage_helper():

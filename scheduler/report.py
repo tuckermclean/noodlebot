@@ -660,7 +660,126 @@ def cost_turns(d, evs=None):
     return (cost, turns) if found else None
 
 
+def turns_of(d, evs=None):
+    """The turns summed over the results of the session in state directory d that give a whole count, or None when none does
+    (C06-AC-3: a target session's line gives its turns, whatever its cost)."""
+    turns, found = 0, False
+    for e in (harness.events(d, write=False) if evs is None else evs):
+        if e.get("type") == "result" and whole(e.get("turns")):
+            turns, found = turns + e["turns"], True
+    return turns if found else None
+
+
+def billing_docs(state_dir):
+    """The records of a target session's billing.jsonl, in file order: [] without the file. A line that is no object is
+    skipped (capacity.py settle-target writes the file whole, one record per settled attempt)."""
+    out = []
+    try:
+        with open(os.path.join(state_dir, "billing.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(d, dict):
+                    out.append(d)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def priced_record(r):
+    """Whether a billing record is target-priced: its basis, and the usd amount (a decimal string) it gives."""
+    return isinstance(r, dict) and r.get("basis") == "target-priced" and isinstance(r.get("usd"), str)
+
+
+def pool_observation(state_dir, pool, t):
+    """capacity.observation of the pool in the capacity ledger of <state-dir>/../../../ at t: the windows not yet reset,
+    [] when there are none or the ledger cannot be read. capacity.py is imported here, for a subscription target only."""
+    if not isinstance(pool, str) or not pool:
+        return []
+    try:
+        import capacity
+        led, _ = capacity.load(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(state_dir)))))
+        return capacity.observation(led, pool, t)
+    except Exception:
+        return []
+
+
+def windows_text(state_dir, launch, t):
+    """"shared pool windows: <window> <pct>% (observed <age> ago), ..." for a subscription target session at t (C06-AC-3):
+    the windows of the newest billing.jsonl record that has any (observed when that attempt settled), else the capacity
+    ledger's observation of the session's pool. A window with no observed time reads "(observation age unknown)"; with no
+    window left that has not reset, "shared pool windows unavailable"."""
+    windows = None
+    for d in reversed(billing_docs(state_dir)):
+        w = d.get("windows")
+        if isinstance(w, dict) and w:
+            windows = [dict(v, window=n) for n, v in w.items() if isinstance(v, dict)]
+            break
+    if windows is None:
+        windows = pool_observation(state_dir, launch.get("pool"), t)
+    parts = []
+    for w in windows:
+        u, r, o = w.get("utilization"), w.get("resetsAt"), w.get("observed")
+        if not (num(u) and num(r) and r > t):
+            continue
+        age = read_ago(w, t)[len(", read "):] if num(o) else None   # read_ago's age: "2h ago"
+        parts.append("%s %.0f%% (%s)" % (w.get("window"), u * 100,
+                                          "observed %s" % age if age else "observation age unknown"))
+    return "shared pool windows: " + ", ".join(parts) if parts else "shared pool windows unavailable"
+
+
+def billing_text(state_dir, t=None):
+    """The one line of a target session's billing (C06-AC-3), or None for a historical folder (its launch.json has no
+    billing key, and its report stays as it was). Metered: "target <name>: $<usd> target-priced", the sum of its priced
+    attempts, with ", <k> attempt(s) unknown (<reason>)" when some are not priced; with none priced, "target <name>: spend
+    unknown (<reason>)". Subscription: "target <name>: subscription; <the shared pool windows>; per-run allowance change
+    unavailable". t is the epoch (the report's clock when None). The billing records come from harness.target_billing;
+    a failure is a spend unknown."""
+    launch = harness.target_launch(state_dir)
+    if launch is None:
+        return None
+    t = now().timestamp() if t is None else t
+    name = harness.target_label(launch)
+    if launch["billing"] == "subscription":
+        return "target %s: subscription; %s; per-run allowance change unavailable" % (
+            name, windows_text(state_dir, launch, t))
+    try:
+        recs = harness.target_billing(state_dir)
+    except Exception:
+        recs = None
+    if not recs:
+        return "target %s: spend unknown (%s)" % (name, "the attempts cannot be read" if recs is None
+                                                  else "no attempt is recorded")
+    priced = [r for r in recs if priced_record(r)]
+    unknown = [r for r in recs if not priced_record(r)]
+    reasons = []
+    for r in unknown:
+        why = r.get("reason") or "no reason given"
+        if why not in reasons:
+            reasons.append(why)
+    why = "; ".join(reasons)
+    if not priced:
+        return "target %s: spend unknown (%s)" % (name, why)
+    from decimal import Decimal, ROUND_HALF_UP   # lazy: only a target session's line sums amounts
+    try:
+        total = sum((Decimal(r["usd"]) for r in priced), Decimal(0))
+        places = min(4, max(2, -total.normalize().as_tuple().exponent))   # the record's own decimals, two to four
+        usd = format(total.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP), "f")
+    except (ArithmeticError, TypeError, ValueError):
+        return "target %s: spend unknown (the priced amounts cannot be read)" % name
+    text = "target %s: $%s target-priced" % (name, usd)
+    if unknown:
+        text += ", %d attempt(s) unknown (%s)" % (len(unknown), why)
+    return text
+
+
 def cost_text(d, evs=None):
+    bt = billing_text(d)   # C06-AC-3: a target session's billing line, then its turns when they are known
+    if bt is not None:
+        ts = turns_of(d, evs)
+        return bt + ("" if ts is None else ", %d turns" % ts)
     ct = cost_turns(d, evs)
     return "no cost yet" if ct is None else "$%.2f, %d turns" % ct
 
@@ -887,35 +1006,31 @@ def status_usage_window(label, w, t, claude):
 
 
 def quota_status(r, t):
-    """The display-time freshness and hold reason for a retained Codex quota observation."""
+    """The display-time freshness of a retained Codex quota observation (T12), and the reason it holds a start, if any:
+    (status, age in seconds, reason), or None for a profile that is not Codex. The status is that of the window the
+    reading is taken from (capacity.py's quota_facts). The reason is the five-hour reserve only, while that window's reset
+    is ahead, whatever the read's age (capacity.py's reserve_held); a missing, stale or expired reading gives no reason."""
     if not r.get("quota_applies"):
         return None
     facts = r.get("quota_reading")
-    if not isinstance(facts, dict):
-        return "missing", None, "Codex quota reading missing; no usable five-hour headroom"
-    observed, reset, used = facts.get("observed"), facts.get("resetsAt"), facts.get("utilization")
     numeric = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-    if not numeric(observed) or not numeric(reset) or not numeric(used):
-        return "missing", None, "Codex quota reading missing; no usable five-hour headroom"
+    if not isinstance(facts, dict) or not all(numeric(facts.get(k)) for k in ("observed", "resetsAt", "utilization")):
+        return "missing", None, None
+    observed, reset, used = facts["observed"], facts["resetsAt"], facts["utilization"]
     age = t - observed
     if age < 0 or age > 120 or reset <= t:
-        detail = "reset passed" if reset <= t else "read is over 120 seconds old"
         status = "expired"
     elif age > 60:
-        status, detail = "stale", None
+        status = "stale"
     else:
-        status, detail = "current", None
+        status = "current"
     limit = r.get("quota_limit", 0.90)
     if not numeric(limit):
         limit = 0.90
-    if status == "missing":
-        reason = "Codex quota reading missing; no usable five-hour headroom"
-    elif status == "expired":
-        reason = "Codex quota reading expired (%s)" % detail
-    elif used >= limit:
+    reason = None
+    # A record written before T12 kept only a five-hour reading, so its missing "window" is five_hour.
+    if facts.get("window", "five_hour") == "five_hour" and reset > t and used >= limit:
         reason = "Codex five-hour quota %.0f%% used reaches reserve %.0f%%" % (used * 100, limit * 100)
-    else:
-        reason = None
     return status, max(0, int(age)), reason
 
 
@@ -979,14 +1094,22 @@ def profile_text(r, t, name=None):
     """One profile's facts from its capacity record r at time t (T06-AC-8, T06-AC-13): its windows with each reading's age;
     eligible, or ineligible with its reasons (profile_reasons); running/max; and, when metered, its spend against the
     admission budget and the provider's own cap or balance, labelled apart. A Claude pool's missing or past window says
-    "no current reading" with its history instead (S57-AC-3)."""
+    "no current reading" with its history instead (S57-AC-3). A Codex window with no retained reading says
+    "not reported" beside the windows that have one (T12-AC-1); a retained one that the newest read omits shows its
+    percentage and age; a Codex window past its reset says "expired", with no
+    percentage presented as current headroom (T12-AC-2)."""
     parts = []
     wins = r.get("windows") or {}
     claude = name is not None and is_claude_pool(name, r)
+    codex = bool(r.get("quota_applies"))
     for k, lab in (("five_hour", "5-hour"), ("seven_day", "7-day")):
         w = wins.get(k)
         if claude and window_unavailable(w, t):
             parts.append("%s %s" % (lab, no_reading_text(w, t, local)))
+        elif codex and w is None and wins:
+            parts.append("%s not reported" % lab)
+        elif codex and w and window_unavailable(w, t):
+            parts.append("%s expired (reset passed%s)" % (lab, read_ago(w, t)))
         elif w:
             how = "" if w.get("status") in (None, "allowed") else "%s; " % w["status"]
             parts.append("%s %.0f%% (%sresets %s%s)" % (lab, w["utilization"] * 100, how, local(w["resetsAt"]), read_ago(w, t)))
@@ -1930,9 +2053,37 @@ def day_summary(a, date):
             ended.add(m.group(1) or m.group(2) or m.group(3))
     cost = 0.0
     for t in ended:
+        if harness.target_launch(tdir(a.state, t)) is not None:   # C06-AC-3: a target session is not in the list-price total
+            continue
         ct = cost_turns(tdir(a.state, t))
         cost += ct[0] if ct else 0.0
     return sorted(ended), cost
+
+
+def target_day(a, tasks):
+    """C06-AC-3: the target sessions among tasks, as {"usd": their target-priced total (a Decimal), "subscription": how
+    many are subscription sessions, "unknown": how many metered ones have an attempt that is not priced, or no attempt};
+    None when none of the tasks is a target session."""
+    from decimal import Decimal   # lazy: only a day with a target session sums amounts
+    out = None
+    for t in tasks:
+        d = tdir(a.state, t)
+        launch = harness.target_launch(d)
+        if launch is None:
+            continue
+        if out is None:
+            out = {"usd": Decimal(0), "subscription": 0, "unknown": 0}
+        if launch["billing"] == "subscription":
+            out["subscription"] += 1
+            continue
+        try:
+            recs = harness.target_billing(d)
+        except Exception:
+            recs = []
+        if not recs or not all(priced_record(r) for r in recs):
+            out["unknown"] += 1
+        out["usd"] += sum((Decimal(r["usd"]) for r in recs if priced_record(r)), Decimal(0))
+    return out
 
 
 def merged_on(a, date):
@@ -1961,11 +2112,15 @@ def summary_lines(a, rs, date, label):
     opened = sorted(int(n) for n, d in (rs.get("pr_opened") or {}).items() if d == date)
     failed = failed_on(a, date)
     nums = lambda ns: ", ".join("#%d" % n for n in ns) or "none"
-    return [link_nodes(a, l) for l in ["**%s (%s):** " % (label, date) +
-            ("%d session%s ended (%s), $%.2f total cost (list-price estimate)." %
-             (len(tasks), "" if len(tasks) == 1 else "s", ", ".join(tasks), cost) if tasks else "no session ended."),
-            "", "- PRs merged: " + nums(merged), "- PRs opened: " + nums(opened),
-            "- Units that wrote FAILED: " + (", ".join(failed) or "none")]]
+    head = "**%s (%s):** " % (label, date) + \
+        ("%d session%s ended (%s), $%.2f total cost (list-price estimate)." %
+         (len(tasks), "" if len(tasks) == 1 else "s", ", ".join(tasks), cost) if tasks else "no session ended.")
+    tgt = target_day(a, tasks)   # C06-AC-3: the target sessions, apart from the list-price total; absent with none
+    if tgt is not None:
+        head += " Target-priced (metered): $%.2f; subscription sessions: %d; unknown: %d." % (
+            float(tgt["usd"]), tgt["subscription"], tgt["unknown"])
+    return [link_nodes(a, l) for l in [head, "", "- PRs merged: " + nums(merged), "- PRs opened: " + nums(opened),
+                                       "- Units that wrote FAILED: " + (", ".join(failed) or "none")]]
 
 
 def ready_next(a, prs):
@@ -2598,8 +2753,13 @@ def post_events(a, rs, issue):
             stamp, what = event_text(l)
             m = re.search(r"session ([A-Z][0-9][0-9]) ended|triage of (#\d+) (?:ended|done)|update of (PR #\d+) ended", what)
             task = m and (m.group(1) or m.group(2) or m.group(3))
-            ct = task and cost_turns(tdir(a.state, task))
-            out.append("- `%s` %s" % (stamp, link_nodes(a, what)) + (" (total $%.2f, %d turns)" % ct if ct else ""))
+            d = tdir(a.state, task) if task else None
+            if d is not None and harness.target_launch(d) is not None:   # C06-AC-3: the target's billing, and its turns
+                tail = " (%s)" % cost_text(d)
+            else:
+                ct = d is not None and cost_turns(d)
+                tail = " (total $%.2f, %d turns)" % ct if ct else ""
+            out.append("- `%s` %s" % (stamp, link_nodes(a, what)) + tail)
         text = "\n".join(out)
         comment(a, issue, text)
     rs["log_offset"] = off + end

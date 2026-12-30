@@ -118,9 +118,11 @@ def claim_boundary(which, reason):
     with patch.dict(os.environ, world.env, clear=True), patch.object(time, "time", side_effect=lambda: now), \
             patch.object(capacity, "accounting", side_effect=after_snapshot):
         selected, status = capacity.run(capacity_args(claim, priority=True), now, str(world.state))
-    check(f"AC-2/S45-AC-3 claim refuses {which} change after the first snapshot",
-          picked(seeded) and crossed and status == 0 and selected.startswith("none:")
-          and re.search(reason, selected, re.I) and claim not in world.claims())
+    lapsed = which in ("expiry", "reset")   # an expired or reset reading refuses nothing (T12)
+    check(f"AC-2/S45-AC-3 claim {'admits' if lapsed else 'refuses'} {which} change after the first snapshot",
+          picked(seeded) and crossed and status == 0
+          and (selected == "codex" and claim in world.claims() if lapsed
+               else selected.startswith("none:") and re.search(reason, selected, re.I) and claim not in world.claims()))
 
 
 def status_contexts():
