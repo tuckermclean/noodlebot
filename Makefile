@@ -38,6 +38,8 @@ TESTS = \
 	scheduler/loop-s33.test.sh \
 	scheduler/loop-s33-resume.test.sh \
 	scheduler/loop-s33-end.test.sh \
+	scheduler/role-runs-c07.test.sh \
+	scheduler/loop-c07.test.sh \
 	scheduler/loop-s33-limits.test.sh \
 	scheduler/loop-s36.test.sh \
 	scheduler/loop-s36-end.test.sh \

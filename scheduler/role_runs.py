@@ -4,8 +4,8 @@
   role_runs.py fill <worktree> <state-dir> --repo <owner/name>
 
 The orchestrator appends one JSON line per role run to <worktree>/out/<kind>/<key>/role-runs.jsonl (a node build:
-out/node/<ID>/; a triage run: out/triage/pr-<N>/), and a slice or node line when the slice or the build ends. A worktree
-with no such file is left alone: no ledger, no output. Otherwise the fill reads the session's dispatches
+out/node/<ID>/; a triage run: out/triage/pr-<N>/), and a slice or node line when the slice or the build ends. Without
+such a file, no C03 dispatch lines are filled. The fill reads the session's dispatches
 (`harness.py dispatches <state-dir>`) and its session id (the last start event of `harness.py events <state-dir>`),
 then:
 
@@ -28,8 +28,13 @@ then:
 Each file is rewritten to a new file renamed over the old one, and left byte-identical when nothing in it changes. The
 ledger is changed under an exclusive lock (<ledger>.lock). Exit 0 when the fill is done; 1, with one line on stderr,
 when it cannot be (the session or the dispatches cannot be read: nothing is changed then). Standard library only.
+
+C07 also records routed role sessions. `launch` persists a unique request launch before route.json is reused; `finish`
+closes that launch with its status and duration. `fill` expands judged requests into one line per launch and includes
+waiting requests and launches that have no judgment. These records use the same locked repository ledger and replay keys.
 """
 import argparse
+import datetime
 import fcntl
 import glob
 import json
@@ -39,6 +44,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROLES = ("tester", "implementer", "reviewer")
@@ -153,17 +160,21 @@ def known(cost):
     return isinstance(cost, (int, float)) and not isinstance(cost, bool)
 
 
-def pool_windows(state_dir):
+def pool_windows(state_dir, pool_override=None):
     """C06-AC-3: the shared pool's windows for a subscription target session: capacity.observation of the session's
     pool (launch.json) in the capacity ledger of <state-dir>/../../../, at the fill's time. Each window gets "age_s" (the
     fill's time minus its observed time, None when it has none), "scope": "shared pool" and "allowance_delta":
     "unavailable". []: the pool has no unexpired window (unavailable). capacity.py is imported here, and only for such a
     session."""
-    try:
-        with open(os.path.join(state_dir, "launch.json"), encoding="utf-8") as f:
-            pool = json.load(f).get("pool")
-    except (OSError, ValueError, AttributeError, RecursionError):
-        return []
+    pool = pool_override
+    if not isinstance(pool, str) or not pool:
+        for name in ("launch.json", "route.json"):
+            try:
+                with open(os.path.join(state_dir, name), encoding="utf-8") as f:
+                    pool = json.load(f).get("pool")
+                break
+            except (OSError, ValueError, AttributeError, RecursionError):
+                pass
     if not isinstance(pool, str) or not pool:
         return []
     import time
@@ -190,10 +201,342 @@ def billing_keys(d, state_dir):
     return {"billing": b, "windows": pool_windows(state_dir)} if b.get("basis") == "subscription" else {"billing": b}
 
 
+def write_json(path, value):
+    """Replace PATH with one JSON object, so readers see the prior or the complete next record."""
+    replace(path, (json.dumps(value, separators=(",", ":")) + "\n").encode("utf-8"))
+
+
+def request_doc(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def launch_request(q, repo, unit_kind, unit_key):
+    """Persist one routed start under a unique launch id before run-session.sh can reuse route.json."""
+    q = os.path.abspath(q)
+    request = request_doc(os.path.join(q, "request.json"))
+    route = request_doc(os.path.join(q, "route.json"))
+    if not route:
+        raise Fail("the role request has no readable route")
+    launch_id = uuid.uuid4().hex
+    started_epoch = time.time()
+    started = datetime.datetime.fromtimestamp(started_epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    doc = {"repo": request.get("repo") or repo, "parent_session": request.get("parent_session"),
+           "unit_kind": request.get("unit_kind") or unit_kind, "unit_key": request.get("unit_key") or unit_key,
+           "request_id": request.get("request_id", request.get("id")), "launch_id": launch_id,
+           "role": request.get("role"), "logical_role": request.get("logical_role"),
+           "guard": request.get("guard"), "rung": request.get("rung"),
+           "node": request.get("node"), "pr": request.get("pr"), "slice": request.get("slice"),
+           "attempt": request.get("attempt"), "review": request.get("review"),
+           "label": request.get("label"), "reviewed_work": request.get("reviewed_work"),
+           "started": started, "_started_epoch": started_epoch, "ended": None, "wall_s": None,
+           "route": route, "harness": route.get("harness"), "pool": route.get("pool"),
+           "target": route.get("target"), "model_asked": route.get("model"), "model": route.get("model"),
+           "models": [route["model"]] if isinstance(route.get("model"), str) else None,
+           "effort_asked": route.get("effort"), "effort": route.get("effort"),
+           "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
+           "cache_write_tokens": None, "cost_usd": None, "billing": route.get("billing"), "status": "started"}
+    path = os.path.join(q, "launches.jsonl")
+    lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(path, "ab") as f:
+            f.write(json.dumps(doc, separators=(",", ":")).encode("ascii") + b"\n")
+            f.flush()
+            os.fsync(f.fileno())
+        route["launch_id"] = launch_id
+        write_json(os.path.join(q, "route.json"), route)
+    finally:
+        os.close(lock)
+    print(launch_id)
+
+
+def finish_launch(q, status):
+    """Close the latest actual launch once; missing usage stays null and never gets estimated here."""
+    path = os.path.join(os.path.abspath(q), "launches.jsonl")
+    lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data, lines = read_file(path)
+        found = None
+        route = request_doc(os.path.join(q, "route.json"))
+        wanted = route.get("launch_id")
+        for e in reversed(lines):
+            o = e["obj"]
+            if o and o.get("launch_id") == wanted and o.get("status") in ("started", "ended", "failed"):
+                found = o
+                break
+        if found is None:
+            for e in reversed(lines):
+                o = e["obj"]
+                if o and o.get("status") in ("started", "ended", "failed"):
+                    found = o
+                    break
+        if found is None:
+            return
+        now = time.time()
+        if found.get("ended") is None:
+            found["ended"] = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        started = found.pop("_started_epoch", None)
+        if isinstance(started, (int, float)) and not isinstance(started, bool) and found.get("wall_s") is None:
+            found["wall_s"] = max(0, round(now - started, 3))
+        found["status"] = status
+        out = render(lines)
+        if out != data:
+            replace(path, out)
+    finally:
+        os.close(lock)
+
+
+def launch_rows(state_dir):
+    """The durable per-request routed launches; a historical direct file is also accepted as an input."""
+    out = []
+    candidates = [os.path.join(state_dir, "launches.jsonl")]
+    candidates.extend(sorted(glob.glob(os.path.join(glob.escape(state_dir), "roles", "*", "launches.jsonl"))))
+    candidates.extend(sorted(glob.glob(os.path.join(glob.escape(state_dir), "roles", "*", "launches", "*", "launch.json"))))
+    seen = set()
+    for path in candidates:
+        _, lines = read_file(path)
+        for e in lines:
+            o = e["obj"]
+            if not o or not isinstance(o.get("launch_id"), str) or not o["launch_id"]:
+                continue
+            key = (o.get("repo"), o.get("parent_session"), o.get("unit_kind"), o.get("unit_key"),
+                   o.get("request_id"), o["launch_id"])
+            if key not in seen:
+                out.append(dict(o))
+                seen.add(key)
+    return out
+
+
+def role_requests(state_dir):
+    """The request identity and current durable status, including requests which never obtained a route."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(state_dir), "roles", "*", "request.json"))):
+        request = request_doc(path)
+        if not request:
+            continue
+        q = os.path.dirname(path)
+        try:
+            with open(os.path.join(q, "status"), encoding="utf-8") as f:
+                status = f.readline().strip()
+        except OSError:
+            status = "waiting: not served yet"
+        result = request_doc(os.path.join(q, "result.json"))
+        out.append((request, status, result))
+    return out
+
+
+def c07_key(row, repo, session, unit_kind, unit_key):
+    """One request identity across a repo, parent session and unit; local request ids alone are not keys."""
+    return (row.get("repo") or repo, row.get("parent_session") or row.get("session") or session,
+            row.get("unit_kind") or unit_kind, str(row.get("unit_key") or unit_key or ""),
+            row.get("request_id", row.get("id")))
+
+
+def fill_role_evidence(worktree, state_dir, repo):
+    """Expand judged role requests into one line per launch, and retain waits that had no launch."""
+    paths = sorted(p for p in glob.glob(os.path.join(glob.escape(worktree), "out", "*", "*", "role-runs.jsonl"))
+                   if os.path.isfile(p))
+    events = harness("events", state_dir)
+    session = session_of(events)
+    if session is None:
+        return
+    unit_kind, unit_key = None, None
+    for p in paths:
+        parts = os.path.normpath(p).split(os.sep)
+        if "out" in parts:
+            i = len(parts) - 1 - parts[::-1].index("out")
+            if i + 2 < len(parts):
+                unit_kind, unit_key = parts[i + 1], parts[i + 2]
+                break
+    if unit_kind == "triage" and isinstance(unit_key, str) and unit_key.startswith("pr-") and unit_key[3:].isdigit():
+        unit_kind, unit_key = "pr", unit_key[3:]
+    launches = launch_rows(state_dir)
+    requests = role_requests(state_dir)
+    for request, status, result in requests:
+        request.setdefault("repo", repo)
+        request.setdefault("parent_session", session)
+        request.setdefault("unit_kind", unit_kind)
+        request.setdefault("unit_key", unit_key)
+        request.setdefault("request_id", request.get("id"))
+        if not request.get("node") and request.get("unit_kind") == "node":
+            request["node"] = request.get("unit_key")
+    wait_by_key = {}
+    for request, status, result in requests:
+        if result.get("reason", "").startswith("role violation:"):
+            status = "violation"
+        key = c07_key(request, repo, session, unit_kind, unit_key)
+        if not any(c07_key(l, repo, session, unit_kind, unit_key) == key for l in launches):
+            wait_by_key[key] = (request, status, result)
+
+    ledger = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(state_dir))), "role-runs.jsonl")
+    fd = os.open(ledger + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        archive = []
+        expanded = set()
+        for path in paths:
+            data, lines = read_file(path)
+            updated = []
+            for e in lines:
+                o = e["obj"]
+                if not o or o.get("kind") != "run" or "request_id" not in o:
+                    updated.append(e)
+                    continue
+                if "session" in o:
+                    updated.append(e)
+                    archive.append(dict(o))
+                    if o.get("launch_id"):
+                        expanded.add((c07_key(o, repo, session, unit_kind, unit_key), o["launch_id"]))
+                    continue
+                key = c07_key(o, repo, session, unit_kind, unit_key)
+                matching = [l for l in launches if c07_key(l, repo, session, unit_kind, unit_key) == key]
+                if matching:
+                    producing = o.get("producing_launch_id")
+                    if isinstance(producing, str) and producing:
+                        final = next((l for l in matching if l.get("launch_id") == producing), None)
+                    else:
+                        final = None
+                    if final is None:
+                        final = next((l for l in reversed(matching) if l.get("status") not in ("refused", "limit", "error")), matching[-1])
+                    for launch in matching:
+                        row = dict(launch)
+                        row.update({k: v for k, v in o.items() if k not in ("dispatch", "matched", "outcome", "findings", "launch_id")})
+                        row["kind"] = "run"
+                        row["repo"] = launch.get("repo") or o.get("repo") or repo
+                        row["session"] = launch.get("parent_session") or o.get("parent_session") or session
+                        row["parent_session"] = row["session"]
+                        row["request_id"] = launch.get("request_id", o.get("request_id"))
+                        for k in ("role", "guard", "rung", "unit_kind", "unit_key", "node", "pr", "slice", "attempt",
+                                  "review", "label", "reviewed_work"):
+                            if k in launch and launch[k] is not None:
+                                row[k] = launch[k]
+                        if not row.get("logical_role") and o.get("role") is not None:
+                            row["logical_role"] = o["role"]
+                        row["status"] = launch.get("status") or "unrecorded"
+                        if launch.get("billing") is not None:
+                            row["billing"] = launch["billing"]
+                            if isinstance(launch["billing"], dict) and launch["billing"].get("basis") == "subscription":
+                                row.setdefault("windows", launch.get("windows", pool_windows(state_dir, launch.get("pool"))))
+                        if row["status"] in ("stopped", "cancelled"):
+                            row["status"] = "cancelled"
+                            row["outcome"] = "cancelled"
+                        elif row["status"] == "violation":
+                            row["outcome"] = "violation"
+                        elif launch is final and o.get("outcome") is not None:
+                            row["outcome"] = o["outcome"]
+                            if "findings" in o:
+                                row["findings"] = o.get("findings")
+                        elif row["status"] not in ("refused", "limit", "error"):
+                            row["outcome"] = "unrecorded"
+                        archive.append(row)
+                        updated.append({"raw": None, "obj": row, "old": None})
+                        expanded.add((key, launch.get("launch_id")))
+                else:
+                    req, req_status, result = wait_by_key.get(key, ({}, "waiting: not served yet", {}))
+                    row = dict(o)
+                    row.update({"repo": req.get("repo") or o.get("repo") or repo,
+                                "session": req.get("parent_session") or session,
+                                "parent_session": req.get("parent_session") or session,
+                                "unit_kind": req.get("unit_kind") or unit_kind,
+                                "unit_key": req.get("unit_key") or unit_key,
+                                "request_id": req.get("request_id", o.get("request_id")),
+                                "status": "waiting" if req_status.startswith("waiting") or not req_status else req_status})
+                    for k in ("role", "guard", "rung", "node", "pr", "slice", "attempt", "review", "label", "reviewed_work"):
+                        if k not in row and req.get(k) is not None:
+                            row[k] = req[k]
+                    row.pop("attempt", None)
+                    row.pop("outcome", None)
+                    row.pop("findings", None)
+                    archive.append(row)
+                    updated.append({"raw": None, "obj": row, "old": None})
+            rendered = render(updated)
+            if rendered != data:
+                replace(path, rendered)
+        # Launches without an orchestrator judgment remain visible with their route status.
+        for launch in launches:
+            key = c07_key(launch, repo, session, unit_kind, unit_key)
+            if (key, launch.get("launch_id")) in expanded:
+                continue
+            row = dict(launch)
+            row["kind"] = "run"
+            row["repo"] = launch.get("repo") or repo
+            row["session"] = launch.get("parent_session") or session
+            row["parent_session"] = row["session"]
+            if row.get("status") in ("stopped", "cancelled"):
+                row["status"] = "cancelled"
+                row["outcome"] = "cancelled"
+            elif row.get("status") == "violation":
+                row["outcome"] = "violation"
+            elif row.get("status") == "ended":
+                row["outcome"] = "unrecorded"
+            if isinstance(row.get("billing"), dict) and row["billing"].get("basis") == "subscription":
+                row.setdefault("windows", launch.get("windows", pool_windows(state_dir, launch.get("pool"))))
+            archive.append(row)
+            expanded.add((key, launch.get("launch_id")))
+
+        # Requests which never had an orchestrator judgment and never had a launch still leave wait evidence.
+        for key, (req, status, result) in wait_by_key.items():
+            if any(c07_key(row, repo, session, unit_kind, unit_key) == key for row in archive):
+                continue
+            state = "waiting" if status.startswith("waiting") else status
+            row = {k: req.get(k) for k in ("repo", "parent_session", "unit_kind", "unit_key", "request_id", "role", "logical_role",
+                    "guard", "rung", "node", "pr", "slice", "attempt", "review", "label", "reviewed_work") if req.get(k) is not None}
+            row.update(kind="run", session=req.get("parent_session") or session, status=state)
+            row.pop("attempt", None)
+            if result.get("outcome") == "stopped":
+                row["outcome"] = "cancelled"
+            if state in ("stopped", "cancelled"):
+                row["status"] = "cancelled"
+                row["outcome"] = "cancelled"
+            elif state == "failed" and result.get("reason", "").startswith("role violation:"):
+                row["status"] = "violation"
+                row["outcome"] = "violation"
+            archive.append(row)
+
+        led_data, led = read_file(ledger)
+        keys = set()
+        request_lines = {}
+        for e in led:
+            o = e["obj"]
+            if not o:
+                continue
+            if o.get("launch_id"):
+                keys.add(c07_key(o, repo, session, unit_kind, unit_key) + (o.get("launch_id"),))
+            elif "request_id" in o:
+                request_lines[c07_key(o, repo, session, unit_kind, unit_key) + (None,)] = e
+        new = []
+        for row in archive:
+            key = c07_key(row, repo, session, unit_kind, unit_key) + (row.get("launch_id"),)
+            if row.get("launch_id") and key not in keys:
+                keys.add(key)
+                new.append({"raw": None, "obj": dict(row), "old": None})
+            elif not row.get("launch_id"):
+                prior = request_lines.get(key)
+                if prior is None:
+                    request_lines[key] = {"obj": row}
+                    new.append({"raw": None, "obj": dict(row), "old": None})
+                elif prior["obj"] != row:
+                    at = led.index(prior)
+                    led[at] = {"raw": None, "obj": dict(row), "old": None}
+                    request_lines[key] = led[at]
+        out = render(led + new)
+        if out != led_data:
+            replace(ledger, out)
+    finally:
+        os.close(fd)
+
+
 def fill(worktree, state_dir, repo):
     paths = sorted(p for p in glob.glob(os.path.join(glob.escape(worktree), "out", "*", "*", "role-runs.jsonl"))
                    if os.path.isfile(p))
     if not paths:
+        fill_role_evidence(worktree, state_dir, repo)
         return
     session = session_of(harness("events", state_dir))
     if session is None:
@@ -222,7 +565,7 @@ def fill(worktree, state_dir, repo):
         for _, _, lines in files:
             for e in lines:
                 o = e["obj"]
-                if o is None or o.get("kind") != "run" or "session" in o:
+                if o is None or o.get("kind") != "run" or "session" in o or "request_id" in o:
                     continue
                 label = o.get("label")
                 cand = [d for d in disp if d.get("label") == label and d["id"] not in taken]
@@ -312,6 +655,7 @@ def fill(worktree, state_dir, repo):
             replace(ledger, out)
     finally:
         os.close(fd)
+    fill_role_evidence(worktree, state_dir, repo)
 
 
 def main(argv):
@@ -321,11 +665,25 @@ def main(argv):
     fp.add_argument("worktree")
     fp.add_argument("state_dir")
     fp.add_argument("--repo", required=True, help="the repository, owner/name")
+    lp = sub.add_parser("launch", help="record a routed role request launch before its route file is reused")
+    lp.add_argument("request_dir")
+    lp.add_argument("--repo", default="")
+    lp.add_argument("--unit-kind", default="")
+    lp.add_argument("--unit-key", default="")
+    ep = sub.add_parser("finish", help="finish a routed role request launch")
+    ep.add_argument("request_dir")
+    ep.add_argument("--status", choices=("ended", "failed", "refused", "limit", "error", "cancelled", "violation"),
+                     default="ended")
     a = ap.parse_args(argv)
-    if not REPO.fullmatch(a.repo):
+    if a.op == "fill" and not REPO.fullmatch(a.repo):
         ap.error("--repo takes owner/name")
     try:
-        fill(a.worktree, a.state_dir, a.repo)
+        if a.op == "fill":
+            fill(a.worktree, a.state_dir, a.repo)
+        elif a.op == "launch":
+            launch_request(a.request_dir, a.repo, a.unit_kind, a.unit_key)
+        else:
+            finish_launch(a.request_dir, a.status)
     except Fail as e:
         sys.stderr.write("role_runs.py: fill: %s\n" % e)
         return 1

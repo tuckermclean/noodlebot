@@ -2261,7 +2261,7 @@ unit_kind() {
 role_env() {
 	rl=()
 	[ "$route_on" = 1 ] && [ -e "$1/route.json" ] || return 0
-	case $2 in node | followup | update | feedback) rl=(NOODLEBOT_STATE="$1" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
+	case $2 in node | followup | update | feedback | adopt) rl=(NOODLEBOT_STATE="$1" NOODLEBOT_FORGE_REPO="$repo" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
 }
 # router_call <router.py arguments>: one router.py call under the loop's runtime root: its stdout in rt_out, its status returned. Its stderr
 # lines go to the status log as capacity()'s do (each line once, and again after $quiet_s seconds).
@@ -2586,6 +2586,11 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 		role_wait "$q" "$(task_name "$d")" "$n" "the route cannot be recorded in its folder"
 		return 1
 	fi
+	local launch_id launch_note unit_kind=${u%%/*} unit_key=${u#*/}
+	launch_id=$(python3 -I "$here/role_runs.py" launch "$q" --repo "$repo" --unit-kind "$unit_kind" --unit-key "$unit_key" 2>&1) || {
+		launch_note=$launch_id; launch_id=''
+		say "${saw:+$saw; }$(task_name "$d"): role request $n: launch evidence could not be recorded${launch_note:+ ($launch_note)}"
+	}
 	unset "role_said[$q]"
 	if ! fresh_log "$q"; then
 		rm -f "$q/route.json" "$q/profile"; cap_release "$q" "$pool"; return 1
@@ -2765,6 +2770,7 @@ role_end() {
 	if [ -s "$q/violation" ]; then   # S36-AC-5: the request ends failed, and no restart is taken (the branches below are skipped)
 		outcome=failed
 		why="role violation: $(head -n 1 "$q/violation")"
+		python3 -I "$here/role_runs.py" finish "$q" --status violation >/dev/null 2>&1 || say "${saw:+$saw; }$(task_name "$d"): role request $n: violation evidence could not be recorded"
 	elif [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
 		if refusal_end "$q" && role_refused "$q"; then return 0; fi
 		if limit_exit "$q" && role_sideways "$q" limit; then return 0; fi
@@ -2785,6 +2791,7 @@ role_refused() {
 r = json.load(open(sys.argv[1]))
 print("\t".join((str(r["name"]), str(r["pool"]))))' "$q/route.json" 2>/dev/null)"
 	[ -n "$nm" ] && [ -n "$pl" ] || return 1
+	python3 -I "$here/role_runs.py" finish "$q" --status refused >/dev/null 2>&1 || say "${saw:+$saw; }$(task_name "$d"): role request $n: refusal evidence could not be recorded"
 	router_call refused --state "$q" --catalog "$HOME/.config/noodlebot/catalog.json" >/dev/null || return 1
 	role_finish "$q" '' refused || return 1
 	rm -f "$q/route.json" "$q/profile"   # the route is gone before its claim is settled: a crash after this leaves the claim unsettled; one between the record above and this line repeats it (a few ms)
@@ -2808,6 +2815,7 @@ role_sideways() {
 r = json.load(open(sys.argv[1]))
 print("\t".join((str(r["name"]), str(r["pool"]), str(r["rung"]))))' "$q/route.json" 2>/dev/null)"
 	[ -n "$nm" ] && [ -n "$pl" ] && [[ $rung =~ ^[0-9]+$ ]] || return 1
+	python3 -I "$here/role_runs.py" finish "$q" --status "$kind" >/dev/null 2>&1 || say "${saw:+$saw; }$(task_name "$d"): role request $n: $kind evidence could not be recorded"
 	if [ "$kind" = limit ]; then why='the usage limit'; limit_hold "$q" "${saw:-}" "$(task_name "$d")"; else why='a provider error'; fi
 	grep -qxF -- "$rung $nm" "$q/refused" 2>/dev/null || printf '%s %s\n' "$rung" "$nm" >>"$q/refused" || return 1
 	role_recorded "$q" "$kind" || role_finish "$q" '' "$kind" || return 1
@@ -2852,6 +2860,7 @@ role_stop() {
 		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session (pid $p) survived SIGKILL, it is stopped again at the next tick"; return 1; }
 	fi
 	[ -e "$q/route.json" ] && ro=stopped
+	[ -z "$ro" ] || python3 -I "$here/role_runs.py" finish "$q" --status cancelled >/dev/null 2>&1 || say "${saw:+$saw; }$(task_name "$d"): role request $n: cancellation evidence could not be recorded"
 	role_recheck "$q" "$wt"   # the group is gone (stop_group has returned, or no live session was found)
 	[ ! -s "$q/violation" ] || why="role violation: $(head -n 1 "$q/violation")"
 	role_handoff "$q" "$wt" stopped "$ro" "$why"
@@ -2864,11 +2873,11 @@ role_stop() {
 # throttle, the disk hold) or the routed starts are off (route_on). A request that has a result is done.
 role_tick() {
 	local rf q d id p live wt
-	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json; do
+	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json "$state"/adopt/*/roles/*/request.json; do
 		[ -e "$rf" ] || continue
 		q=${rf%/request.json} d=${q%/roles/*} id=${d##*/}
 		[ -e "$q/result.json" ] && continue
-		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
+		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; */adopt) wt=$wtroot/adopt-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
 		[ -z "${role_pending[$q]:-}" ] || { role_handoff "$q" "$wt"; continue; }
 		live=0 p=$(cat "$d/session.pid" 2>/dev/null)
 		[ -n "$p" ] && alive "$p" "$id" && live=1
@@ -2886,6 +2895,7 @@ role_tick() {
 		case ${d%/*} in
 		*/node) role_serve "$q" "$d" "node/$id" "$wt" ;;
 		*/pr) role_serve "$q" "$d" "pr/$id" "$wt" ;;
+		*/adopt) role_serve "$q" "$d" "adopt/$id" "$wt" ;;
 		esac
 	done
 }
