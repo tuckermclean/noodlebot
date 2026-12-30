@@ -2,6 +2,9 @@
 # S61-AC-5: the README's table of a role request's states, and how to find a stranded request.
 # The table is the one whose header row names `wait` and roles/<n>/; each state is one row of it, its name in the first
 # cell. The prose checks are one paragraph each. The test only reads.
+# The scratch folder is not used: a test file must stop when it cannot make one (scratch-guard.test.sh, D12-AC-3).
+tmp=$(mktemp -d) && [ -d "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
 src=$(cd "$(dirname "$0")" && pwd -P)
 readme="$src/../README.md"
 fails=0

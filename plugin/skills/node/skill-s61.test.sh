@@ -8,6 +8,9 @@
 # backticks removed, lower-cased); a check passes when one sentence matches every pattern; a pattern starting with "!"
 # must not match that sentence. The test only reads.
 #   sh plugin/skills/node/skill-s61.test.sh
+# The scratch folder is not used: a test file must stop when it cannot make one (scratch-guard.test.sh, D12-AC-3).
+tmp=$(mktemp -d) && [ -d "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
 set -u
 src=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$src/../../.." && pwd -P)
