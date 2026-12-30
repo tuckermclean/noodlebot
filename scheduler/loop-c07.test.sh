@@ -39,42 +39,50 @@ s23release se
 s23stop "$pid"
 
 evidence() {
-    [ -s "$1" ] || return 1
-    python3 - "$1" "$first" "$second" <<'PY'
+    [ -s "$1" ] || { echo "Missing or empty evidence file: $1" >&2; return 1; }
+    python3 -B - "$1" "$first" "$second" <<'PY'
 import json
 import sys
 path, first, second = sys.argv[1:]
 with open(path) as stream:
     rows = [json.loads(line) for line in stream]
 runs = [row for row in rows if row.get("request_id")==1 and row.get("launch_id")]
-assert first and second and first != second
-assert len(runs)==2 and len({row["launch_id"] for row in runs})==2
-assert {row["model"] for row in runs}=={first, second}
-assert [row["model"] for row in rows if row.get("outcome")=="red_ok"]==[second]
-assert any(row.get("status")=="refused" and row["model"]==first for row in runs)
+if not (first and second and first != second):
+    sys.exit("expected two distinct nonempty route models")
+if not (len(runs)==2 and len({row["launch_id"] for row in runs})==2):
+    sys.exit("expected two distinct request 1 launch IDs")
+if not ({row["model"] for row in runs}=={first, second}):
+    sys.exit("expected both route models on request 1 launches")
+if not ([row["model"] for row in rows if row.get("outcome")=="red_ok"]==[second]):
+    sys.exit("expected exactly one red_ok on the second model")
+if not (any(row.get("status")=="refused" and row["model"]==first for row in runs)):
+    sys.exit("expected refusal on first model")
 PY
 }
 s23ok se "C07-AC-3 refusal and producing model in archive input" evidence "$wt/out/node/A01/role-runs.jsonl"
 s23ok se "C07-AC-3 one verdict on second launch in ledger" evidence "$(s23state se)/role-runs.jsonl"
 ledger=$(s23state se)/role-runs.jsonl
 cancelled() {
-    [ -s "$ledger" ] || return 1
+    [ -s "$ledger" ] || { echo "Missing or empty evidence file: $ledger" >&2; return 1; }
     python3 -B - "$ledger" <<'CHECK'
 import json, sys
 with open(sys.argv[1]) as stream:
     rows = [json.loads(line) for line in stream]
-assert [r.get("outcome") for r in rows if r.get("request_id")==2 and r.get("launch_id")] == ["cancelled"]
+if not ([r.get("outcome") for r in rows if r.get("request_id")==2 and r.get("launch_id")] == ["cancelled"]):
+    sys.exit("expected one cancelled request 2 launch")
 CHECK
 }
 s23ok se "C07-AC-3 cancellation before verdict" cancelled
 waiting_only() {
-    [ -s "$ledger" ] || return 1
+    [ -s "$ledger" ] || { echo "Missing or empty evidence file: $ledger" >&2; return 1; }
     python3 -B - "$ledger" <<'CHECK'
 import json, sys
 with open(sys.argv[1]) as stream:
     waits = [row for row in map(json.loads, stream) if row.get("request_id")==3]
-assert any(row.get("status")=="waiting" for row in waits)
-assert all(not row.get("launch_id") and not row.get("attempt") for row in waits)
+if not (any(row.get("status")=="waiting" for row in waits)):
+    sys.exit("expected waiting status for request 3")
+if not (all(not row.get("launch_id") and not row.get("attempt") for row in waits)):
+    sys.exit("waiting request 3 has launch or attempt")
 CHECK
 }
 s23ok se "C07-AC-3 waiting without launch consumes no attempt" waiting_only

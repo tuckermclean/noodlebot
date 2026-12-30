@@ -118,5 +118,46 @@ check("C07-AC-1 difficult rung 1 retains original guard through restart",
       and all(row.get("role")=="difficult" and row.get("guard")=="implementer"
               and row.get("rung")==1 and row.get("slice")==2 and row.get("attempt")==3
               for row in children))
+# Dispatch a real request. Only the judgment supplies the slice and attempt.
+import os
+repo = "acme/fallback"
+state = root/"fallback/node/C03"
+state.mkdir(parents=True)
+wt = root/"fallback/work"
+folder = wt/"out/node/C03"
+folder.mkdir(parents=True)
+ledger = root/"fallback/role-runs.jsonl"
+write(state/"events.jsonl", [dict(events[0], session="restart")])
+(state/"harness").write_text("fake\n")
+prompt = folder/"prompt.md"
+prompt.write_text("Review slice 4 after exhaustion.\n")
+log = root/"dispatch.log"
+env = dict(os.environ, NOODLEBOT_STATE=str(state), FAKE_HARNESS_LOG=str(log),
+           FAKE_HARNESS_SCRIPT=str(src/"testdata/harness/normal.events"))
+cmd = [sys.executable, "-B", "-I"]
+number = subprocess.check_output(cmd + [src/"roles.py", "start", "--role", "difficult",
+    "--rung", "1", "--as", "reviewer", "--agent", "noodlebot-reviewer",
+    "--prompt-file", prompt], env=env, cwd=wt, text=True).strip()
+child = state/"roles"/number
+request = json.loads((child/"request.json").read_text())
+env.pop("SCHED_PROFILE", None)
+dispatch = subprocess.call(cmd + [src/"harness.py", "exec-start", root/"pid", wt, child,
+                                  "PROMPT", child/"prompt.md", root/"plugin"], env=env)
+write(state/"launches.jsonl", [dict(repo=repo, parent_session="restart", unit_kind="node",
+      unit_key="C03", request_id=request["id"], role=request["role"], guard=request["guard"],
+      rung=request["rung"], launch_id="actual", harness="fake", started=events[1]["started"],
+      wall_s=60, status="ended")])
+write(folder/"role-runs.jsonl", [dict(kind="run", node="C03", request_id=int(number),
+      role="reviewer", slice=4, attempt=3, outcome="approve")])
+def retained():
+    rows = [r for r in read(ledger) if r.get("launch_id")=="actual"]
+    return len(rows)==1 and all(rows[0].get(k)==v for k,v in
+        dict(role="difficult", guard="reviewer", rung=1, slice=4, attempt=3).items())
+
+initial = fill() and retained()
+restart = fill() and retained()
+check("C07-AC-1 dispatched difficult reviewer retains guard and slice after restart",
+      dispatch==0 and log.exists() and "agent=noodlebot-reviewer role=reviewer" in log.read_text()
+      and initial and restart)
 sys.exit(bool(failures))
 PY
