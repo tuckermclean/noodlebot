@@ -2514,6 +2514,41 @@ role_group_own() {
 }
 # role_put <file> <line>: the file becomes the line, by a temporary file renamed over it (roles.py reads the file's first line)
 role_put() { printf '%s\n' "$2" >"$1.tmp" && mv -f "$1.tmp" "$1"; }
+# S60: one durable owner per physical worktree. The symlink's target is the request folder; ln creates the claim atomically,
+# and the canonical-path hash makes linked or symlinked spellings of the same worktree share it. The claim stays through
+# route retries and fallback cleanup, and is removed only after a terminal result.
+role_worktree_path() {
+	local real
+	if real=$(cd "$1" 2>/dev/null && pwd -P); then printf '%s\n' "$real"; else printf '%s\n' "$1"; fi
+}
+role_lock_path() {
+	local wt=$1 real key
+	real=$(cd "$wt" 2>/dev/null && pwd -P) || return 1
+	key=$(printf '%s' "$real" | sha256sum) || return 1
+	key=${key%% *}
+	[ -n "$key" ] || return 1
+	printf '%s/role-worktrees/%s\n' "$state" "$key"
+}
+role_lock_release() {
+	local q=$1 wt=$2 lock owner
+	lock=$(role_lock_path "$wt") || return 0
+	owner=$(readlink "$lock" 2>/dev/null) || return 0
+	[ "$owner" = "$q" ] && rm -f "$lock"
+	return 0
+}
+role_lock_acquire() {
+	local q=$1 wt=$2 lock owner
+	lock=$(role_lock_path "$wt") || return 2
+	mkdir -p "${lock%/*}" || return 2
+	if ln -sT "$q" "$lock" 2>/dev/null; then return 0; fi
+	owner=$(readlink "$lock" 2>/dev/null) || return 1
+	[ "$owner" = "$q" ] && return 0
+	if [ ! -e "$owner/request.json" ] || [ -e "$owner/result.json" ]; then
+		[ "$(readlink "$lock" 2>/dev/null)" = "$owner" ] && rm -f "$lock"
+		ln -sT "$q" "$lock" 2>/dev/null && return 0
+	fi
+	return 1
+}
 # role_wait <request dir> <unit name> <id> <reason>: the request waits for the reason: its status says "waiting: <reason>" and one status line
 # says "role request <id>: not started, <reason>" per change of the reason (role_said keeps the one said last; unset when the request starts).
 role_wait() {
@@ -2549,6 +2584,15 @@ r = json.load(open(sys.argv[1]))
 print("\t".join(str(r[k]) for k in ("id", "role", "rung", "guard")))' "$q/request.json" 2>/dev/null)"
 	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] && [[ $guard =~ ^(tester|implementer|reviewer)$ ]] ||
 		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role, rung and guard role"; return 1; }
+	role_lock_acquire "$q" "$wt" || rc=$?
+	if [ "$rc" != 0 ]; then
+		if [ "$rc" = 2 ]; then
+			role_wait "$q" "$(task_name "$d")" "$n" "its worktree cannot be identified for exclusive access"
+		else
+			role_wait "$q" "$(task_name "$d")" "$n" "another role request owns its worktree"
+		fi
+		return 1
+	fi
 	pol=$d/models.json; [ -f "$pol" ] || pol=$HOME/.config/noodlebot/models.json
 	[ -z "$cap_order" ] || [ "$implicit_codex" = 1 ] || pa=(--pools "$cap_order")
 	{ while read -r rr nm; do [ "$rr" = $((rung - 1)) ] && ex+=(--exclude-model "$nm"); done <"$q/refused"; } 2>/dev/null
@@ -2697,23 +2741,64 @@ role_publish_notes() {
 	python3 -I "$here/role_check.py" publish-notes --worktree "$2" --dir "$1" ||
 		{ say "${saw:+$saw; }$(task_name "${1%/roles/*}"): role request ${1##*/}: orchestrator notes could not be published"; return 1; }
 }
+# role_pending_store/read: persist the checked outcome before publishing notes. A loop restart can then finish the same
+# handoff without checking partially published staged bytes as role output.
+role_pending_store() {
+	python3 -I -c 'import json, os, sys
+q, outcome, route, reason = sys.argv[1:5]
+path = os.path.join(q, "handoff.json")
+tmp = path + ".%d.tmp" % os.getpid()
+try:
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"outcome": outcome, "route": route, "reason": reason}, f)
+        f.write("\n")
+    os.replace(tmp, path)
+except OSError:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    sys.exit(1)' "$1" "$2" "$3" "$4"
+}
+role_pending_read() {
+	python3 -I -c 'import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        value = json.load(f)
+    print(value["outcome"])
+    print(value["route"])
+    print(value["reason"])
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)' "$1/handoff.json"
+}
 # role_handoff <request dir> <worktree> [<outcome> <route outcome> <reason>]: publish, then write the terminal result.
-# Keep the checked outcome before the first write. A failed publication or result write retries from the sealed
-# notes at the next tick, without judging a partial publication as role output.
+# Keep the checked outcome durably before the first write. A failed publication or result write retries from the sealed
+# notes at the next tick, including after a loop restart, without judging a partial publication as role output.
 role_handoff() {
 	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g
 	local -a pending
 	if [ -n "$outcome" ]; then
 		role_pending[$q]=$outcome$'\n'$ro$'\n'$why
+		if ! role_pending_store "$q" "$outcome" "$ro" "$why"; then
+			say "${saw:+$saw; }$(task_name "$d"): role request $n: its checked handoff cannot be recorded, it is tried again at the next tick"
+			return 1
+		fi
 	else
-		mapfile -t pending <<<"${role_pending[$q]}"
-		outcome=${pending[0]} ro=${pending[1]} why=${pending[2]}
+		local pending_text
+		pending_text=$(role_pending_read "$q") || {
+			say "${saw:+$saw; }$(task_name "$d"): role request $n: its checked handoff cannot be read, it is tried again at the next tick"
+			return 1
+		}
+		mapfile -t pending <<<"$pending_text"
+		outcome=${pending[0]:-} ro=${pending[1]:-} why=${pending[2]:-}
 	fi
 	role_publish_notes "$q" "$wt" || return 1
 	if ! role_finish "$q" "$outcome" "$ro" "$why"; then
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is tried again at the next tick"
 		return 1
 	fi
+	role_lock_release "$q" "$wt"
+	rm -f "$q/handoff.json"
 	unset "role_pending[$q]"
 	pool=$(cat "$q/profile" 2>/dev/null)
 	if [ "$outcome" = stopped ]; then
@@ -2867,8 +2952,10 @@ role_tick() {
 	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json; do
 		[ -e "$rf" ] || continue
 		q=${rf%/request.json} d=${q%/roles/*} id=${d##*/}
-		[ -e "$q/result.json" ] && continue
 		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
+		wt=$(role_worktree_path "$wt")
+		if [ -e "$q/result.json" ]; then role_lock_release "$q" "$wt"; continue; fi
+		[ ! -e "$q/handoff.json" ] || { role_handoff "$q" "$wt"; continue; }
 		[ -z "${role_pending[$q]:-}" ] || { role_handoff "$q" "$wt"; continue; }
 		live=0 p=$(cat "$d/session.pid" 2>/dev/null)
 		[ -n "$p" ] && alive "$p" "$id" && live=1
