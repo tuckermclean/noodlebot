@@ -1,0 +1,107 @@
+#!/bin/sh
+src=$(cd "$(dirname "$0")" && pwd)
+. "$src/testdata/lib/common.sh"
+tmp=$(mktemp -d) && [ -d "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
+export SCHED_HARNESS=fake
+python3 - "$src" "$tmp" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+src, root = map(Path, sys.argv[1:])
+failures = []
+
+def check(name, condition):
+    print(("PASS: " if condition else "FAIL: ") + name)
+    if not condition:
+        failures.append(name)
+
+def write(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+def read(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+def fill():
+    return subprocess.call([sys.executable, "-I", src/"role_runs.py", "fill", wt, state,
+                            "--repo", repo]) == 0
+
+events = read(src/"testdata/role-runs/one/events.jsonl")
+for name, session in [("widgets", "first"), ("widgets", "next"), ("tools", "first")]:
+    repo = "acme/" + name
+    state = root/name/"node/C03"
+    state.mkdir(parents=True, exist_ok=True)
+    wt = root/name/session
+    folder = wt/"out/node/C03"
+    folder.mkdir(parents=True)
+    out = folder/"role-runs.jsonl"
+    ledger = root/name/"role-runs.jsonl"
+    write(state/"events.jsonl", [dict(events[0], session=session), events[1]])
+    (state/"harness").write_text("fake\n")
+    rows = []
+    launches = []
+    for number, outcome in enumerate(["request_changes", "approve", "gate_failed",
+                                      "review_rejected", None, "cancelled", "violation"], 1):
+        role = "reviewer" if number <= 2 else "implementer"
+        request = dict(repo=repo, parent_session=session, unit_kind="node", unit_key="C03",
+                       request_id=number, node="C03", slice=2, attempt=1,
+                       role=role, guard=role, rung=1, label="same")
+        if number == 1:
+            request.update(role="difficult", rung=2)
+        if outcome in ("approve", "request_changes", "gate_failed", "review_rejected"):
+            rows.append(dict(request, kind="run", review=number if role=="reviewer" else None,
+                             outcome=outcome, findings=2 if outcome=="request_changes" else None))
+        for index in range(2 if number == 1 else 1):
+            model = "beta" if index else "alpha"
+            launch = dict(request, launch_id=f"{session}-{number}-{index}", pool=model,
+                          harness="codex" if index else "claude", model=model,
+                          model_asked=model+"-alias", effort_asked="high", effort="medium",
+                          started=events[1]["started"], wall_s=60, input_tokens=100+index,
+                          output_tokens=50, cache_read_tokens=20, cache_write_tokens=0,
+                          cost_usd=0.5 if index else 0.25, status="ended")
+            if number == 1 and not index:
+                launch.update(status="refused", billing={"basis":"subscription"})
+            if index:
+                launch.update(billing={"basis":"metered", "price_id":"snapshot-7"})
+            if number == 5:
+                launch.update(output_tokens=None, cost_usd=None)
+            if number >= 6:
+                launch.update(status=outcome)
+            launches.append(launch)
+    write(state/"launches.jsonl", launches)
+    write(out, rows + [dict(kind="slice", node="C03", slice=2, outcome="stopped"),
+                       dict(kind="node", node="C03", outcome="stopped")])
+    # Simulate interruption after worktree replacement and before ledger replacement.
+    prior = ledger.read_bytes() if ledger.exists() else None
+    ok = fill()
+    if prior is None:
+        ledger.unlink(missing_ok=True)
+    else:
+        ledger.write_bytes(prior)
+    ok = ok and fill() and fill()
+    current = [r for r in read(ledger) if r.get("session")==session and r.get("repo")==repo]
+    def runs(n):
+        return [r for r in current if r.get("request_id")==n and r.get("launch_id")]
+    tag = f" {repo} {session}"
+    check("C07-AC-1 two reviews survive local ID reuse"+tag,
+          ok and [(r.get("review"), r.get("outcome")) for r in current
+                  if r.get("outcome") in ("approve","request_changes")] == [(1,"request_changes"),(2,"approve")]
+          and len(runs(1))==2 and all(r.get("guard")=="reviewer" and r.get("role")=="difficult"
+                  and r.get("slice")==2 and r.get("rung")==2 for r in runs(1)))
+    check("C07-AC-2 sideways usage and billing survive interrupted fill"+tag,
+          ok and len(runs(1))==2 and all(
+              any(all(row.get(k)==v for k,v in launch.items()) for row in runs(1))
+              for launch in launches[:2]) and any(r.get("windows")==[] for r in runs(1)
+              if r.get("model")=="alpha") and len(runs(5))==1 and
+          runs(5)[0].get("cost_usd") is None and runs(5)[0].get("output_tokens") is None and
+          any(r.get("dispatch")=="tu_1" and r.get("cost_usd")==0.25 for r in current))
+    check("C07-AC-3 unique producing verdict and unjudged launches"+tag,
+          ok and [(r.get("model"),r.get("findings")) for r in runs(1)
+                  if r.get("outcome")=="request_changes"]==[("beta",2)] and
+          all(len(runs(n))==1 and runs(n)[0].get("outcome")==expected
+              for n,expected in enumerate(["approve","gate_failed","review_rejected",
+                                            "unrecorded","cancelled","violation"],2)))
+sys.exit(bool(failures))
+PY
