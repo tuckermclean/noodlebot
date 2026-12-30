@@ -103,5 +103,20 @@ for name, session in [("widgets", "first"), ("widgets", "next"), ("tools", "firs
           all(len(runs(n))==1 and runs(n)[0].get("outcome")==expected
               for n,expected in enumerate(["approve","gate_failed","review_rejected",
                                             "unrecorded","cancelled","violation"],2)))
+# Restart the fill process after a refusal on the difficult fallback.
+fallback = dict(launches[0], request_id=8, rung=1, role="difficult", guard="implementer",
+                launch_id="fallback-first", attempt=3)
+write(state/"launches.jsonl", launches + [fallback])
+started = fill()
+retry = dict(launches[1], request_id=8, rung=1, role="difficult", guard="implementer",
+             launch_id="fallback-retry", attempt=3)
+write(state/"launches.jsonl", launches + [fallback, retry])
+replayed = fill() and fill()
+children = [row for row in read(ledger) if row.get("request_id")==8 and row.get("launch_id")]
+check("C07-AC-1 difficult rung 1 retains original guard through restart",
+      started and replayed and [row["launch_id"] for row in children]==["fallback-first","fallback-retry"]
+      and all(row.get("role")=="difficult" and row.get("guard")=="implementer"
+              and row.get("rung")==1 and row.get("slice")==2 and row.get("attempt")==3
+              for row in children))
 sys.exit(bool(failures))
 PY

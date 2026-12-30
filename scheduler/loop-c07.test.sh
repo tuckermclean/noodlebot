@@ -29,7 +29,11 @@ if [[ $wt == "$tmp"/* ]]; then
     mkdir -p "$folder"
     echo '{"kind":"run","node":"A01","slice":1,"attempt":1,"role":"tester","request_id":1,"outcome":"red_ok"}' > "$folder/role-runs.jsonl"
 fi
+s33todo se "implementer 1 noodlebot-implementer" "tester 2 noodlebot-tester"
+s23okw se "C07-AC-3 running before cancellation" 20 s23called se 4
+s23okw se "C07-AC-3 waiting before shutdown" 10 grep -q '^waiting:' "$unit/roles/3/status"
 s33end_node se
+s23okw se "C07-AC-3 waiting request stopped" 15 test -s "$unit/roles/3/result.json"
 s23okw se "C07-AC-3 node ended" 20 test -s "$unit/QUESTION.md"
 s23release se
 s23stop "$pid"
@@ -52,4 +56,26 @@ PY
 }
 s23ok se "C07-AC-3 refusal and producing model in archive input" evidence "$wt/out/node/A01/role-runs.jsonl"
 s23ok se "C07-AC-3 one verdict on second launch in ledger" evidence "$(s23state se)/role-runs.jsonl"
+ledger=$(s23state se)/role-runs.jsonl
+cancelled() {
+    [ -s "$ledger" ] || return 1
+    python3 -B - "$ledger" <<'CHECK'
+import json, sys
+with open(sys.argv[1]) as stream:
+    rows = [json.loads(line) for line in stream]
+assert [r.get("outcome") for r in rows if r.get("request_id")==2 and r.get("launch_id")] == ["cancelled"]
+CHECK
+}
+s23ok se "C07-AC-3 cancellation before verdict" cancelled
+waiting_only() {
+    [ -s "$ledger" ] || return 1
+    python3 -B - "$ledger" <<'CHECK'
+import json, sys
+with open(sys.argv[1]) as stream:
+    waits = [row for row in map(json.loads, stream) if row.get("request_id")==3]
+assert any(row.get("status")=="waiting" for row in waits)
+assert all(not row.get("launch_id") and not row.get("attempt") for row in waits)
+CHECK
+}
+s23ok se "C07-AC-3 waiting without launch consumes no attempt" waiting_only
 loop_end
