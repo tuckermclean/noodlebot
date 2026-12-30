@@ -438,10 +438,7 @@ def target_event(state, route, event, **details):
         except OSError as e:
             sys.stderr.write("capacity.py: route event was not recorded (%s)\n" % (e.strerror or e))
 
-    if event == "start":
-        evidence()
-        return True
-    if event not in ("release", "cancel", "settle"):
+    if event not in ("start", "release", "cancel", "settle"):
         sys.stderr.write("capacity.py: unknown target event %s\n" % event)
         return False
     key, pool, ident = route.get("key"), route.get("pool"), route.get("claim_id")
@@ -463,14 +460,17 @@ def target_event(state, route, event, **details):
             if not isinstance(claim, dict) or claim.get("claim_id") != ident:
                 evidence()
                 return False
+            if event == "start":
+                evidence()
+                return True
             del claims[key]
             if event == "settle" and route.get("metered"):
                 spent = number(details.get("spent"))
                 reported = spent is not None and spent >= 0
                 if not reported:
-                    spent = 0.0
+                    unknown = number(route.get("unknown_usd")) or claim["reserve"]
                     entry["unknown_usd"] = number(entry.get("unknown_usd")) or 0.0
-                    entry["unknown_usd"] += number(route.get("unknown_usd")) or 0.0
+                    entry["unknown_usd"] += unknown
                 else:
                     entry["settled_usd"] = number(entry.get("settled_usd")) or 0.0
                     entry["settled_usd"] += spent
@@ -482,12 +482,12 @@ def target_event(state, route, event, **details):
                     totals["settled_usd"] += spent
                 else:
                     totals["unknown_usd"] = number(totals.get("unknown_usd")) or 0.0
-                    totals["unknown_usd"] += number(route.get("unknown_usd")) or 0.0
+                    totals["unknown_usd"] += unknown
             write(state, ledger)
         finally:
             os.close(fd)
     except (OSError, ValueError, TypeError, KeyError) as e:
-        sys.stderr.write("capacity.py: target event was not applied (%s)\n" % (e.strerror or e))
+        sys.stderr.write("capacity.py: target event was not applied (%s)\n" % e)
         return False
     evidence()
     return True

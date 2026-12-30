@@ -82,11 +82,10 @@ def transition(snapshot, request, event, scope=None, target=None, until=None):
     if binding is not None and binding.target is None and request.get("rung", 1) < binding.attempts:
         out["rung"] = request.get("rung", 1) + 1
         out["attempts"] = request.get("attempts", 0) + 1
-        out["blocked"] = {}
         return out
     guard = request.get("guard") or ROLE_GUARD.get(role, "implementer")
     difficult = snapshot.roles.get("difficult")
-    out.update(role="difficult", rung=1, attempts=0, guard=guard, blocked={})
+    out.update(role="difficult", rung=1, attempts=0, guard=guard)
     if difficult is None:
         out["status"] = "stopped"
     return out

@@ -2,12 +2,17 @@
 """Read final token totals from recorded session logs and compare them with inference.json's token_mix."""
 import argparse
 import datetime
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
 import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 
 DEFAULT = {"input": 3, "output": 1}
 OWNER_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -41,50 +46,73 @@ def harness_name(folder):
     return "claude-code"
 
 
-def final_records(folder, name):
-    """Read unique completion records in the raw format written by this folder's harness."""
-    path = folder / "session.jsonl"
-    records = {}
+def attempts(log, name):
+    """Pair raw byte boundaries with the UTC start times recorded by run-session."""
+    folder = log.parent
+    fallback = log.stat().st_mtime
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as stream:
-            for line in stream:
-                try:
-                    item = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(item, dict):
-                    continue
-                if name == "claude-code":
-                    if item.get("type") != "result":
-                        continue
-                elif item.get("type") != "turn.completed":
-                    continue
-                usage = item.get("usage")
-                identity = item.get("uuid")
-                if not isinstance(identity, str) or not identity:
-                    identity = json.dumps(item, sort_keys=True, separators=(",", ":"))
-                records[identity] = usage
-    except OSError:
-        return []
-    return list(records.values())
+        stamps = [int(line.split()[0]) for line in (folder / "profiles").read_bytes().splitlines()]
+        offsets = [int(line) for line in (folder / "profiles.pos").read_bytes().splitlines()]
+        if not offsets or offsets[0] != 0 or offsets != sorted(offsets) or offsets[-1] > log.stat().st_size:
+            raise ValueError
+        if len(stamps) != len(offsets):
+            stamps = [fallback] * len(offsets)
+    except (ValueError, IndexError, OSError):
+        stamps, offsets = [fallback], [0]
+    starts = dict(zip(offsets, stamps))
+    if name == "codex":
+        offsets = harness._load(name)._attempt_starts(str(folder)) or offsets
+    try:
+        last = int((folder / "target.pos").read_bytes())
+        if offsets[-1] < last <= log.stat().st_size:
+            offsets.append(last)
+    except (OSError, ValueError):
+        pass
+    with log.open("rb") as stream:
+        for index, start in enumerate(offsets):
+            end = offsets[index + 1] if index + 1 < len(offsets) else None
+            try:
+                day = datetime.datetime.fromtimestamp(starts.get(start, fallback), datetime.timezone.utc).date()
+            except (ValueError, OverflowError, OSError):
+                day = datetime.datetime.fromtimestamp(fallback, datetime.timezone.utc).date()
+            yield day, stream.read(end - start if end is not None else -1)
 
 
-def totals(folder, name):
-    """Complete per-run totals, or None when its harness has no final or any bucket is missing."""
-    records = final_records(folder, name)
-    if not records:
-        return None
+def totals(raw, name, seen):
+    """Use the backend's result events and the corresponding raw final usage buckets."""
+    backend = harness._load(name)
+    reader = backend._Reader(None) if name == "codex" else None
     keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens") \
         if name == "claude-code" else ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens")
     result = [0, 0, 0, 0]
-    for usage in records:
+    found = False
+    repeated = set()
+    for line in raw.splitlines():
+        events = reader.feed(line) if reader else backend.translate(line.decode("utf-8", "replace"))
+        if not any(event.get("type") == "result" for event in events):
+            continue
+        item = json.loads(line)
+        if item.get("type") not in ("result", "turn.completed"):
+            return None
+        identity = item.get("uuid")
+        if not reader and not identity:
+            digest = hashlib.sha256(line).digest()
+            if digest in repeated:
+                continue
+            repeated.add(digest)
+        if isinstance(identity, str) and identity in seen:
+            continue
+        found = True
+        usage = item.get("usage")
         if not isinstance(usage, dict):
             return None
         values = [usage.get(key) for key in keys]
         if any(not number(value) for value in values):
             return None
+        if isinstance(identity, str) and identity:
+            seen.add(identity)
         result = [a + b for a, b in zip(result, values)]
-    return result
+    return result if found else None
 
 
 def configured_mix():
@@ -107,30 +135,21 @@ def configured_mix():
 
 def session_logs(root, repo, since, until):
     state = root / "state"
-    if not state.is_dir():
-        return []
     base = state / repo.split("/", 1)[1] if repo else state
-    try:
-        roots = [base] if repo else [p for p in base.iterdir() if p.is_dir()]
-    except OSError:
-        return []
-    found = []
-    for item in roots:
-        if not item.is_dir():
-            continue
+    seen = set()
+    for log in base.rglob("session.jsonl"):
+        name = harness_name(log.parent)
         try:
-            logs = item.rglob("session.jsonl")
-            for log in logs:
-                try:
-                    stamp = datetime.datetime.fromtimestamp(log.stat().st_mtime, datetime.timezone.utc).date()
-                except OSError:
+            for index, (day, raw) in enumerate(attempts(log, name)):
+                if since and day < since or until and day > until:
                     continue
-                if since is not None and stamp < since or until is not None and stamp > until:
+                identity = (name, index, hashlib.sha256(raw).digest())
+                if raw and identity in seen:
                     continue
-                found.append(log.parent)
+                seen.add(identity)
+                yield name, raw
         except OSError:
             continue
-    return found
 
 
 def report(args):
@@ -138,8 +157,9 @@ def report(args):
     logs = session_logs(root, args.repo, args.since, args.until)
     sums = [0, 0, 0, 0]
     complete = incomplete = 0
-    for folder in logs:
-        result = totals(folder, harness_name(folder))
+    seen = set()
+    for name, raw in logs:
+        result = totals(raw, name, seen)
         if result is None:
             incomplete += 1
         else:
@@ -149,7 +169,7 @@ def report(args):
     all_input = uncached + writes + reads
     mix, default = configured_mix()
     return {"repository": args.repo, "since": args.since.isoformat() if args.since else None,
-            "until": args.until.isoformat() if args.until else None, "runs": len(logs), "complete": complete,
+            "until": args.until.isoformat() if args.until else None, "runs": complete + incomplete, "complete": complete,
             "incomplete": incomplete, "uncached_input": uncached, "cache_writes": writes, "cache_reads": reads,
             "output": output, "cache_read_share": reads / all_input if all_input else 0.0,
             "observed": {"input": uncached + writes, "output": output}, "configured": mix, "default": default}
