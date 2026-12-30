@@ -454,6 +454,7 @@ TESTS = \
 	scheduler/harness-s50b.test.sh \
 	scheduler/harness-s50c.test.sh \
 	scheduler/site-w10.test.sh \
+	scheduler/harness-s54.test.sh \
 	scheduler/capacity-t12.test.sh \
 	scheduler/loop-t12.test.sh \
 	scheduler/readme-t12.test.sh
