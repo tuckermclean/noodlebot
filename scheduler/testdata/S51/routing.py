@@ -168,8 +168,14 @@ def verdicts(snap):
         extra = roles.transition(snap, last, "failed")
         assert (extra["role"], extra["rung"], extra["guard"]) == ("difficult", 1, "reviewer")
         assert "prior finding" in extra["history"]
-        assert route(snap, extra["role"], extra["rung"], key=last["role"])["target"] == "gpt-medium"
+        assert route(snap, extra["role"], extra["rung"], key=last["role"], guard=extra["guard"])["target"] == "gpt-medium"
         assert roles.transition(snap, extra, "failed")["status"] == "stopped"
+
+
+def missing_guard(snap):
+    seed(claude=window(.2), openai=window(.2))
+    assert not route(snap, "difficult", 1, key="final_reviewer")["target"]
+    assert not profiles()["openai"].get("claims")
 
 
 def lifecycle(snap):
@@ -229,6 +235,7 @@ check("AC-1 conflicting concurrent claims", race)
 check("AC-2 target refusal keeps the peer eligible", refusal, "target", "cheap-output")
 check("AC-2 pool refusal waits without spending an attempt", refusal, "pool", None)
 check("AC-2 findings, failed verdict, guarded difficult and stop", verdicts)
+check("AC-2 difficult without the original guard admits nothing", missing_guard)
 check("AC-3 retry evidence and exactly-once cancellation, release and settlement", lifecycle)
 check("AC-3 waiting orchestrator keeps its reservation but frees its slot", waiting)
 sys.exit(bool(fails))
