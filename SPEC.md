@@ -160,8 +160,11 @@ of the same model resolve to the same subscription model identity for quota. A p
 equivalent for consuming the shared allowance. Go publishes these equivalents and reports account-wide
 rolling, weekly and monthly usage through [its usage API](https://opencode.ai/docs/go/#usage).
 The store distinguishes published limits from observed utilization and keeps missing readings explicit.
-Missing, stale, expired or unsupported required quota holds the affected pool or model unless the owner
-explicitly opts out. Probe and refresh operations are bounded. Existing sessions keep their claims,
+Unavailable usage information never stops a start on a subscription pool: a window that is not reported, or a
+reading that is missing, stale, expired, unsupported, timed out or unreadable, holds nothing by itself. A reported
+window is held to its limits until its reset, also after a later read fails, and a provider's rejection holds through
+its reset. Status shows a missing or old reading as such, never as measured free capacity. Metered spending budgets
+and holds that are not about subscription usage are separate rules. Probe and refresh operations are bounded. Existing sessions keep their claims,
 guard rules and result checks as the next selection changes.
 
 ## 3. Node spec template

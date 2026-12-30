@@ -866,6 +866,8 @@ running sessions, spend and five-hour history, the month's metered spend, the la
 eligible pools. It is written only when two or more pools are recorded; with fewer it is left out, as when there is no
 capacity record. It never holds credentials or keys, endpoints, repository names, unit IDs or local paths.
 
+**The throttle page's pool panel** (with `pools.json`) has one overall line, `new work can start on: <pools>`, `every pool is held until <time>` or `every pool is held`; the month's metered spend against its budget; a card per pool with its harness, its state (eligible, soft hold, hard hold or off), its reason, its reopening time with a countdown, its windows, its five-hour history where it has one and, for a metered pool, its spend against its limit; and a strip of the pools of the last sessions, newest first. Without the file the page shows the plan's windows and its held or open line, as before.
+
 ## API
 
 An HTTP API over the runtime files, for dashboards and scripts: `scheduler/api.py`, on the Unix socket

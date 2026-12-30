@@ -249,6 +249,66 @@ run on a model the table lacks has `cost_usd` null and its token counts kept. `c
 writes have no 5-minute and 1-hour split that adds up to its `cache_creation_input_tokens`. The table is kept by hand: prices
 change and models appear, and its date says how old it is.
 
+## Target operations (S50)
+
+`scheduler/harness.py` also has the target operations: `validate`, `capabilities`, `start`, `resume`, `events`, `result` and
+`handoff` (`TARGET_OPERATIONS`; `target_operations(name)` lists each as available or not, and calling an unavailable one
+raises `TargetError(unsupported_operation)`). They are defined in `scheduler/harness_targets.py`, which `harness.py` loads on
+the first use of one of them, so an old operation does not compile them. The Claude Code environment helper stays in
+`harnesses/claude_code.py` (see its S50 section). They are additional to the operations above, which are unchanged. No
+deployed session calls the target operations yet; the cutover (S52) moves the loop to them.
+
+- **Registry:** `TARGET_ADAPTERS` names the built-in adapters `claude-code` (`harnesses/claude_code_target.py`) and `codex`
+  (`harnesses/codex_target.py`); `register_adapter(name, path)` adds another, as the synthetic test adapter
+  (`testdata/harness/target_synth.py`, no headers and no resume) does. The registry dispatches by name only: no code
+  branches on an adapter's name. `TargetError.kind` is one of `unknown_adapter`, `unsupported_operation`, `invalid`,
+  `unavailable`, `guard`, `identity`, `result_check` or `usage`; its message names kinds, names and keys, never a header value,
+  credential or endpoint.
+- **claude-code:** apis `native` and `anthropic-messages`; efforts `low` to `max`; a native model id starts `claude-`. A
+  non-native endpoint is `unavailable` until its (endpoint, model, effort) is in `VERIFIED_ENDPOINTS` (empty as shipped).
+- **codex:** apis `native` and `openai-responses`; efforts `low` to `xhigh`. `max` is invalid and never mapped to `xhigh`. A
+  non-native endpoint has the same `VERIFIED_ENDPOINTS` rule (its own set, in `codex_target.py`, empty as shipped). The
+  credential reaches the CLI through `OPENAI_API_KEY` only for an env or file reference, so a native or none credential names
+  no `env_key`.
+- **launch.json:** written before the CLI runs, with no secret: the harness, the provider route (name, api, endpoint,
+  subscription), model, effort, pool, subscription, a new `conversation_id` (uuid4) for each fresh start, kind, guard, agent,
+  `guard_installed` and the header names. `resume` is refused with `TargetError(identity)`, before any CLI runs, unless
+  launch.json reads and the harness, route, model, effort, pool, subscription, conversation_id, kind, guard and agent, and the
+  session id of the state folder's own start event, all match. A resume keeps the conversation_id.
+- **Guard admission:** a guarded launch (kind `node` or `pr`, or a guard role) first needs the adapter's installation check.
+  claude-code: `<plugin>/hooks/hooks.json` parses, has a PreToolUse command naming `claude_code.py`, and
+  `<plugin>/hooks/claude_code.py` exists. codex: the plugin's `hooks/codex.py` exists and `codex features list` reports hooks
+  enabled. A guard role also takes a `role_check.py snapshot` into `<state_dir>/snapshot` before its CLI runs. A failure is
+  `TargetError(guard)` and no CLI runs. The request's plugin is resolved once to an absolute real path (a relative one
+  against the harness's own directory), which is both checked and given to the CLI; a guarded launch with an empty plugin
+  is refused. A codex role keeps its guard role's hook, and its developer instructions are the
+  agent's definition: the plugin's `agents/<role>.md` for `noodlebot:<role>`, and for a bare guard-role name with no
+  `.claude/agents/<name>.md` in the worktree.
+- **Handoff:** `target_handoff(state_dir, worktree)` returns `{"ok": True}`, or raises `TargetError(guard)` when launch.json
+  cannot be read or a guarded launch lacks `guard_installed: true` or `session.rc`. Each start and resume removes `session.rc` before its
+  CLI runs, so an interrupted run has none. A guard role's
+  `role_check.py check --role <guard>` against its snapshot must exit 0; when it fails or cannot run, a missing snapshot
+  included, the handoff raises `TargetError(result_check)`. An unguarded session passes.
+- **Headers:** each `provider.headers` entry is (name, value, source). `capabilities()` names the headers the CLI sends itself
+  (`native`: claude-code's `x-claude-code-session-id` with the conversation id; codex has none) and whether the adapter maps
+  the others (`mapped`: claude-code always, through `ANTHROPIC_CUSTOM_HEADERS`; codex only for an openai-responses endpoint,
+  through `env_http_headers`, with the values in `NOODLEBOT_HEADER_<n>` and never in argv). A required header that is neither
+  native nor mapped makes `validate` `unavailable`, its reason naming the header only, and `start` refuses without running
+  anything.
+- **Events and result:** a start or resume copies the CLI's stream to stdout (`session.jsonl` when the caller redirects it there,
+  as run-session.sh does) and writes `events.jsonl` as the lines arrive, with the backend's own reader. After the CLI ends and
+  `session.rc` is written, `events.jsonl` is rebuilt from the raw log with the backend's replay, so it also holds the events
+  that come from `session.stderr` and the exit code, and deleting it gives the same events through `target_events`.
+  `target_result` reads the current attempt's part of the raw log only (from the offset in `target.pos`): `outcome`
+  (`success`; `error`, also for a result marked `is_error`; `limit`, for a failed result or a nonzero exit that names a
+  usage limit; `cutoff` when the attempt ended with `session.rc` and no result; or `unknown`), `text` and `tokens` of that
+  attempt, `exit_code` (from `session.rc`), `session_id` (the start event's) and `identity` (launch.json's fields). A SIGTERM
+  to the harness reaches the CLI, and `session.rc` is then its exit code (143).
+- **Token buckets:** `input`, `output`, `cache_read` and `cache_write`, each disjoint, an int or None; `missing` lists the None
+  ones. claude-code: `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens` of the result
+  line's usage. codex: `input` is `input_tokens` minus `cached_input_tokens`, `cache_read` is `cached_input_tokens`,
+  `cache_write` is None, and `output` is `output_tokens`, all from the current attempt's last `turn.completed` usage.
+
 ## Across harnesses
 
 One row per operation of `harness.py` and per event type. Claude Code is implemented; Codex is implemented (S25) from its schema

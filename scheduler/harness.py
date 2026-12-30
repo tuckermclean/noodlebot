@@ -95,6 +95,32 @@ def codex_quota(now):
     return _load("codex").quota_read(now)
 
 
+# S50: the target operations (harnesses/README.md, "Target operations") live in scheduler/harness_targets.py. A script
+# is compiled on every run, so that module is loaded on the first use of one of these names, once per process (PEP 562);
+# the names are the module's own objects, so their identities are stable.
+_TARGET_NAMES = ("TargetError", "TARGET_OPERATIONS", "TARGET_ADAPTERS", "register_adapter", "target_operations",
+                 "target_validate", "target_capabilities", "target_start", "target_resume", "target_events",
+                 "target_result", "target_handoff")
+_TARGETS = []
+
+
+def _targets():
+    """scheduler/harness_targets.py, loaded and compiled once per process."""
+    if not _TARGETS:
+        spec = importlib.util.spec_from_file_location("harness_targets", os.path.join(HERE, "harness_targets.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _TARGETS.append(mod)
+    return _TARGETS[0]
+
+
+def __getattr__(name):
+    """PEP 562: the target operations' public names, read from harness_targets.py; another missing name is an error."""
+    if name in _TARGET_NAMES:
+        return getattr(_targets(), name)
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
+
+
 # S26 Changes 2: the keys a profile that names the codex harness does not take (Codex's own login is its credential, and it
 # has no endpoint, no single-model key and no subagent override). The built-in codex profile's file, optional, gives its
 # tier keys only.

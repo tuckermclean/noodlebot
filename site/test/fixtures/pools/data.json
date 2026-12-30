@@ -1,0 +1,15 @@
+{
+  "now": 1800000000000,
+  "manifest": {"version": 1, "updated": 1799999880, "seen": 1799999940},
+  "files": {
+    "throttle.json": {
+      "windows": [
+        {"name": "five_hour", "utilization": 0.62, "resets_at": 1800007800, "status": "allowed", "observed_at": 1799999900},
+        {"name": "seven_day", "utilization": 0.31, "resets_at": 1800400000, "status": "allowed_warning"}
+      ],
+      "held": true,
+      "reason": "throttle-only-reason: projected 95% before the reset",
+      "history": [{"t": 1799990000, "u": 0.1}, {"t": 1799995000, "u": 0.4}, {"t": 1799999900, "u": 0.62}]
+    }
+  }
+}

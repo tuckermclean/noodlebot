@@ -1,0 +1,28 @@
+{
+  "pools": [
+    {"name": "zeta-sub", "harness": "claude-code", "state": "eligible", "reason": "room in both windows", "reopens": null,
+     "windows": [
+       {"name": "five_hour", "utilization": 0.62, "resets_at": 1800000420, "status": "allowed"},
+       {"name": "seven_day", "utilization": 0.31, "resets_at": 1800180000, "status": "allowed_warning"}],
+     "running": 1, "max_sessions": 3, "spend": null,
+     "history": [{"t": 1799990000, "u": 0.1}, {"t": 1799995000, "u": 0.4}, {"t": 1799999900, "u": 0.62}]},
+    {"name": "alpha-codex", "harness": "codex", "state": "soft_hold", "reason": "five-hour window nearly full", "reopens": 1800007800,
+     "windows": [
+       {"name": "five_hour", "utilization": 0.9, "resets_at": 1800010800, "status": "allowed_warning"},
+       {"name": "weekly", "utilization": null, "resets_at": 1800350000, "status": null}],
+     "running": 0, "max_sessions": null, "spend": null, "history": []},
+    {"name": "mid-metered", "harness": "opencode", "state": "hard_hold", "reason": "spend limit nearly reached", "reopens": 1800002700,
+     "windows": [], "running": 0, "max_sessions": 2,
+     "spend": {"settled_usd": 11.25, "unknown_usd": 4.5, "reserved_usd": 1.25, "limit_usd": 40}, "history": []},
+    {"name": "beta-off", "harness": null, "state": "off", "reason": null, "reopens": null,
+     "windows": [], "running": 0, "max_sessions": null,
+     "spend": {"settled_usd": 6.75, "unknown_usd": 0, "reserved_usd": 0, "limit_usd": null}, "history": []}
+  ],
+  "month": {"month": "2031-07", "spend_usd": 12.5, "budget_usd": 100},
+  "recent": [
+    {"pool": "ghost-newest", "harness": "harn-one", "kind": "node", "started": 1799999580},
+    {"pool": "ghost-middle", "harness": "harn-two", "kind": "issue", "started": 1799998620},
+    {"pool": "ghost-oldest", "harness": null, "kind": "pr", "started": 1799996700}
+  ],
+  "summary": {"open": ["zeta-sub", "open-second"], "reopens": null}
+}

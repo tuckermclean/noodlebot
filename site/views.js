@@ -132,27 +132,91 @@ function countdown(resetsAt, nowMs) {
   return `resets in ${h ? `${h} h ${mins % 60} min` : `${mins} min`}`;
 }
 
-export function renderThrottle(data, ctx) {
-  const t = data.files['throttle.json'] || { windows: [], held: false, reason: null, history: [] };
-  const windows = t.windows || [];
-  const isExpired = (w) => w?.resets_at != null && w.resets_at * 1000 <= ctx.now;
-  const wins = windows.map((w) => {
-    const expired = isExpired(w);
+// a window (W06, W11): its name and percentage, its meter, its reset time with the countdown, its observation and its
+// status. A window whose reset is past shows no meter and says Unknown.
+const isExpired = (w, now) => w?.resets_at != null && w.resets_at * 1000 <= now;
+function windowItems(windows, now) {
+  return windows.map((w) => {
+    const expired = isExpired(w, now);
     const has = !expired && w.utilization != null;
     const pct = expired ? 'Unknown' : has ? `${Math.round(w.utilization * 100)}%` : 'n/a';
     const gauge = has ? `<meter value="${e(w.utilization)}" min="0" max="1" high="0.8" optimum="0">${pct}</meter>` : '';
     const reset = w.resets_at == null ? '<p class="reset">resets n/a</p>'
-      : `<p class="reset">${utc(w.resets_at)}${expired ? '' : ` <span class="countdown">${countdown(w.resets_at, ctx.now)}</span>`}</p>`;
+      : `<p class="reset">${utc(w.resets_at)}${expired ? '' : ` <span class="countdown">${countdown(w.resets_at, now)}</span>`}</p>`;
     const hasObservation = Number.isFinite(w.observed_at) && Number.isFinite(new Date(w.observed_at * 1000).getTime());
     const observed = hasObservation ? `<p class="observed">observed ${utc(w.observed_at)}</p>` : '';
     return `<li class="window" data-window="${e(w.name)}"><div class="window-head"><h2>${e(w.name)}</h2><span class="pct">${pct}</span></div>` +
       `${gauge}${reset}${observed}<p class="status">${e(expired ? '' : w.status ?? '')}</p></li>`;
   }).join('');
+}
+
+export function renderThrottle(data, ctx) {
+  if (data.files['pools.json']) return page('throttle', data, ctx, poolsBody(data.files['pools.json'], ctx));
+  const t = data.files['throttle.json'] || { windows: [], held: false, reason: null, history: [] };
+  const windows = t.windows || [];
   const state = t.held ? `<p class="held">${badge('held')} <span class="reason">${e(t.reason ?? '')}</span></p>` : `<p class="open">${badge('open')}</p>`;
-  const historyExpired = isExpired(windows.find((w) => w.name === 'five_hour'));
+  const historyExpired = isExpired(windows.find((w) => w.name === 'five_hour'), ctx.now);
   const body = `<h1>Throttle</h1><div class="panel" data-held="${t.held ? 'true' : 'false'}">${state}</div>` +
-    `<ul class="windows">${wins}</ul><div class="panel chart-panel">${history(historyExpired ? [] : t.history)}</div>`;
+    `<ul class="windows">${windowItems(windows, ctx.now)}</ul><div class="panel chart-panel">${history(historyExpired ? [] : t.history)}</div>`;
   return page('throttle', data, ctx, body);
+}
+
+// ---- the pools (W09): with pools.json in the data the throttle view is the pools view: the overall line (the first thing
+// under the heading), the month's metered spend, a card per pool, and the strip of the recent sessions, newest first.
+const usd = (v) => `$${v.toFixed(2)}`;
+const stateText = (s) => String(s ?? '').replace(/_/g, ' ');
+
+// a metered pool's spend: its settled, unknown and reserved spend against its limit (a meter only when there is a limit)
+function spendBlock(s) {
+  const settled = num(s.settled_usd), unknown = num(s.unknown_usd), reserved = num(s.reserved_usd);
+  const spent = settled + unknown + reserved;
+  const parts = `(settled ${usd(settled)}, unknown ${usd(unknown)}, reserved ${usd(reserved)})`;
+  if (s.limit_usd == null) return `<p class="spend">spend ${usd(spent)} ${parts}</p>`;
+  const limit = num(s.limit_usd);
+  const meter = limit > 0 ? `<meter value="${spent}" min="0" max="${limit}" high="${limit * 0.8}" optimum="0">${usd(spent)} of ${usd(limit)}</meter>` : '';
+  return `<p class="spend">spend ${usd(spent)} of ${usd(limit)} limit ${parts}</p>${meter}`;
+}
+
+// a pool's card: its name and harness; its state, a badge whose data-state is the state, with the reason; the time it
+// reopens with the countdown; its windows as W06's; its five-hour history where it has one; its spend where it is metered
+function poolCard(p, now) {
+  const windows = p.windows || [];
+  const hist = isExpired(windows.find((w) => w.name === 'five_hour'), now) ? [] : p.history || [];
+  const reopens = p.reopens == null ? '' : `<p class="reset">${utc(p.reopens)} <span class="countdown">${countdown(p.reopens, now)}</span></p>`;
+  return `<li class="card pool-card" data-pool="${e(p.name)}"><div class="card-head"><h2>${e(p.name)}</h2>${p.harness ? `<span class="harness">${e(p.harness)}</span>` : ''}</div>` +
+    `<p class="pool-state"><span class="badge" data-state="${e(p.state)}">${e(stateText(p.state))}</span>${p.reason ? ` <span class="reason">${e(p.reason)}</span>` : ''}</p>${reopens}` +
+    `${windows.length ? `<ul class="pool-windows">${windowItems(windows, now)}</ul>` : ''}` +
+    `${p.spend ? spendBlock(p.spend) : ''}${hist.length ? `<div class="chart-panel">${history(hist)}</div>` : ''}</li>`;
+}
+
+// the router's trail (W10), under the strip: pools.json's routes in the file's order (newest first), one line per pick
+// with its model and its pool, then its role, rung and time; a pick that moved from another pool says "from <pool>".
+// No routes, or an empty list: no trail.
+const routeItem = (r) => `<li><span class="route-model">${e(r.model)}</span> <span class="route-pool">${e(r.pool)}</span>` +
+  `${r.moved_from ? ` <span class="route-moved">from ${e(r.moved_from)}</span>` : ''} ` +
+  `<span class="route-role">${e(r.role)}, rung ${e(r.rung)}</span> <time>${e(r.time)}</time></li>`;
+const routeTrail = (routes) => Array.isArray(routes) && routes.length
+  ? `<section class="panel trail" data-section="routes"><h2>Recent routes</h2><ul>${routes.map(routeItem).join('')}</ul></section>`
+  : '';
+
+function poolsBody(P, ctx) {
+  const S = P.summary || {};
+  const open = S.open || [];
+  const overall = open.length ? `new work can start on: ${open.map((n) => e(n)).join(', ')}`
+    : S.reopens == null ? 'every pool is held' : `every pool is held until ${utc(S.reopens)}`;
+  let month = '';
+  if (P.month) {
+    const spend = num(P.month.spend_usd), budget = num(P.month.budget_usd);
+    const left = budget >= spend ? `${usd(budget - spend)} remaining` : `${usd(spend - budget)} over budget`;
+    month = `<p class="month">${e(P.month.month)}: metered spend ${usd(spend)} of ${usd(budget)} budget, ${left}</p>`;
+  }
+  const recent = [...(P.recent || [])].sort((a, b) => b.started - a.started);
+  const strip = recent.length ? `<section class="panel strip" data-section="recent"><h2>Recent sessions</h2><ul>` +
+    recent.map((r) => `<li><span class="pool-name">${e(r.pool)}</span>${r.harness ? ` <span class="harness">${e(r.harness)}</span>` : ''} ` +
+      `<span class="age">${e(ageText(r.started, ctx.now))}</span></li>`).join('') + '</ul></section>' : '';
+  const cards = (P.pools || []).map((p) => poolCard(p, ctx.now)).join('');
+  return `<h1>Throttle</h1><p class="overall">${overall}</p>${month}${cards ? `<ul class="cards">${cards}</ul>` : ''}${strip}` +
+    routeTrail(P.routes);
 }
 
 const eventItem = (v, isNew = false) => `<li${isNew ? NEW : ''}><time>${e(v.time)}</time> <span class="ev-repo">${e(v.repo)}</span> <span class="ev-text">${e(v.text)}</span></li>`;

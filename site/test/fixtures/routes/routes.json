@@ -1,0 +1,5 @@
+[
+  {"time": "2027-01-15T07:59:00Z", "role": "implementer", "rung": 2, "model": "model-kestrel", "pool": "zeta-sub", "moved_from": "alpha-codex"},
+  {"time": "2027-01-15T07:50:00Z", "role": "tester", "rung": 1, "model": "model-heron", "pool": "mid-metered", "moved_from": null},
+  {"time": "2027-01-15T07:40:00Z", "role": "reviewer", "rung": 3, "model": "model-osprey", "pool": "alpha-codex", "moved_from": null}
+]

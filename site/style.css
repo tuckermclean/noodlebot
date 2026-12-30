@@ -154,6 +154,32 @@ svg { max-width: 100%; height: auto; }
 .chart .area { fill: var(--accent); fill-opacity: 0.15; }
 .chart .line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
 
+/* the pools (W09): the overall and month lines, a card per pool (a .cards grid, so it wraps and stacks at 40rem), the
+   strip of the recent sessions. A pool's windows are W06's, drawn flat inside its card. */
+.overall { margin: var(--space-3) 0 var(--space-2); font-size: var(--fs-lg); font-weight: 600; }
+.month { margin: 0 0 var(--space-3); color: var(--muted); font-size: var(--fs-sm); }
+.pool-card .harness, .strip .harness, .strip .age { color: var(--muted); font-size: var(--fs-sm); }
+.pool-state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: var(--space-2) 0 0; }
+.pool-state .reason { color: var(--muted); font-size: var(--fs-sm); }
+.pool-card .reset, .pool-card .spend { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--fs-sm); }
+.pool-card .countdown { color: var(--text); font-weight: 600; }
+.pool-windows { list-style: none; padding: 0; margin: var(--space-2) 0 0; display: grid; gap: var(--space-2); }
+.pool-card .window { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 0; }
+.pool-card .badge[data-state="eligible"] { background: var(--state-ready); color: var(--on-state); border-color: transparent; }
+.pool-card .badge[data-state="soft_hold"] { background: var(--state-held); color: var(--on-state); border-color: transparent; }
+.pool-card .badge[data-state="hard_hold"] { background: var(--state-failed); color: var(--on-state); border-color: transparent; }
+.pool-card .badge[data-state="off"] { background: var(--state-other); color: var(--on-state); border-color: transparent; }
+.strip ul { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.strip li { padding: var(--space-1) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface-2); font-size: var(--fs-sm); }
+.strip .pool-name { font-weight: 600; }
+
+/* the router's trail (W10): under the strip, one line per pick; a moved pick's "from <pool>" in the warning colour */
+.trail ul { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-1); font-size: var(--fs-sm); }
+.trail .route-model, .trail .route-pool { font-weight: 600; }
+.trail .route-moved { color: var(--warn); }
+.trail .route-role, .trail time { color: var(--muted); }
+.trail time { font-family: var(--mono); }
+
 /* the activity */
 .filter a { margin-right: var(--space-3); }
 .filter a[aria-current="true"] { font-weight: 700; color: var(--text); text-decoration: none; background: var(--surface-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-pill); }
