@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | D06, D26 | none | M |
+| now | D06, D26 | D37 | M |
 
 **Owns:** in `scheduler/runtests.sh`, the check of the top folder's files and its `LOST` line; `scheduler/runtests-d36.test.sh` (new) and its entry in the Makefile's `TESTS`; in `AGENTS.md`, the sentence on this check in the `make test` bullet; and only the script or test code the diagnosis shows removes the files, with its regression case.
 **Resolves:** #471
