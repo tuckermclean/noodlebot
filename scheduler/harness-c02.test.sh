@@ -276,4 +276,84 @@ ck "C02-AC-6 claude-code, edge: harness.dispatches(dir) equals the CLI's list" s
 ck "C02-AC-6 fake: harness.dispatches(dir) equals the CLI's list" same fake "$tmp/fakestate" "$tmp/fake.out" 2
 ck "C02-AC-6 the README names the dispatches operation" grep -q 'dispatches' "$src/harnesses/README.md"
 
+
+# --- C06-AC-3: the target-priced counterparts of the cost assertions. The main log in a state folder whose launch.json has a
+# `billing` key (a target session). The dispatch cost is the target's rates on the dispatch's counts when its model is the
+# target's; the list price it replaces is kept as provider_usd. Without the key the folder is historical: as it was.
+cat >"$tmp/chk6.py" <<'PY'
+import json
+import sys
+
+RATES = {"input_usd_per_mtok": 3, "output_usd_per_mtok": 15, "cache_read_usd_per_mtok": 0.3,
+         "cache_write_usd_per_mtok": 3.75}
+
+
+def load(path):
+    with open(path) as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+def near(a, b):
+    return isinstance(a, (int, float)) and not isinstance(a, bool) and abs(a - b) < 1e-9
+
+
+def launch(folder, billing):
+    doc = {"harness": "claude-code", "provider": {"name": "anthropic"}, "model": "claude-sonnet-5-5", "effort": "high",
+           "pool": "p1", "subscription": "sub", "conversation_id": "c1"}
+    if billing != "-":
+        doc.update(billing=RATES if billing == "rates" else json.loads(billing), target_name="t1", unknown_usd=1.0)
+    with open(folder + "/launch.json", "w") as f:
+        json.dump(doc, f)
+
+
+def main(check, path):
+    L = load(path)
+    assert len(L) == 4, "%d objects" % len(L)
+    t1, i1, i2, r1 = L
+    if check == "priced":
+        assert near(t1["cost_usd"], 0.00318), "cost_usd %r, want the target's 0.00318" % t1["cost_usd"]
+        b = t1["billing"]
+        assert (b["target"], b["basis"], b["reason"], b["rates"]) == ("t1", "target-priced", None, RATES), b
+        assert isinstance(b["provider_usd"], str) and near(float(b["provider_usd"]), 0.00182), b["provider_usd"]
+    elif check == "other-model":
+        for d in (i1, i2, r1):
+            b = d["billing"]
+            assert d["cost_usd"] is None and b["basis"] == "unknown" and b["reason"], (d["cost_usd"], b)
+        assert i1["billing"]["provider_usd"] is None, i1["billing"]
+        assert near(float(r1["billing"]["provider_usd"]), 0.001612), r1["billing"]
+        assert (i1["input_tokens"], i1["output_tokens"]) == (12, 300), i1
+    elif check == "no-rate":
+        b = t1["billing"]
+        assert t1["cost_usd"] is None and b["basis"] == "unknown" and b["reason"], (t1["cost_usd"], b)
+    elif check == "subscription":
+        for d in L:
+            b = d["billing"]
+            assert d["cost_usd"] is None and (b["target"], b["basis"]) == ("t1", "subscription"), (d["cost_usd"], b)
+        assert near(float(t1["billing"]["provider_usd"]), 0.00182), t1["billing"]
+    else:
+        raise SystemExit("unknown check " + check)
+
+
+if sys.argv[1] == "launch":
+    launch(sys.argv[2], sys.argv[3])
+else:
+    main(*sys.argv[1:3])
+PY
+# tgt <name> <billing>: a state folder with the main log and that launch.json, its dispatches in $tmp/<name>.out
+tgt() {
+	mkdir -p "$tmp/$1"
+	cp "$fx/main/session.jsonl" "$tmp/$1/session.jsonl"
+	python3 -I -B "$tmp/chk6.py" launch "$tmp/$1" "$2"
+	disp "$tmp/$1.out" "$tmp/$1"
+}
+py6() { python3 -I -B "$tmp/chk6.py" "$1" "$2"; }
+tgt metered rates
+tgt norate '{"input_usd_per_mtok": 3, "output_usd_per_mtok": 15, "cache_read_usd_per_mtok": 0.3}'
+tgt subscr '"subscription"'
+tgt hist -
+ck "C06-AC-3 metered target: a dispatch on the target's model costs the target's rates, the list price kept apart" py6 priced "$tmp/metered.out"
+ck "C06-AC-3 metered target: a dispatch on another model has unknown spend with a reason, its counts kept" py6 other-model "$tmp/metered.out"
+ck "C06-AC-3 metered target: a counted bucket with no rate leaves the spend unknown" py6 no-rate "$tmp/norate.out"
+ck "C06-AC-3 subscription target: no dollar cost, basis subscription" py6 subscription "$tmp/subscr.out"
+ck "C06-AC-3 a launch.json without billing is historical: the dispatches are byte-identical" cmp "$tmp/main" "$tmp/hist.out"
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

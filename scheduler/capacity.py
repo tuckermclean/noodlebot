@@ -5,6 +5,7 @@
   capacity.py [--now EPOCH] release --profile P --claim KEY
   capacity.py [--now EPOCH] settle --profile P --claim KEY --basis reported|unknown|none [--cost USD]
                             [--earlier-cost USD] [--earlier-unknown N]
+  capacity.py [--now EPOCH] settle-target --state-dir DIR --claim KEY
   capacity.py [--now EPOCH] hold --profile P --kind cooldown|balance [--until EPOCH]
   capacity.py [--now EPOCH] provider --profile P [--cap USD] [--balance USD]
   capacity.py [--now EPOCH] refresh --profile P
@@ -61,6 +62,18 @@ pool, its spend against its limit. The refusals are view's, as select judges the
 spend against MONTHLY_USD when the budget file is readable. It takes no lock, claim or reservation, writes nothing (not the
 ledger, its marker, the lock or the state folder), makes no provider call and reads the Codex quota from its cache only.
 A ledger that is missing, lost or corrupt gives "pools": [].
+
+C06 (C06-AC-2, C06-AC-3): settle-target settles a target session's attempts, one billing record each from
+harness.target_billing of DIR (its launch.json and target.attempts), into the pool each attempt names, once each. A
+target-priced attempt adds its USD to the pool's settled_usd and to the UTC month's (--now). An unknown metered attempt
+adds its unknown_usd to unknown_usd and to the month's, and the claim's reservation is kept as exposure in ended. A
+subscription attempt is charged nothing and records the pool's windows observed at --now (observation) with
+allowance_delta "unavailable". The records are the pool's settled_attempts, keyed by attempt id: an id already there adds
+nothing (a repeat, a resume, a later month). The claim KEY is released; it is kept as ended only when a new attempt is
+unknown. DIR's billing.jsonl is rewritten from the ledger's records. settle-target exits 1 and records nothing without
+launch.json or attempts, or when the ledger is unreadable or not writable; when billing.jsonl cannot be written it exits 1
+after recording the ledger, and the next call rewrites it. observation gives a pool's windows not yet reset at now: []
+when there are none (unavailable).
 """
 import argparse
 import fcntl
@@ -329,6 +342,9 @@ def values(en):
                                            or number(m.get("settled_usd")) is None
                                            or number(m.get("unknown_usd")) is None for k, m in months.items()):
         raise ValueError("months")
+    settled = en.get("settled_attempts", {})   # C06-AC-2: the attempts settled into this pool, {attempt id: its record}
+    if not isinstance(settled, dict) or any(not isinstance(rec, dict) for rec in settled.values()):
+        raise ValueError("settled_attempts")
     hold = en.get("balance_hold", False)
     if not isinstance(hold, bool):
         raise ValueError("balance_hold")
@@ -420,6 +436,15 @@ def monthly(led, now, key=None):
         reserved += sum(cl["reserve"] for k, cl in v["claims"].items() if k != key)
         reserved += sum(e["reserve"] for e in v["ended"] if month_of(e["time"]) == month)
     return month, settled, unknown, reserved, settled + unknown + reserved
+
+
+def observation(led, pool, now):
+    """The observed windows of a pool that have not reset at now (C06-AC-3): [{"window", "utilization", "observed" (epoch or
+    None), "resetsAt"}] in the record's order; a window whose resetsAt is not after now is left out. [] (unavailable) when
+    the pool has no record or none of its windows is unexpired."""
+    en = led["profiles"].get(pool) or {}
+    return [{"window": n, "utilization": w["utilization"], "observed": w.get("observed"), "resetsAt": w["resetsAt"]}
+            for n, w in values(en)["windows"].items() if w["resetsAt"] > now]
 
 
 def load(state):
@@ -1039,6 +1064,119 @@ def settle(en, a, c):
     mon["unknown_usd"] += unk
 
 
+def target_records(folder_):
+    """harness.target_billing(folder_): one billing record per attempt of a target session, in order (C06-AC-2). Only
+    settle-target reads them, so harness.py is imported here, and the module's other commands run without it."""
+    import harness
+    return harness.target_billing(folder_)
+
+
+def write_lines(path, lines):
+    """path replaced atomically by lines: a temporary file beside it, then os.replace (C06-AC-2)."""
+    fd, tmp = tempfile.mkstemp(prefix="billing.", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def settle_target(state, folder_, key, now):
+    """settle-target (C06-AC-1 and -2, the ledger side): the target session in folder_ settles each of its attempts into the
+    pool the attempt names, once, and into the UTC month of now. Exit 0 when recorded; 1 with nothing recorded without a
+    launch.json or attempts, or when the ledger is unreadable or cannot be written; 1 also when billing.jsonl cannot be
+    written, after the ledger is recorded (the next call rewrites it). Per attempt, in order: a target-priced
+    attempt adds its usd to settled_usd and to the month's; an unknown metered attempt adds its unknown_usd to unknown_usd
+    and to the month's, and the claim's reservation is kept in ended; a subscription attempt is charged nothing and keeps
+    the pool's windows observed at now, with allowance_delta "unavailable". Each record is the attempt's billing record
+    plus "time", kept under the attempt's id in the pool's settled_attempts: an id already there adds nothing. The claim
+    is popped once per pool and kept as ended only when one of that pool's new attempts is unknown. Then folder_'s
+    billing.jsonl is rewritten from the ledger's records of its attempts, which repairs a write that was lost. The records
+    are read and billing.jsonl is written while the ledger lock is held, so two calls cannot leave an older list in place.
+    settle-target is called only after the session's CLI has ended and before the next claim under the same key."""
+    if not folder_ or not key:
+        say("capacity: settle-target needs a state folder and a claim key; nothing is recorded")
+        return 1
+    folder_ = folder(folder_)
+    if not os.path.isfile(os.path.join(folder_, "launch.json")):
+        say("capacity: settle-target: %s has no launch.json; nothing is recorded" % folder_)
+        return 1
+    try:
+        os.makedirs(state, exist_ok=True)
+    except OSError:
+        pass   # the lock below then fails, and nothing is recorded
+    fd = lock(state)
+    if fd is None:
+        say("capacity: settle-target: capacities.json cannot be locked; nothing is recorded")
+        return 1
+    try:
+        led, writable, acct = accounting(state, fd)
+        if not writable:
+            say("capacity: settle-target: capacities.json %s; nothing is recorded" % acct)
+            return 1
+        recs = target_records(folder_)   # under the lock (C06-AC-2): read with the ledger, then billing.jsonl below
+        if not recs:
+            say("capacity: settle-target: %s has no target attempts; nothing is recorded" % folder_)
+            return 1
+        if any(not isinstance(r.get("pool"), str) or not r["pool"] for r in recs):
+            say("capacity: settle-target: an attempt of %s names no pool; nothing is recorded" % folder_)
+            return 1
+        where = {att: name for name, en in led["profiles"].items() for att in en.get("settled_attempts", {})}
+        touched = {}   # pool -> whether one of its new attempts is unknown
+        for r in recs:
+            pool = r["pool"]
+            touched.setdefault(pool, False)
+            if r["attempt"] in where:
+                continue   # settled already: a repeat, a resume's earlier attempt or a later month (C06-AC-2)
+            en = led["profiles"].setdefault(pool, {})
+            v = values(en)
+            rec = dict(r, time=now)
+            if r.get("billing") == "subscription":
+                rec["allowance_delta"] = "unavailable"
+                rec["windows"] = {w["window"]: {k: w[k] for k in ("utilization", "observed", "resetsAt")}
+                                  for w in observation(led, pool, now)}
+            else:
+                mon = en.setdefault("months", {}).setdefault(month_of(now), {"settled_usd": 0.0, "unknown_usd": 0.0})
+                if r.get("basis") == "target-priced" and r.get("usd") is not None:
+                    en["settled_usd"] = v["settled_usd"] + float(r["usd"])
+                    mon["settled_usd"] += float(r["usd"])
+                else:
+                    en["unknown_usd"] = v["unknown_usd"] + float(r["unknown_usd"])
+                    mon["unknown_usd"] += float(r["unknown_usd"])
+                    touched[pool] = True
+            en.setdefault("settled_attempts", {})[r["attempt"]] = rec
+            where[r["attempt"]] = pool
+        for pool, unknown in touched.items():
+            en = led["profiles"].get(pool, {})   # a pool with no record holds no claim
+            claim = en.get("claims", {}).pop(key, None)
+            if claim is not None and unknown:
+                en.setdefault("ended", []).append({"claim": key, "time": now, "reserve": claim["reserve"]})
+        try:
+            write(state, led)
+        except OSError as e:
+            say("capacity: settle-target: capacities.json cannot be written (%s)" % (e.strerror or e))
+            return 1
+        lines, seen = [], set()
+        for r in recs:
+            if r["attempt"] not in seen:
+                seen.add(r["attempt"])
+                rec = led["profiles"][where[r["attempt"]]]["settled_attempts"][r["attempt"]]
+                lines.append(json.dumps(rec, sort_keys=True) + "\n")
+        path = os.path.join(folder_, "billing.jsonl")
+        try:
+            write_lines(path, lines)
+        except OSError as e:
+            say("capacity: settle-target: %s cannot be written (%s)" % (path, e.strerror or e))
+            return 1
+    finally:
+        os.close(fd)
+    return 0
+
+
 def change(a, c, writable, state):
     """release, settle, hold, provider or refresh: one profile's record changes and is written (T06-AC-4, -10, -13 to -15).
     Exit 0, or 1 when nothing could be recorded."""
@@ -1269,6 +1407,10 @@ def main():
                    help="the reported cost in USD of the session's earlier attempts (a resumed session's), spent too")
     t.add_argument("--earlier-unknown", type=count_arg, default=0,
                    help="how many earlier attempts had no authoritative cost: each is charged as unknown")
+    st = sub.add_parser("settle-target",
+                        help="a target session's attempts settled into their pool and UTC month, each once (C06)")
+    st.add_argument("--state-dir", required=True, help="the session's state folder: its launch.json and target.attempts")
+    st.add_argument("--claim", required=True, help="the claim's key: the unit folder")
     h = sub.add_parser("hold", help="a provider-error cooldown, or a balance hold")
     h.add_argument("--profile", required=True)
     h.add_argument("--kind", required=True, choices=("cooldown", "balance"))
@@ -1287,6 +1429,8 @@ def main():
         if a.command == "pools":
             print(json.dumps(pools(os.path.join(data, "state"), now), sort_keys=True))
             return 0
+        if a.command == "settle-target":
+            return settle_target(os.path.join(data, "state"), a.state_dir, a.claim, now)
         out, rc = run(a, now, os.path.join(data, "state"), fixed_now=a.now)
     except Exception as e:   # the reason on stderr and exit 1: a crash starts nothing, as a refusal does
         print("capacity.py: %s" % e, file=sys.stderr)

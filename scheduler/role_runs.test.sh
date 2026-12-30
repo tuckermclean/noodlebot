@@ -502,4 +502,100 @@ ck "C03-AC-7 a resolution review has slice and attempt null" c7has "$R" 'resolut
 ck "C03-AC-7 triage section 4: the line's label is pr-<N> resolution review <n>" c7hasf "$T" 'pr-<N> resolution review <n>'
 ck "C03-AC-7 triage section 4: the session appends the line (not the reviewer)" c7has "$T" 'session.{0,100}append'
 
+
+# --- C06-AC-3: the target-priced counterparts. The state folder's launch.json has a `billing` key: each filled line takes
+# the target's cost and a "billing" object; a subscription's line also the shared pool's observed windows from the ledger of
+# <state-dir>/../../../capacities.json. Historical lines (the cases above) gain no key.
+cat >"$tmp/chk6.py" <<'PY'
+import json
+import sys
+import time
+
+RATES = {"input_usd_per_mtok": 3, "output_usd_per_mtok": 15, "cache_read_usd_per_mtok": 0.3,
+         "cache_write_usd_per_mtok": 3.75}
+
+
+def load(path):
+    with open(path) as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+def near(a, b):
+    return isinstance(a, (int, float)) and not isinstance(a, bool) and abs(a - b) < 1e-9
+
+
+def setup(st, billing, pool):
+    billing = RATES if billing == "rates" else billing
+    doc = {"harness": "claude-code", "provider": {"name": "anthropic"}, "model": "claude-sonnet-5-5", "effort": "high",
+           "pool": pool, "subscription": "sub", "conversation_id": "c1", "billing": billing, "target_name": "t1",
+           "unknown_usd": 1.0}
+    with open(st + "/launch.json", "w") as f:
+        json.dump(doc, f)
+    with open(st + "/target.attempts", "w") as f:
+        f.write(json.dumps({"attempt": "c1:1", "offset": 0, "billing": billing, "target_name": "t1", "pool": pool,
+                            "subscription": "sub", "unknown_usd": 1.0}) + "\n")
+
+
+def ledger(path):
+    now = int(time.time())
+    with open(path, "w") as f:
+        json.dump({"profiles": {"p1": {"windows": {
+            "five_hour": {"utilization": 0.62, "resetsAt": now + 3600, "observed": now - 7200},
+            "seven_day": {"utilization": 0.4, "resetsAt": now + 86400},
+            "old": {"utilization": 0.9, "resetsAt": now - 60, "observed": now - 9000}}}}}, f)
+
+
+def main(check, out, led):
+    L = {l["label"]: l for l in load(out) if l.get("kind") == "run"}
+    S = [l for l in load(out) if l.get("kind") == "slice"][0]
+    t, i = L["C03 s1 tester a1"], L["C03 s1 implementer a1"]
+    if check == "metered":
+        assert near(t["cost_usd"], 0.0021), "cost_usd %r, want the target's 0.0021" % t["cost_usd"]
+        b = t["billing"]
+        assert (b["target"], b["basis"], b["rates"]) == ("t1", "target-priced", RATES), b
+        assert near(float(b["provider_usd"]), 0.25), b
+        assert "windows" not in t, t
+        assert i["cost_usd"] is None and i["billing"]["basis"] == "unknown" and i["billing"]["reason"], i
+        assert S["cost_usd"] is None and S["runs_unknown"] == 4, S
+        x = [l for l in load(led) if l.get("label") == t["label"]]
+        assert len(x) == 1 and x[0]["billing"] == b, x
+    elif check in ("windows", "unavailable"):
+        for l in L.values():
+            assert l["cost_usd"] is None and l["billing"]["basis"] == "subscription", l
+        if check == "unavailable":
+            assert t["windows"] == [], t["windows"]
+            return
+        W = {w["window"]: w for w in t["windows"]}
+        assert sorted(W) == ["five_hour", "seven_day"], t["windows"]
+        for w in W.values():
+            assert (w["scope"], w["allowance_delta"]) == ("shared pool", "unavailable"), w
+        a = W["five_hour"]
+        assert near(a["utilization"], 0.62) and 7190 <= a["age_s"] <= 7500, a
+        assert W["seven_day"]["age_s"] is None, W["seven_day"]
+    else:
+        raise SystemExit("unknown check " + check)
+
+
+if sys.argv[1] == "setup":
+    setup(*sys.argv[2:5])
+elif sys.argv[1] == "ledger":
+    ledger(sys.argv[2])
+else:
+    main(*sys.argv[1:4])
+PY
+# tcase <name> <billing> <pool>: case `one` as a target session under <name>, the ledger beside its state folders, filled
+tcase() {
+	mkcase one C03 "$tmp/$1/root"
+	python3 -I -B "$tmp/chk6.py" setup "$st" "$2" "$3"
+	python3 -I -B "$tmp/chk6.py" ledger "$tmp/$1/root/state/capacities.json"
+	fill
+}
+py6() { python3 -I -B "$tmp/chk6.py" "$1" "$out" "$led"; }
+tcase tm rates p1
+ck "C06-AC-3 role runs, metered target: the fill exits 0" rc0
+ck "C06-AC-3 role runs, metered target: target-priced cost and basis on the line and in the ledger; another model unknown" py6 metered
+tcase ts subscription p1
+ck "C06-AC-3 role runs, subscription target: no cost; unexpired shared pool windows with their age, per-run change unavailable" py6 windows
+tcase tu subscription p9
+ck "C06-AC-3 role runs, subscription target whose pool has no observation: windows [] (unavailable)" py6 unavailable
 [ "$fails" -eq 0 ]
