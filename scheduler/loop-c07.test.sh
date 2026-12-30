@@ -7,6 +7,11 @@ mv "$S23" "$tmp/S33" && S23=$tmp/S33 || exit 1
 . "$src/testdata/lib/loop-s32.sh"
 . "$src/testdata/lib/loop-s33.sh"
 . "$src/testdata/lib/loop-s33-end.sh"
+# This test needs the model observed at init on both the refused launch and the successful launch.
+sed '/"session_id":"sid-s33-%s"/{s/sid-s33-%s"}/sid-s33-%s","model":"%s"}/;s/$/ "$id"/;}' \
+    "$S23/bin/claude" >"$S23/bin/claude.c07" &&
+    chmod +x "$S23/bin/claude.c07" &&
+    mv "$S23/bin/claude.c07" "$S23/bin/claude" || exit 1
 
 s23new se
 s32pools se
