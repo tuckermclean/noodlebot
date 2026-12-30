@@ -449,14 +449,16 @@ def target_event(state, route, event, **details):
     appended to routes.jsonl; a failure to write that evidence is logged and does not change admission state.
     """
     def evidence():
-        row = dict(route, event=event, **details)
+        row = dict(route, event=event)
+        # Only observed model and effort can supersede fields on the admitted route.
+        row.update((k, v) for k, v in details.items() if k not in row or k in ("model", "effort"))
         try:
             with open(os.path.join(state, "routes.lock"), "a", encoding="utf-8") as stream:
                 fcntl.flock(stream, fcntl.LOCK_EX)
                 with open(os.path.join(state, "routes.jsonl"), "a", encoding="utf-8") as out:
                     out.write(json.dumps(row, sort_keys=True) + "\n")
-        except OSError as e:
-            sys.stderr.write("capacity.py: route event was not recorded (%s)\n" % (e.strerror or e))
+        except (OSError, TypeError, ValueError) as e:
+            sys.stderr.write("capacity.py: route event was not recorded (%s)\n" % type(e).__name__)
 
     if event not in ("start", "release", "cancel", "settle"):
         sys.stderr.write("capacity.py: unknown target event %s\n" % event)
@@ -480,11 +482,19 @@ def target_event(state, route, event, **details):
             if not isinstance(claim, dict) or claim.get("claim_id") != ident:
                 return False
             if event == "start":
+                if "holder" in details:
+                    holder = details["holder"]
+                    if not isinstance(holder, dict) or set(holder) != {"pid", "start"} \
+                            or any(type(v) is not int for v in holder.values()) or not held(details) \
+                            or claim.get("holder", holder) != holder:
+                        raise ValueError("invalid or conflicting target holder")
+                    claim["holder"] = holder
+                    write(state, ledger)
                 evidence()
                 return True
             del claims[key]
             if event == "settle" and claim.get("metered", claim["reserve"] > 0):
-                spent = number(details.get("spent"))
+                spent = finite(details.get("spent"))   # target billing returns plain decimal strings
                 now = time.time()
                 field = "settled_usd"
                 if spent is None or spent < 0:

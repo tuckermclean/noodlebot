@@ -72,6 +72,9 @@ from fractions import Fraction
 sys.dont_write_bytecode = True   # the modules loaded below leave no __pycache__ in a deployed checkout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import harness   # share dispatch's adapter registry, including adapters registered at runtime
+
 UNIT = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 REFUSED = "none:"   # the start of capacity.py's line when it selects no profile: "none: " and the reasons
 KINDS = ("node", "followup", "update", "feedback", "adopt", "triage", "pickup", "review")
@@ -97,8 +100,6 @@ def sibling(name):
 
 models = sibling("models.py")    # the version 2 policy: read_policy, version_2, check_v2, V2_ROLES, show, not_regular
 catalog = sibling("catalog.py")  # the S30 catalog: load, pools_of, harness_of, POOL, word
-harness = sibling("harness.py")  # the backends, by name, for their capabilities() and roles_capable()
-target_harness = sibling("harness_targets.py")
 target_capacity = sibling("capacity.py")
 
 
@@ -141,11 +142,11 @@ def _target_static_reason(snap, name, kind, guard):
     target = snap.targets[name]
     provider = snap.providers[target.provider]
     try:
-        result = target_harness.target_validate(target, provider)
-        caps = target_harness.target_capabilities(target, provider)
+        result = harness.target_validate(target, provider)
+        caps = harness.target_capabilities(target, provider)
         if kind not in caps["kinds"] or guard is not None and guard not in caps["roles"]:
             return "unsupported session kind or guard"
-        if not all(caps["operations"].get(op) for op in target_harness.TARGET_OPERATIONS):
+        if not all(caps["operations"].get(op) for op in harness.TARGET_OPERATIONS):
             return "missing target operation"
     except Exception as e:
         return "target validation failed (%s)" % type(e).__name__
@@ -230,6 +231,8 @@ def claim_target(snap, state, key, role, rung, blocked=None, kind=None, guard=No
     The rung is the role attempt number: a binding beginning at rung K tries K for attempt 1, K+1 for attempt 2, and so on.
     The selected pool claim and spend reservation are published under capacities.lock before the route is returned.
     """
+    if not isinstance(key, str) or not key.strip() or "\0" in key:
+        raise ValueError("invalid target claim key")
     now = time.time()
     binding = snap.roles.get(role)
     names = []

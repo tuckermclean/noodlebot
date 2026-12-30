@@ -452,6 +452,7 @@ TESTS = \
 	scheduler/targets.test.sh \
 	scheduler/targets-convert.test.sh \
 	scheduler/token_mix.test.sh \
+	scheduler/token_mix-findings.test.sh \
 	scheduler/harness-s50.test.sh \
 	scheduler/harness-s50b.test.sh \
 	scheduler/harness-s50c.test.sh \

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read final token totals from recorded session logs and compare them with inference.json's token_mix."""
 import argparse
-import bisect
+from collections import Counter
 import datetime
 import json
 import math
@@ -13,7 +13,9 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
-import harness_targets
+from attempt_stats import repo_list
+
+harness_targets = harness._targets()
 
 DEFAULT = {"input": 3, "output": 1}
 OWNER_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -48,29 +50,45 @@ def attempts(log, name):
     if len(stamps) != len(positions):
         stamps = [stat.st_mtime] * len(positions)
     # Fresh starts can truncate the log. Drop overwritten offsets and their dates together.
-    starts = {lo: stamp for (lo, hi), stamp in zip(claude._owned(positions), stamps)
-              if lo <= stat.st_size and (hi is None or lo < hi)}
-    scheduled = sorted(starts)
-    offsets = set(scheduled)
+    starts = {}
+    for (lo, hi), stamp in zip(claude._owned(positions), stamps):
+        if lo <= stat.st_size and (hi is None or lo <= hi):
+            starts.setdefault(lo, []).append(stamp)
+    offsets = Counter(starts.keys())
     if name == "codex":
         # Foreground resumes can have their own boundaries without a new profile record.
         boundaries = harness._load(name)._attempt_starts(folder)
         if boundaries:
-            offsets = {pos for pos in boundaries if pos <= stat.st_size}
+            offsets = Counter(pos for pos in boundaries if pos <= stat.st_size)
     records = harness_targets._attempt_docs(harness_targets._attempts_bytes(folder))
     if records:
-        offsets.update(d["offset"] for d in records[harness_targets._replaced(records, stat.st_size):])
+        # Each surviving attempt id owns a range, even when it wrote no bytes. Profile and
+        # target records can describe the same start, so merge their counts by maximum.
+        surviving = records[harness_targets._replaced(records, stat.st_size):]
+        by_id = {d["attempt"]: d["offset"] for d in surviving}
+        offsets |= Counter(by_id.values())
     else:
         try:
             last = int((folder / "target.pos").read_bytes())
             if 0 <= last <= stat.st_size:
-                offsets.add(last)
+                offsets[last] = 1
         except (OSError, ValueError):
             pass
-    offsets = sorted(offsets | {0})
-    for start, end in zip(offsets, offsets[1:] + [stat.st_size]):
-        owner = bisect.bisect_right(scheduled, start) - 1
-        stamp = starts[scheduled[owner]] if owner >= 0 else stat.st_mtime
+    offsets.setdefault(0, 1)
+    stamp = stat.st_mtime
+    boundaries = []
+    for start in sorted(starts.keys() | offsets.keys()):
+        dates = starts.get(start, [])
+        if dates:
+            stamp = dates[-1]
+        count = offsets[start]
+        if count:
+            # Keep the latest surviving dates. Foreground resumes inherit the last known date.
+            dates = dates[-count:]
+            dates.extend([stamp] * (count - len(dates)))
+            boundaries.extend((start, date) for date in dates)
+    boundaries.append((stat.st_size, None))
+    for (start, stamp), (end, _) in zip(boundaries, boundaries[1:]):
         try:
             day = datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).date()
         except (ValueError, OverflowError, OSError):
@@ -82,10 +100,24 @@ def totals(folder, name, start, end):
     """Use the harness's final totals, including its replay and cumulative resume accounting."""
     if not isinstance(name, str) or name not in harness_targets.TARGET_ADAPTERS:
         return None
-    evidence, reason = harness_targets._usage_of(name, folder, start, end)
-    if reason or not evidence or not evidence.get("ended"):
-        return None
-    counts = [evidence["tokens"].get(k) for k in ("input", "cache_write", "cache_read", "output")]
+    if name == "claude-code" and start:
+        # The adapter normally deduplicates within one attempt. Extend its result identity
+        # check across resumes of this conversation, including attempts outside the date filter.
+        adapter = harness_targets._target_module(name)
+        data = adapter._log(folder)
+        current = adapter._results(data[start:end])
+        if not current or adapter._untrusted(data[start:end]):
+            return None
+        previous = adapter._same_conversation(adapter._results(data[:start]), current)
+        prior = adapter._distinct([d for d, _ in previous])
+        fresh = adapter._distinct(prior + [d for d, _ in current])[len(prior):]
+        tokens = adapter._tokens(fresh, prior)
+    else:
+        evidence, reason = harness_targets._usage_of(name, folder, start, end)
+        if reason or not evidence or not evidence.get("ended"):
+            return None
+        tokens = evidence["tokens"]
+    counts = [tokens.get(k) for k in ("input", "cache_write", "cache_read", "output")]
     return counts if all(type(n) is int and n >= 0 for n in counts) else None
 
 
@@ -107,6 +139,29 @@ def configured_mix():
     return {"input": mix["input"], "output": mix["output"]}, False
 
 
+def review_copy(log):
+    """Only the current review head can be a copy of the unit's still-present log."""
+    unit = log.parent.parent
+    original = unit / log.name
+    if not original.is_file():
+        return False
+    size = log.stat().st_size
+    for marker in ("sha", "head"):
+        try:
+            head = (unit / marker).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        if head != log.parent.name:
+            return False
+        break
+    else:
+        # Older reviews lack a head marker. An empty prefix is no evidence of a copy.
+        if not size:
+            return False
+    with original.open("rb") as source:
+        return source.read(size) == log.read_bytes()
+
+
 def session_logs(root, repo, since, until):
     state = root / "state"
     base = state / repo.split("/", 1)[1] if repo else state
@@ -120,11 +175,8 @@ def session_logs(root, repo, since, until):
             # review_ended copies the unit log to review/<number>/<head> without its harness or dates.
             # Match only that unit, before date filtering, even if the original has since grown.
             if folder.parent.parent.name == "review" and folder.parent.name.isdigit():
-                original = folder.parent / log.name
-                if original.is_file() and original.stat().st_size >= log.stat().st_size:
-                    with original.open("rb") as source:
-                        if source.read(log.stat().st_size) == log.read_bytes():
-                            continue
+                if review_copy(log):
+                    continue
                 if not launch and not (folder / "harness").exists():
                     with log.open("rb") as stream:
                         if b'"thread.started"' in stream.readline():
@@ -182,6 +234,11 @@ def main(argv=None):
     if args.repo is not None and (not OWNER_REPO.fullmatch(args.repo)
                                   or any(part in (".", "..") for part in args.repo.split("/"))):
         parser.error("--repo must be owner/name")
+    if args.repo is not None:
+        name = args.repo.split("/", 1)[1]
+        owners = [repo for repo in repo_list(Path.home()) if repo.split("/", 1)[1] == name]
+        if owners != [args.repo]:
+            parser.error("--repo must identify a unique listed repository")
     if args.since is not None and args.until is not None and args.since > args.until:
         parser.error("--since must not be after --until")
     data = report(args)

@@ -64,6 +64,8 @@ def transition(snapshot, request, event, scope=None, target=None, until=None):
         if scope not in ("target", "pool") or target not in snapshot.targets:
             return out
         selected = snapshot.targets[target]
+        if until is None:
+            until = time.time() + snapshot.pools[selected.pool].settings.get("cooldown_seconds", 300)
         reason = "%s refusal for %s" % (scope, target)
         out["blocked"][target] = {"scope": scope, "pool": selected.pool, "until": until, "reason": reason}
         return out
