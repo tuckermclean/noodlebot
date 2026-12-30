@@ -464,6 +464,7 @@ TESTS = \
 	scheduler/capacity-t12.test.sh \
 	scheduler/loop-t12.test.sh \
 	scheduler/readme-t12.test.sh \
+	scheduler/api-p05.test.sh \
 	scheduler/role-runs-c07-evidence.test.sh \
 	scheduler/role-runs-c07-gaps.test.sh
 
