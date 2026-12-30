@@ -5,7 +5,7 @@
 | now | S52, S54, T10 | none | M |
 
 **Owns:** the Antigravity CLI backend, adapter registry entry, hook wiring and harness README, plus new conformance fixtures and tests.
-**Resolves:** #440
+**Resolves:** #500, #440
 
 ## Purpose
 
