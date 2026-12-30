@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The in-session role request command (S33): roles.py start, wait, ladder and note. A node session runs it as
+"""The in-session role request command (S33): roles.py start, wait, ladder, check and note. A node session runs it as
 NOODLEBOT_ROLES (python3 -I on this file), with NOODLEBOT_STATE, its unit's state folder. Each request is roles/<n>/
 in that folder: request.json and prompt.md (written by start), status (the loop's: running, or waiting: <reason>) and
 result.json (the loop's, once the role session has ended).
@@ -12,7 +12,10 @@ result.json (the loop's, once the role session has ended).
                                   The guard role is tester for tester, implementer for implementer, reviewer for
                                   slice_reviewer and final_reviewer, and for difficult the --as value, which it requires
                                   (tester, implementer or reviewer). An --as given for any other role must be that
-                                  role's guard role.
+                                  role's guard role. Before it claims anything, start checks K against the ladder of
+                                  ROLE in the session's policy copy, NOODLEBOT_STATE/models.json, when there is one
+                                  (S61): a K past the ladder's last rung, or a copy that cannot be used, is refused.
+                                  With no copy the request is published.
   roles.py wait --id N [--timeout S]
                                   the result of request N when roles/<n>/result.json exists: its JSON on one line,
                                   exit 0. Else it polls every NOODLEBOT_ROLES_POLL seconds (default 1; a fraction is
@@ -24,19 +27,27 @@ result.json (the loop's, once the role session has ended).
   roles.py ladder --role ROLE
                                   prints the number of rungs of ROLE's ladder in NOODLEBOT_STATE/models.json, the
                                   session's copy of a version 2 policy; exit 0.
+  roles.py check --role ROLE --rung K --policy FILE
+                                  the check the loop makes of a request's rung before the router (S61). It reads the
+                                  policy copy FILE, a version 2 policy, and no state, and writes nothing. exit 0: the
+                                  ladder of ROLE has rung K. exit 3: it has no such rung. exit 4: the policy is
+                                  unavailable: missing (start publishes then, with no copy), not a regular file,
+                                  unreadable, not JSON, not version 2 or with no ladder for ROLE. On 3 and 4 the reason
+                                  is one line on stdout, and stderr stays empty.
   roles.py note --id N --path out/node/<ID>/<name> [--append | --read]
                                   stages exact stdin bytes for publication at handoff. --append starts with the
                                   staged or pre-role bytes. --read prints those bytes without changing the note.
 
 A refusal exits 2 with a line on stderr and changes nothing: a bad argument, an unknown role or rung, a prompt file
-that cannot be read, NOODLEBOT_STATE unset, empty or not a folder, an unknown request id, or a policy copy that cannot
-be read or has no ladder for the role. A file operation that fails exits 1, also with a line on stderr. Standard
-library only.
+that cannot be read, NOODLEBOT_STATE unset, empty or not a folder, an unknown request id, a rung past the role's
+ladder, or a policy copy that cannot be read or has no ladder for the role. A file operation that fails exits 1, also
+with a line on stderr. Standard library only.
 """
 import argparse
 import json
 import math
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -57,6 +68,10 @@ class Refused(Exception):
 
 class Failed(Exception):
     """A failure that is not a refusal (exit 1): the message goes to stderr."""
+
+
+class Unavailable(Refused):
+    """A policy copy that is there but cannot be used (S61): exit 2 from ladder and start, exit 4 from check."""
 
 
 def whole(s, low, what):
@@ -98,6 +113,10 @@ def parser():
                    help="seconds to wait (default 300, at most 540)")
     ld = sub.add_parser("ladder", allow_abbrev=False, help="the number of rungs of a role's ladder")
     ld.add_argument("--role", required=True, choices=ROLES)
+    ck = sub.add_parser("check", allow_abbrev=False, help="whether a rung exists in a role's ladder of a policy copy")
+    ck.add_argument("--role", required=True, choices=ROLES)
+    ck.add_argument("--rung", required=True, type=rung_arg, help="the rung, from 1")
+    ck.add_argument("--policy", required=True, help="the policy copy to read (a version 2 policy file)")
     nt = sub.add_parser("note", allow_abbrev=False, help="write or append an orchestrator note during a role request")
     nt.add_argument("--id", required=True, type=id_arg, help="the request's id, as start printed it")
     nt.add_argument("--path", required=True, help="the node evidence path under out/node/<ID>/")
@@ -187,12 +206,35 @@ def unclaim(folder):
         pass
 
 
+def no_such_rung(role, rung, rungs):
+    """The start of the reason that a rung does not exist: the role, the rung asked and the number of rungs."""
+    return "%s rung %d does not exist: its ladder has %d rung%s" % (role, rung, rungs, "" if rungs == 1 else "s")
+
+
+def check_rung(state, role, rung):
+    """start's check (S61), made before it claims a request folder, so that a refusal writes nothing: a rung past ROLE's
+    ladder in the session's policy copy, and a copy that is there but cannot be used, are refused. With no copy there is
+    nothing to check, and the request is published."""
+    path = os.path.join(state, "models.json")
+    if not os.path.lexists(path):
+        return
+    try:
+        rungs = policy_rungs(path, role)
+    except Unavailable as e:
+        raise Refused("the policy is unavailable, which is not a fault of the rung: %s. The request is not to be "
+                      "repeated until ladder --role reads the role's ladder." % e)
+    if rung > rungs:
+        raise Refused("%s, so no higher rung exists. This request is not to be made again, and ladder --role %s gives "
+                      "the rungs." % (no_such_rung(role, rung, rungs), role))
+
+
 def start(a):
     state = state_folder()
     guard = guard_of(a)
     if not a.agent.strip():
         raise Refused("--agent is the name of the role agent to run")
     prompt = read_prompt(a.prompt_file)
+    check_rung(state, a.role, a.rung)
     n, folder = claim(os.path.join(state, "roles"))
     try:
         write_by_rename(os.path.join(folder, "prompt.md"), prompt)
@@ -263,22 +305,47 @@ def wait(a):
         time.sleep(min(poll, left))
 
 
-def ladder(a):
-    path = os.path.join(state_folder(), "models.json")
+def policy_rungs(path, role):
+    """The number of rungs of ROLE's ladder in the policy copy at PATH: the reading that ladder, start and check share.
+    Unavailable, with the reason, when the copy cannot be read (only a regular file is opened: a FIFO would block), is
+    not JSON, is no version 2 policy or has no ladder for ROLE."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):   # stat before open: a FIFO must never block here
+            raise Unavailable("the policy copy is not a regular file: %s" % path)
         with open(path, "rb") as f:
-            policy = json.loads(f.read().decode("utf-8"))
+            data = f.read()
     except OSError as e:
-        raise Refused("the policy copy cannot be read: %s (%s)" % (path, e.strerror or e))
+        raise Unavailable("the policy copy cannot be read: %s (%s)" % (path, e.strerror or e))
+    try:
+        policy = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
-        raise Refused("the policy copy is not JSON: %s" % path)
+        raise Unavailable("the policy copy is not JSON: %s" % path)
     if not (isinstance(policy, dict) and type(policy.get("version")) is int and policy["version"] == 2):
-        raise Refused("the policy copy is not a version 2 policy: %s" % path)
-    entry = policy.get(a.role)
+        raise Unavailable("the policy copy is not a version 2 policy: %s" % path)
+    entry = policy.get(role)
     rungs = entry.get("ladder") if isinstance(entry, dict) else None
     if not isinstance(rungs, list) or not rungs:
-        raise Refused("the policy copy has no ladder for %s" % a.role)
-    print(len(rungs))
+        raise Unavailable("the policy copy has no ladder for %s" % role)
+    return len(rungs)
+
+
+def ladder(a):
+    print(policy_rungs(os.path.join(state_folder(), "models.json"), a.role))
+    return 0
+
+
+def check(a):
+    """The check of a request's rung that the loop makes before the router (S61): exit 0 when ROLE's ladder in the
+    policy copy FILE has rung K; exit 3 when it has no such rung; exit 4 when the policy is unavailable, a missing FILE
+    included. On 3 and 4 the reason is the one line on stdout. Reads no state and writes nothing."""
+    try:
+        rungs = policy_rungs(a.policy, a.role)
+    except Unavailable as e:
+        print("the policy is unavailable: %s" % e)
+        return 4
+    if a.rung > rungs:
+        print("%s, so this request can never start" % no_such_rung(a.role, a.rung, rungs))
+        return 3
     return 0
 
 
@@ -300,7 +367,7 @@ def main(argv):
     sys.stdout.reconfigure(errors="backslashreplace")
     a = parser().parse_args(argv)
     try:
-        return {"start": start, "wait": wait, "ladder": ladder, "note": note}[a.command](a)
+        return {"start": start, "wait": wait, "ladder": ladder, "check": check, "note": note}[a.command](a)
     except Refused as e:
         sys.stderr.write("roles.py: %s\n" % e)
         return 2
