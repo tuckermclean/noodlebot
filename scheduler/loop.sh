@@ -3957,7 +3957,8 @@ prio_stop() {
 	[ -n "$psync_pid" ] || return 0
 	local kids; kids=$(pgrep -P "$psync_pid" 2>/dev/null)
 	kill $psync_pid $kids 2>/dev/null; wait "$psync_pid" 2>/dev/null; psync_pid=''
-	rm -f "$psync_pre".*
+	# The EXIT trap can resume after its guard; an empty prefix must not match cwd dotfiles.
+	rm -f "${psync_pre:-/dev/null/none}".*
 }
 
 # prio_sync <saw>: once a tick, after the throttle reading: porder, pnt and pstart from the last synced priority.json and usage.json.
@@ -5311,7 +5312,8 @@ fb_stop() {
 	[ -n "$fb_pid" ] || return 0
 	local kids; kids=$(pgrep -P "$fb_pid" 2>/dev/null)
 	kill $fb_pid $kids 2>/dev/null; wait "$fb_pid" 2>/dev/null; fb_pid=''
-	rm -f "$fb_pre".*
+	# The EXIT trap can resume after its guard; an empty prefix must not match cwd dotfiles.
+	rm -f "${fb_pre:-/dev/null/none}".*
 }
 # The background housekeeping run (M06 change 4): hk_pid is the run in flight (its wrapper), hk_pre its files' prefix (per run:
 # $state/housekeeping-run.<loop pid>.<n>.*), hk_said the last waiting line said (a complete run's summary clears it).
@@ -5354,7 +5356,8 @@ hk_stop() {
 	[ -n "$hk_pid" ] || return 0
 	local kids; kids=$(pgrep -P "$hk_pid" 2>/dev/null)
 	kill $hk_pid $kids 2>/dev/null; wait "$hk_pid" 2>/dev/null; hk_pid=''
-	rm -f "$hk_pre".*
+	# The EXIT trap can resume after its guard; an empty prefix must not match cwd dotfiles.
+	rm -f "${hk_pre:-/dev/null/none}".*
 }
 trap 'fb_stop; prio_stop; hk_stop' EXIT
 

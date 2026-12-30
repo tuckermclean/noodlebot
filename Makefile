@@ -221,6 +221,7 @@ TESTS = \
 	scheduler/loop-g01-lim.test.sh \
 	scheduler/loop-g01-throttle.test.sh \
 	scheduler/loop-g03.test.sh \
+	scheduler/loop-d37.test.sh \
 	scheduler/loop-g03-own.test.sh \
 	scheduler/loop-g03-question.test.sh \
 	scheduler/loop-g16.test.sh \
