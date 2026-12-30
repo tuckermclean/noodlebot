@@ -358,6 +358,26 @@ deployed session calls the target operations yet; the cutover (S52) moves the lo
   the status and the session-end line show for a target session: the target, its target-priced sum (or spend unknown with
   its reason), or the shared pool windows with their ages. A folder without `billing` in its `launch.json` gets none of it.
 
+## Antigravity CLI qualification (S54)
+
+Recorded 2026-12-29 (probe at 3cd8992): the qualification is blocked. The Antigravity CLI and its credentials are
+unavailable: `command -v agy`, `command -v antigravity` and `command -v gemini` found none; `~/.gemini`,
+`~/.antigravity` and `~/.config/Antigravity` are absent; there is no antigravity dpkg package or global npm package and
+no `agy` or `antigravity*` file under `~/.local/bin`, `/usr/local/bin`, `/usr/bin` or `/opt`. Installing software or
+signing in is not authorized for this unattended run.
+
+- CLI version: none (not installed). Unattended invocation mode: not established. Hook firing: not established.
+  Denial result: not established. Read/allowed-write control: not run. Failed-hook control: not run. No write was
+  attempted, and no before/after worktree state was recorded because no control ran.
+- The reported fail-open on a hook crash (a hook that lets an action through when it crashes, from issue #440) is
+  unverified.
+- Eligibility decision: Antigravity is not eligible for production; no guarded capability, role or kind is advertised;
+  guarded capabilities stay off.
+- A hook that can fail open cannot be the sole enforcement of the role boundary: until a failed-hook control shows the
+  write is blocked, independent confinement is required before any guarded capability is advertised.
+- A later run, before S55 advertises anything, must record in one disposable worktree: the CLI version, unattended
+  invocation, an allowed control, a denial and a failed-hook control, each with before/after worktree state.
+
 ## Across harnesses
 
 One row per operation of `harness.py` and per event type. Claude Code is implemented; Codex is implemented (S25) from its schema

@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | W08, W09, S32 | none | S |
 
-**Owns:** in `scheduler/site.py`, the `routes` part of `pools.json` (reading `state/routes.jsonl`) and its schema entry in `scheduler/site-pools-schema.json`; in `site/views.js` and `site/style.css`, the throttle view's route trail; `scheduler/site-w10.test.sh` (new), `site/test/routes.test.mjs` (new) and their fixtures `scheduler/testdata/site-w10/` and `site/test/fixtures/routes/` (new) and the test's line in the `Makefile`'s `TESTS`.
+**Owns:** in `scheduler/site.py`, the `routes` part of `pools.json` (reading `state/routes.jsonl`) and its schema, `scheduler/site-routes-schema.json` (new; `site-pools-schema.json` stays W08's, which W08-AC-3 holds exactly); in `site/views.js` and `site/style.css`, the throttle view's route trail; `scheduler/site-w10.test.sh` (new), `site/test/routes.test.mjs` (new) and their fixtures `scheduler/testdata/site-w10/` and `site/test/fixtures/routes/` (new) and the test's line in the `Makefile`'s `TESTS`.
 **Resolves:** #364
 
 ## Purpose
@@ -24,7 +24,8 @@ repository or candidate list is published. Without a ledger, or on a machine tha
    holds `routes`: the last ten decisions that chose a model, newest first, each with `time`, `role`, `rung`, `model`,
    `pool` and `moved_from`, the pool the same unit's previous pick chose when that differs, else null. A decision with
    no pool (`none`) is left out. The unit, the candidates and their reasons are not published. A ledger that is
-   missing, empty or unreadable gives no `routes` and an unchanged file. *W10-AC-1, W10-AC-2.*
+   missing, empty or unreadable gives no `routes` and an unchanged file. `scheduler/site-routes-schema.json` names the keys
+   and types of `routes`. *W10-AC-1, W10-AC-2.*
 2. **The trail (`site/`).** The throttle view lists `routes` under the recent-sessions strip, newest first, marking a
    pick with `moved_from` (`from <pool>`); no `routes` shows no trail. *W10-AC-3.*
 

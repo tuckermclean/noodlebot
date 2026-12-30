@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "files": {
+    "routes": {"array": {"object": {
+      "time": "string",
+      "role": "string",
+      "rung": "integer",
+      "model": "string",
+      "pool": "string",
+      "moved_from": {"nullable": "string"}
+    }}}
+  }
+}
