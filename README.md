@@ -728,8 +728,15 @@ each rung, the targets in no rung and what the old policy selects for the role; 
 as `?` there, and the rule above gives it.
 
 A version 2 policy's metered prices come from the catalog. A rates object in `billing` replaces the catalog's prices for
-every model of that pool, and `convert` prints a note when it does. The catalog's `token_mix` is not carried over,
-because `inference.json` has no field for it; `convert` prints a note when the candidate has a metered target.
+every model of that pool, and `convert` prints a note when it does. `convert` does not copy the catalog's `token_mix`;
+when the candidate has a metered target, add the desired `token_mix` to the generated `inference.json` by hand. Its
+default is `{"input": 3, "output": 1}`.
+
+To choose a useful mix from recorded usage, run
+`python3 -I scheduler/token_mix.py [--repo <owner/name>] [--since <date>] [--until <date>] [--json]`. It reads each
+unit and role session's final token totals under `$NOODLEBOT_DATA/state`, shows uncached input, cache writes, cache reads,
+output and the observed mix beside the configured `token_mix` (or its default), and reports incomplete runs separately.
+Use the observed input and output counts as a ratio in `inference.json`, for example `{"token_mix":{"input":3,"output":1}}`.
 
 The monthly budget file (`~/.config/noodlebot/budget`) is unchanged: it is neither read into the candidate nor written,
 and environment settings such as `USAGE_5H_LIMIT` are not converted.

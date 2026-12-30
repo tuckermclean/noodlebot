@@ -422,6 +422,77 @@ def monthly(led, now, key=None):
     return month, settled, unknown, reserved, settled + unknown + reserved
 
 
+def target_event(state, route, event, **details):
+    """Apply one target route lifecycle event to its matching claim, once.
+
+    A late event for an older claim cannot release a newer claim for the same role folder. Lifecycle evidence is also
+    appended to routes.jsonl; a failure to write that evidence is logged and does not change admission state.
+    """
+    def evidence():
+        row = dict(route, event=event, **details)
+        try:
+            with open(os.path.join(state, "routes.lock"), "a", encoding="utf-8") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                with open(os.path.join(state, "routes.jsonl"), "a", encoding="utf-8") as out:
+                    out.write(json.dumps(row, sort_keys=True) + "\n")
+        except OSError as e:
+            sys.stderr.write("capacity.py: route event was not recorded (%s)\n" % (e.strerror or e))
+
+    if event == "start":
+        evidence()
+        return True
+    if event not in ("release", "cancel", "settle"):
+        sys.stderr.write("capacity.py: unknown target event %s\n" % event)
+        return False
+    key, pool, ident = route.get("key"), route.get("pool"), route.get("claim_id")
+    if not all(isinstance(x, str) and x for x in (key, pool, ident)):
+        sys.stderr.write("capacity.py: target event has no claim identity\n")
+        return False
+    try:
+        os.makedirs(state, exist_ok=True)
+        fd = lock(state)
+        if fd is None:
+            raise OSError("capacity ledger cannot be locked")
+        try:
+            ledger, status = load(state)
+            if status not in ("ok", "new"):
+                raise ValueError("capacity ledger %s" % status)
+            entry = ledger["profiles"].get(pool)
+            claims = entry.get("claims", {}) if isinstance(entry, dict) else {}
+            claim = claims.get(key) if isinstance(claims, dict) else None
+            if not isinstance(claim, dict) or claim.get("claim_id") != ident:
+                evidence()
+                return False
+            del claims[key]
+            if event == "settle" and route.get("metered"):
+                spent = number(details.get("spent"))
+                reported = spent is not None and spent >= 0
+                if not reported:
+                    spent = 0.0
+                    entry["unknown_usd"] = number(entry.get("unknown_usd")) or 0.0
+                    entry["unknown_usd"] += number(route.get("unknown_usd")) or 0.0
+                else:
+                    entry["settled_usd"] = number(entry.get("settled_usd")) or 0.0
+                    entry["settled_usd"] += spent
+                month = month_of(time.time())
+                months = entry.setdefault("months", {})
+                totals = months.setdefault(month, {"settled_usd": 0.0, "unknown_usd": 0.0})
+                if reported:
+                    totals["settled_usd"] = number(totals.get("settled_usd")) or 0.0
+                    totals["settled_usd"] += spent
+                else:
+                    totals["unknown_usd"] = number(totals.get("unknown_usd")) or 0.0
+                    totals["unknown_usd"] += number(route.get("unknown_usd")) or 0.0
+            write(state, ledger)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        sys.stderr.write("capacity.py: target event was not applied (%s)\n" % (e.strerror or e))
+        return False
+    evidence()
+    return True
+
+
 def load(state):
     """(the ledger, its status): ok; new (neither the ledger nor its marker: a first use); lost (the marker without the
     ledger: deleted after it was written); bad (unreadable or corrupt). Any status but ok comes with an empty record."""

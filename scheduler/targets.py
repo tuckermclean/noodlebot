@@ -26,7 +26,7 @@ import urllib.parse
 sys.dont_write_bytecode = True
 
 VERSION = 1
-TOP_KEYS = ("version", "subscriptions", "providers", "pools", "targets", "ladder", "roles")
+TOP_KEYS = ("version", "subscriptions", "providers", "pools", "targets", "ladder", "roles", "token_mix")
 ROLES = ("orchestrator", "pickup", "triage", "tester", "implementer", "slice_reviewer", "final_reviewer", "difficult")
 WINDOWS = ("five_hour", "rolling", "weekly", "monthly")
 QUOTA_SOURCES = ("claude-code", "codex", "opencode-go", "none")
@@ -121,6 +121,7 @@ class Snapshot:
     targets: object
     ladder: tuple
     roles: object
+    token_mix: object
 
 
 def pairs(items):
@@ -585,7 +586,7 @@ def validate(d):
     if not isinstance(d, dict):
         add(problems, "", "not a JSON object")
         return problems, None
-    fields(problems, "", d, TOP_KEYS, TOP_KEYS)
+    fields(problems, "", d, TOP_KEYS, tuple(k for k in TOP_KEYS if k != "token_mix"))
     if "version" in d and not (type(d["version"]) is int and d["version"] == VERSION):
         add(problems, "version", "must be the number 1")
     raw = {k: table(problems, k, d.get(k, {})) for k in ("subscriptions", "providers", "pools", "targets")}
@@ -618,10 +619,26 @@ def validate(d):
         if isinstance(d["ladder"], list) and d["ladder"]:
             nrungs = len(d["ladder"])
     roles = roles_of(problems, d["roles"], raw["targets"], nrungs) if "roles" in d else None
+    mix = {"input": 3, "output": 1}
+    if "token_mix" in d:
+        mix_obj = d["token_mix"]
+        before = len(problems)
+        if fields(problems, "token_mix", mix_obj, ("input", "output"), ("input", "output")):
+            vals = []
+            for key in ("input", "output"):
+                value = mix_obj.get(key)
+                if not nonneg(value):
+                    add(problems, sub("token_mix", key), "must be a finite number of at least 0")
+                else:
+                    vals.append(value)
+            if len(vals) == 2 and not any(vals):
+                add(problems, "token_mix", "input and output must not both be 0")
+        if len(problems) == before and isinstance(mix_obj, dict):
+            mix = {"input": mix_obj["input"], "output": mix_obj["output"]}
     if problems:
         return problems, None
     return problems, {"subscriptions": subs, "providers": provs, "pools": pools, "targets": targets,
-                      "ladder": ladder, "roles": roles}
+                      "ladder": ladder, "roles": roles, "token_mix": mix}
 
 
 def analyse(path):
@@ -684,7 +701,8 @@ def snapshot(doc):
                          t["model_scope"], frozen(t["billing"])) for n, t in doc["targets"].items()}
     roles = {r: Binding(b.get("target"), b.get("rung"), b.get("attempts", 1)) for r, b in doc["roles"].items()}
     return Snapshot(types.MappingProxyType(subs), types.MappingProxyType(provs), types.MappingProxyType(pools),
-                    types.MappingProxyType(targets), tuple(doc["ladder"]), types.MappingProxyType(roles))
+                    types.MappingProxyType(targets), tuple(doc["ladder"]), types.MappingProxyType(roles),
+                    types.MappingProxyType(doc["token_mix"]))
 
 
 def load(path):

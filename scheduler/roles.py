@@ -51,6 +51,47 @@ POLL_DEFAULT = 1.0   # seconds between two looks at a request's result
 NOT_SERVED = "waiting: not served yet"
 
 
+def transition(snapshot, request, event, scope=None, target=None, until=None):
+    """Return the next durable role request state after one refusal, wait or work verdict.
+
+    Refusals and waits preserve the same role attempt. Only a terminal work failure consumes its role's next attempt;
+    reviewer findings route back to implementation, and exhaustion makes one guarded difficult request.
+    """
+    out = dict(request)
+    out["history"] = list(request.get("history", []))
+    out["blocked"] = dict(request.get("blocked", {}))
+    if event == "refused":
+        if scope not in ("target", "pool") or target not in snapshot.targets:
+            return out
+        selected = snapshot.targets[target]
+        reason = "%s refusal for %s" % (scope, target)
+        out["blocked"][target] = {"scope": scope, "pool": selected.pool, "until": until, "reason": reason}
+        return out
+    if event == "waiting":
+        return out
+    if event == "request_changes":
+        out.update(role="implementer", rung=1, attempts=0, guard="implementer")
+        return out
+    if event != "failed":
+        return out
+    if request.get("role") == "difficult":
+        out["status"] = "stopped"
+        return out
+    role = request.get("role")
+    binding = snapshot.roles.get(role)
+    if binding is not None and binding.target is None and request.get("rung", 1) < binding.attempts:
+        out["rung"] = request.get("rung", 1) + 1
+        out["attempts"] = request.get("attempts", 0) + 1
+        out["blocked"] = {}
+        return out
+    guard = request.get("guard") or ROLE_GUARD.get(role, "implementer")
+    difficult = snapshot.roles.get("difficult")
+    out.update(role="difficult", rung=1, attempts=0, guard=guard, blocked={})
+    if difficult is None:
+        out["status"] = "stopped"
+    return out
+
+
 class Refused(Exception):
     """A refusal (exit 2): nothing is changed, and the message goes to stderr."""
 
