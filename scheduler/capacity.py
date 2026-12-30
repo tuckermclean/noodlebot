@@ -328,6 +328,10 @@ def values(en):
         if not isinstance(cl, dict) or number(cl.get("time")) is None or number(cl.get("reserve")) is None \
                 or cl["reserve"] < 0:
             raise ValueError("claim")
+        if "metered" in cl and not isinstance(cl["metered"], bool):
+            raise ValueError("claim metered")
+        if "unknown_usd" in cl and (number(cl["unknown_usd"]) is None or cl["unknown_usd"] < 0):
+            raise ValueError("claim unknown_usd")
         h = cl.get("holder")
         if h is not None and not (isinstance(h, dict) and isinstance(h.get("pid"), int) and isinstance(h.get("start"), int)):
             raise ValueError("holder")
@@ -474,31 +478,23 @@ def target_event(state, route, event, **details):
             claims = entry.get("claims", {}) if isinstance(entry, dict) else {}
             claim = claims.get(key) if isinstance(claims, dict) else None
             if not isinstance(claim, dict) or claim.get("claim_id") != ident:
-                evidence()
                 return False
             if event == "start":
                 evidence()
                 return True
             del claims[key]
-            if event == "settle" and route.get("metered"):
+            if event == "settle" and claim.get("metered", claim["reserve"] > 0):
                 spent = number(details.get("spent"))
-                reported = spent is not None and spent >= 0
-                if not reported:
-                    unknown = number(route.get("unknown_usd")) or claim["reserve"]
-                    entry["unknown_usd"] = number(entry.get("unknown_usd")) or 0.0
-                    entry["unknown_usd"] += unknown
-                else:
-                    entry["settled_usd"] = number(entry.get("settled_usd")) or 0.0
-                    entry["settled_usd"] += spent
-                month = month_of(time.time())
-                months = entry.setdefault("months", {})
-                totals = months.setdefault(month, {"settled_usd": 0.0, "unknown_usd": 0.0})
-                if reported:
-                    totals["settled_usd"] = number(totals.get("settled_usd")) or 0.0
-                    totals["settled_usd"] += spent
-                else:
-                    totals["unknown_usd"] = number(totals.get("unknown_usd")) or 0.0
-                    totals["unknown_usd"] += unknown
+                now = time.time()
+                field = "settled_usd"
+                if spent is None or spent < 0:
+                    # As in settle_target, retain the reservation as well as the unknown charge.
+                    entry.setdefault("ended", []).append({"claim": key, "time": now, "reserve": claim["reserve"]})
+                    field = "unknown_usd"
+                    spent = claim.get("unknown_usd", 1.0)
+                month = entry.setdefault("months", {}).setdefault(month_of(now), {"settled_usd": 0.0, "unknown_usd": 0.0})
+                entry[field] = values(entry)[field] + spent
+                month[field] += spent
             write(state, ledger)
         finally:
             os.close(fd)

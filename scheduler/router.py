@@ -67,6 +67,7 @@ import subprocess
 import sys
 import time
 import uuid
+from fractions import Fraction
 
 sys.dont_write_bytecode = True   # the modules loaded below leave no __pycache__ in a deployed checkout
 
@@ -130,7 +131,7 @@ def _blocked_reason(blocked, name, pool, now):
             active = float(until) > now
         except (TypeError, ValueError, OverflowError):
             active = True
-        if active and ((scope == "pool" and (held == pool or value.get("pool") == pool))
+        if active and ((scope == "pool" and value.get("pool", held) == pool)
                        or (scope != "pool" and held == name)):
             return str(reason)
     return None
@@ -154,65 +155,44 @@ def _target_static_reason(snap, name, kind, guard):
     return None
 
 
-def _target_window_reason(snap, target, entry, now):
+def _target_window_reason(snap, target, values, now):
     """The active hard quota and projected five-hour holds for one subscription pool."""
     if target.subscription is None:
         return None
-    windows = entry.get("windows", {}) if isinstance(entry, dict) else {}
-    if not isinstance(windows, dict):
-        return "quota windows are unreadable"
-    pool = snap.pools[target.pool]
-    quota_settings = pool.settings.get("quota", {})
-    pool_limits = quota_settings.get("max_utilization", {}) if hasattr(quota_settings, "get") else {}
+    windows = values["windows"]
+    pool_limits = snap.pools[target.pool].settings.get("quota", {}).get("max_utilization", {})
     sub_limits = snap.subscriptions[target.subscription].windows
     for name, rec in windows.items():
-        if not isinstance(rec, dict):
+        if rec["resetsAt"] <= now:
             continue
-        reset, used = target_capacity.number(rec.get("resetsAt")), target_capacity.number(rec.get("utilization"))
-        if reset is None or used is None or reset <= now:
-            continue
+        # The capacity ledger calls the subscription's weekly window seven_day.
+        if name == "seven_day":
+            name = "weekly"
         status = rec.get("status", "allowed")
-        if status != "allowed":
+        if status != "allowed" and not (name == "weekly" and status == "allowed_warning"):
             return "%s window %s" % (name.replace("_", "-"), status)
-        limit = pool_limits.get(name) if hasattr(pool_limits, "get") else None
-        if limit is None:
-            sub_window = sub_limits.get(name, {}) if hasattr(sub_limits, "get") else {}
-            limit = sub_window.get("max_utilization") if hasattr(sub_window, "get") else None
-        if isinstance(limit, (int, float)) and not isinstance(limit, bool) and used >= limit / 100.0:
+        limit = pool_limits.get(name, sub_limits.get(name, {}).get("max_utilization"))
+        if limit is not None and rec["utilization"] >= limit / 100.0:
             return "%s window reached its configured max_utilization" % name.replace("_", "-")
     five = windows.get("five_hour")
-    if isinstance(five, dict) and target_capacity.number(five.get("resetsAt")) is not None \
-            and target_capacity.number(five.get("utilization")) is not None \
-            and five["resetsAt"] > now and five.get("status", "allowed") == "allowed":
-        used, left = five["utilization"], five["resetsAt"] - now
-        samples = entry.get("samples5h", []) if isinstance(entry, dict) else []
-        recent = [s for s in samples if isinstance(s, list) and len(s) >= 3 and s[0] >= now - 1800]
-        if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 300:
-            rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
-        else:
-            rate = used / max(5 * 3600 - left, 600)
-        try:
-            limit = float(os.environ.get("USAGE_5H_LIMIT", "0.90"))
-        except ValueError:
-            limit = 0.90
-        if used + max(rate, 0) * left >= limit:
+    usage = target_capacity.usage
+    if five and five["resetsAt"] > now and usage is not None:
+        samples = usage.window_samples(windows, values["samples"], now)
+        limit = target_capacity.finite(os.environ.get("USAGE_5H_LIMIT"))
+        if usage.projection(five, samples, now) >= (limit if limit is not None else 0.90):
             return "five-hour window is projected to reach its configured limit"
     return None
 
 
-def _target_capacity_reason(snap, target, state, led, key, now):
+def _target_capacity_reason(snap, target, state, led, key, now, reserve):
     """The pool, spend and monthly admission checks under the capacities ledger lock."""
-    pool = snap.pools[target.pool]
-    settings = pool.settings
-    entry = led["profiles"].get(target.pool, {})
-    if not isinstance(entry, dict):
-        return "capacity ledger entry is invalid"
-    quota = _target_window_reason(snap, target, entry, now)
+    settings = snap.pools[target.pool].settings
+    values = target_capacity.values(led["profiles"].get(target.pool, {}))
+    quota = _target_window_reason(snap, target, values, now)
     if quota:
         return quota
     if any(key in profile.get("claims", {}) for profile in led["profiles"].values()):
         return "session already claimed"
-    values = target_capacity.values(entry)
     if values["balance_hold"]:
         return "balance hold"
     if (values["cooldown_until"] or 0) > now:
@@ -225,7 +205,6 @@ def _target_capacity_reason(snap, target, state, led, key, now):
         if running + pending >= maximum:
             return "session cap %d reached" % maximum
     if target.subscription is None:
-        reserve = settings.get("reserve_usd", 0.0)
         exposure = values["settled_usd"] + values["unknown_usd"]
         exposure += sum(v["reserve"] for v in claims.values())
         exposure += sum(v["reserve"] for v in values["ended"])
@@ -256,7 +235,8 @@ def claim_target(snap, state, key, role, rung, blocked=None, kind=None, guard=No
     names = []
     actual_rung = None
     if binding is not None and binding.target is not None:
-        names = [binding.target]
+        if type(rung) is int and rung == 1:
+            names = [binding.target]
         actual_rung = binding.rung
     elif binding is not None and type(rung) is int and rung >= 1:
         actual_rung = binding.rung + rung - 1
@@ -277,23 +257,29 @@ def claim_target(snap, state, key, role, rung, blocked=None, kind=None, guard=No
     else:
         kind = kind or {"pickup": "adopt", "triage": "issue"}.get(role, "node")
     for name in names:
+        if role == "difficult" and guard not in ("tester", "implementer", "reviewer"):
+            rejected[name] = "missing or invalid original guard"
+            continue
         reason = _target_static_reason(snap, name, kind, guard)
         if reason:
             rejected[name] = reason
         else:
             static[name] = snap.targets[name]
     mix = snap.token_mix
+
     def rank(name):
         target = static[name]
         if target.subscription is not None:
             # Use the most used active window in the same pool record as admission.
-            windows = ledger["profiles"].get(target.pool, {}).get("windows", {})
-            used = max((w["utilization"] for w in windows.values() if w["resetsAt"] > now), default=0.0)
+            windows = target_capacity.observation(ledger, target.pool, now)
+            used = max((w["utilization"] for w in windows), default=0.0)
             return (0, used, names.index(name))
-        total = mix["input"] + mix["output"]
+        # The divisor is common to every candidate. Preserve exact decimal ties.
         rates = target.billing
-        price = (mix["input"] * rates["input_usd_per_mtok"] + mix["output"] * rates["output_usd_per_mtok"]) / total
+        price = sum(Fraction(str(mix[side])) * Fraction(str(rates[side + "_usd_per_mtok"]))
+                    for side in ("input", "output"))
         return (1, price, names.index(name))
+
     ordered = list(static)
 
     try:
@@ -329,20 +315,21 @@ def claim_target(snap, state, key, role, rung, blocked=None, kind=None, guard=No
                 if target.pool in refused_pools:
                     rejected[name] = refused_pools[target.pool]
                     continue
-                reason = _target_capacity_reason(snap, target, state, ledger, key, now)
+                settings = snap.pools[target.pool].settings
+                metered = target.subscription is None
+                reserve = settings.get("reserve_usd", 1.0) if metered else 0.0
+                reason = _target_capacity_reason(snap, target, state, ledger, key, now, reserve)
                 if reason:
                     rejected[name] = reason
                     refused_pools[target.pool] = reason
                     continue
-                pool = snap.pools[target.pool]
-                reserve = pool.settings.get("reserve_usd", 0.0) if target.subscription is None else 0.0
-                claim_id = uuid.uuid4().hex
                 entry = ledger["profiles"].setdefault(target.pool, {})
                 claims = entry.setdefault("claims", {})
-                cl = {"time": now, "reserve": reserve, "claim_id": claim_id}
+                cl = {"time": now, "reserve": reserve, "claim_id": uuid.uuid4().hex, "metered": metered,
+                      "unknown_usd": settings.get("unknown_usd", 1.0) if metered else 0.0}
                 claims[key] = cl
                 try:
-                    result = target_capacity.write(state, ledger)
+                    result = target_capacity.write(state, ledger, claim=cl)
                 except OSError:
                     result = ["capacities.json cannot be written"]
                 if result:
@@ -350,7 +337,7 @@ def claim_target(snap, state, key, role, rung, blocked=None, kind=None, guard=No
                     rejected[name] = "; ".join(result)
                     refused_pools[target.pool] = rejected[name]
                     continue
-                chosen = (name, target, claim_id, reserve)
+                chosen = (name, target, cl)
                 break
     finally:
         os.close(fd)
@@ -360,12 +347,11 @@ def claim_target(snap, state, key, role, rung, blocked=None, kind=None, guard=No
         if name != selected_name and name not in rejected:
             rejected[name] = "not selected after another target was admitted"
     if chosen:
-        name, target, claim_id, reserve = chosen
+        name, target, cl = chosen
         result = {"target": name, "rejected": rejected, "reason": "admitted after candidate checks", "key": key,
                   "role": role, "rung": actual_rung or rung, "pool": target.pool, "harness": target.harness,
-                  "model": target.model, "effort": target.effort, "claim_id": claim_id,
-                  "metered": target.subscription is None,
-                  "unknown_usd": snap.pools[target.pool].settings.get("unknown_usd", reserve), "reserve": reserve}
+                  "model": target.model, "effort": target.effort, "claim_id": cl["claim_id"],
+                  "metered": cl["metered"], "unknown_usd": cl["unknown_usd"], "reserve": cl["reserve"]}
     else:
         reason = "; ".join(dict.fromkeys(rejected.values())) if rejected else "no eligible target"
         result = {"target": None, "rejected": rejected, "reason": reason, "key": key, "role": role,
