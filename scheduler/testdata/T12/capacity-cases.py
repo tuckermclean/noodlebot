@@ -49,6 +49,16 @@ def said(result):
     return result.stdout + result.stderr
 
 
+def window_said(result, phrase):
+    """A capacity output line about the codex profile says PHRASE."""
+    return any("codex" in line.lower() and phrase in line for line in said(result).splitlines())
+
+
+def shown_current(result, percent):
+    """A line prints PERCENT without saying that its window has expired."""
+    return any(percent in line and "expired" not in line for line in said(result).splitlines())
+
+
 def stamp(world, at):
     return datetime.fromtimestamp(at, timezone.utc).isoformat()
 
@@ -114,6 +124,9 @@ def weekly_only():
     priority = world.pick(NOW, "priority", "--priority")
     check("AC-1 a weekly-only reply admits an ordinary and a priority start",
           claimed(world, ordinary, "plain") and claimed(world, priority, "priority"), said(ordinary))
+    check("AC-1 capacity output says a weekly-only reply's five-hour window is not reported",
+          claimed(world, ordinary, "plain") and window_said(ordinary, "five-hour window not reported"),
+          said(ordinary) or "(no capacity output)")
     record = world.record()
     check("AC-1 the weekly window's usage and reset are stored, and no five-hour window",
           normalized(record, "seven_day", 0.37, NOW + WEEK, NOW) and "five_hour" not in record.get("windows", {}),
@@ -222,6 +235,10 @@ def unavailable():
     check("AC-2 a reading past its reset admits ordinary, priority and role starts",
           picked(seed) and claimed(world, ordinary, "plain") and claimed(world, priority, "priority") and ok,
           said(ordinary) + said(role))
+    check("AC-2 capacity output says the five-hour window past its reset is expired, with no current percentage",
+          claimed(world, ordinary, "plain") and window_said(ordinary, "five-hour window expired")
+          and not shown_current(ordinary, "95%") and not shown_current(priority, "95%"),
+          said(ordinary) or "(no capacity output)")
 
     missing = World("status-missing")
     missing.reply("error")
@@ -299,6 +316,9 @@ def retained():
     after = world.pick(NOW + 3601, "after")
     check("AC-1 a fresh weekly reading after the five-hour reset admits a start with no expired reading in capacity output",
           picked(seed) and claimed(world, after, "after") and "Codex quota reading" not in said(after), said(after))
+    check("AC-2 capacity output says the past five-hour window is expired beside a fresh weekly reading",
+          claimed(world, after, "after") and window_said(after, "five-hour window expired")
+          and not shown_current(after, "95%"), said(after) or "(no capacity output)")
     for label, row, throttle in views(world, NOW + 3601):
         check(f"AC-1 {label} reads a fresh weekly reading as current, not expired by the past five-hour window",
               "7-day 37%" in row and "read 0m ago" in row and "Codex quota current, read 0s ago" in row
