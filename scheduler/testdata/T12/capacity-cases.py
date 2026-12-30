@@ -214,7 +214,7 @@ def unavailable():
 
     world = World("past-reset")
     world.reply(shaped(used=95, five_reset=now - 50, week_reset=now + WEEK))
-    seed = world.pick(now - 100, "seed", env={"SCHED_THROTTLE": "0"})
+    seed = world.pick(now - 100, "seed", "--priority", env={"SCHED_THROTTLE": "0"})
     world.reply("error")
     ordinary = world.pick(now, "plain")
     priority = world.pick(now, "priority", "--priority")
@@ -237,7 +237,7 @@ def unavailable():
 def retained():
     world = World("retained-reserve")
     world.reply(shaped(used=95))
-    seed = world.pick(NOW, "seed", env={"SCHED_THROTTLE": "0"})
+    seed = world.pick(NOW, "seed", "--priority", env={"SCHED_THROTTLE": "0"})
     world.reply(shaped(week=40, five=False))
     omitted = world.pick(NOW + 61, "omitted", "--priority")
     record = world.record()

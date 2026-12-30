@@ -2,6 +2,8 @@
 # T12-AC-5: the README's subscription usage rule.
 src=$(cd "$(dirname "$0")" && pwd -P)
 fails=0
+tmp=$(mktemp -d) && [ -d "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
 # The README as one line, so that a sentence may wrap.
 text=$(tr '\n' ' ' <"$src/../README.md" | tr -s ' ')
 has() {
