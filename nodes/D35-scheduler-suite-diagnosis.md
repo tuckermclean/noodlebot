@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S07, S17, S23, T09, M06, D34, S45 | none | M |
+| now | S07, S17, S23, T09, M06, D34, S45 | D37 | M |
 
 **Owns:** the comment documenting the in-image test sequence in `.github/workflows/image.yml`, the failing scheduler cases below, their directly implicated fixtures and helpers, and only scheduler paths shown defective by diagnosis.
 **Resolves:** #451
