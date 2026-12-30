@@ -173,6 +173,13 @@ svg { max-width: 100%; height: auto; }
 .strip li { padding: var(--space-1) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface-2); font-size: var(--fs-sm); }
 .strip .pool-name { font-weight: 600; }
 
+/* the router's trail (W10): under the strip, one line per pick; a moved pick's "from <pool>" in the warning colour */
+.trail ul { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-1); font-size: var(--fs-sm); }
+.trail .route-model, .trail .route-pool { font-weight: 600; }
+.trail .route-moved { color: var(--warn); }
+.trail .route-role, .trail time { color: var(--muted); }
+.trail time { font-family: var(--mono); }
+
 /* the activity */
 .filter a { margin-right: var(--space-3); }
 .filter a[aria-current="true"] { font-weight: 700; color: var(--text); text-decoration: none; background: var(--surface-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-pill); }

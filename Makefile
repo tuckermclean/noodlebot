@@ -453,6 +453,7 @@ TESTS = \
 	scheduler/harness-s50.test.sh \
 	scheduler/harness-s50b.test.sh \
 	scheduler/harness-s50c.test.sh \
+	scheduler/site-w10.test.sh \
 	scheduler/harness-s54.test.sh
 
 test:
