@@ -13,6 +13,8 @@ then:
     "session", "dispatch" (its id), "matched" true, and its "model", "models", the four token counts, "cost_usd",
     "started" and "wall_s". With no such dispatch those keys are null and "matched" is false. A dispatch is taken when a
     filled line of any of the worktree's files, or a ledger line that is not "unrecorded", holds its id;
+  - gives a run line filled from a target session's dispatch (C06-AC-3) its "billing" object and, for a subscription, its
+    "windows" (the shared pool's observed windows, each with "age_s"); a historical dispatch gives neither key;
   - gives each slice and node line not yet filled (no "session" key) "repo" and "session", and a slice line also
     "cost_usd" (the sum over the run lines of its slice in the same file, null when any of them is unknown) and
     "runs_unknown" (how many of those run lines have an unknown cost). A line that has a "session" was filled before:
@@ -151,6 +153,43 @@ def known(cost):
     return isinstance(cost, (int, float)) and not isinstance(cost, bool)
 
 
+def pool_windows(state_dir):
+    """C06-AC-3: the shared pool's windows for a subscription target session: capacity.observation of the session's
+    pool (launch.json) in the capacity ledger of <state-dir>/../../../, at the fill's time. Each window gets "age_s" (the
+    fill's time minus its observed time, None when it has none), "scope": "shared pool" and "allowance_delta":
+    "unavailable". []: the pool has no unexpired window (unavailable). capacity.py is imported here, and only for such a
+    session."""
+    try:
+        with open(os.path.join(state_dir, "launch.json"), encoding="utf-8") as f:
+            pool = json.load(f).get("pool")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return []
+    if not isinstance(pool, str) or not pool:
+        return []
+    import time
+    if HERE not in sys.path:   # this script runs isolated (-I): capacity.py is found through its own folder
+        sys.path.insert(0, HERE)
+    import capacity
+    now = int(time.time())
+    led, _ = capacity.load(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(state_dir)))))
+    out = []
+    for w in capacity.observation(led, pool, now):
+        seen = w.get("observed")
+        age = now - seen if isinstance(seen, (int, float)) and not isinstance(seen, bool) else None
+        out.append(dict(w, age_s=age, scope="shared pool", allowance_delta="unavailable"))
+    return out
+
+
+def billing_keys(d, state_dir):
+    """The keys a line filled from dispatch d takes for its target billing (C06-AC-3): "billing", the dispatch's billing
+    object, and for a subscription also "windows" (pool_windows). {} for a dispatch with no billing object: a historical line
+    gains no key, so the old lines and the new ones stay apart."""
+    b = d.get("billing")
+    if not isinstance(b, dict):
+        return {}
+    return {"billing": b, "windows": pool_windows(state_dir)} if b.get("basis") == "subscription" else {"billing": b}
+
+
 def fill(worktree, state_dir, repo):
     paths = sorted(p for p in glob.glob(os.path.join(glob.escape(worktree), "out", "*", "*", "role-runs.jsonl"))
                    if os.path.isfile(p))
@@ -196,6 +235,8 @@ def fill(worktree, state_dir, repo):
                 o["matched"] = d is not None
                 for k in FIGURES:
                     o[k] = d.get(k) if d is not None else None
+                if d is not None:
+                    o.update(billing_keys(d, state_dir))
 
         for _, _, lines in files:
             runs = [e["obj"] for e in lines if e["obj"] and e["obj"].get("kind") == "run"]
@@ -258,6 +299,7 @@ def fill(worktree, state_dir, repo):
                     "session": session, "dispatch": d["id"], "label": d.get("label")}
             for k in FIGURES:
                 line[k] = d.get(k)
+            line.update(billing_keys(d, state_dir))
             unrec.add((session, d["id"]))
             new.append({"raw": None, "obj": line, "old": None})
 
