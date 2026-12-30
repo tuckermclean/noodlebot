@@ -870,9 +870,11 @@ def r_stats(m, req):
 
 @route(r"/v1/repos/([^/]+/[^/]+)/stats")
 def r_repo_stats(m, req):
-    if m.group(1) not in repo_list():
+    # Matched by the CLI's identity: attempt_stats.canonical_repo on both names strips github: and nothing else.
+    want = attempt_stats.canonical_repo(m.group(1))
+    if want not in [attempt_stats.canonical_repo(name) for name in repo_list()]:
         raise Err(404, "no such repository: " + m.group(1))
-    return stats_answer([m.group(1)], req)
+    return stats_answer([want], req)
 
 
 # ---- control requests (node P03) ----
