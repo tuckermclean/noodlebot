@@ -16,7 +16,7 @@ kprobe:security_inode_rename
 	if ($n == ".gitignore" || $n == ".containerignore") {
 		$p = str($d->d_parent->d_name.name);
 		if ($p == "nb" || $p == "noodlebot" || $p == "d37probe") {
-			signal(19);
+			signal("STOP");
 			printf("HIT %d %s %s %s\n", pid, $n, $p, probe);
 		}
 	}
