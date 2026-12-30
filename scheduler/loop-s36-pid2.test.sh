@@ -3,7 +3,8 @@
 # name a LIVE process group leader that merely looks like the request: it is not run-session.sh (that one is gone or a zombie once its group is an
 # orphan), and what it holds must not match the request's folder or the worktree except as a whole path (the path itself or a path under it; a
 # sibling such as <worktree>-spec, or a folder whose name extends the request's, e.g. roles/12 for roles/1, is another path).
-# One real loop (the run's fixture of testdata/lib/loop-s36-orphan.sh), three Claude-pool implementer requests whose role sessions are alive; the
+# One real loop (the run's fixture of testdata/lib/loop-s36-orphan.sh), three Claude-pool implementer requests whose role sessions are alive, one
+# each of nodes A01, A02 and A03 in their own linked worktrees (S60: one role at a time per worktree); the
 # test starts three `setsid` leaders and overwrites each request's session.pid (atomically) with one of their pids:
 #   a  a leader whose working directory is the request's worktree (empty environment)
 #   b  a leader with working directory "/" whose environment holds X=<worktree>-spec/x (a sibling of the worktree)
@@ -48,37 +49,74 @@ put_pid() { printf '%s\n' "$1" >"$2/session.pid.tmp" && mv -f "$2/session.pid.tm
 echo "== setup: one loop"
 s36new p ""
 s36end_write p noodlebot:implementer x.test.sh
+s23graph p A01 A02 A03
 s36end_loop p
 lo=$s23pid
-s23okw p "setup: node A01 runs (its worktree is known)" 25 s36end_ready p
-s23ok p "setup: the worktree's state is recorded before the requests" s36end_base p
-s33todo p "implementer 1 noodlebot:implementer" "implementer 1 noodlebot:implementer" "implementer 1 noodlebot:implementer"
-s23okw p "setup: the role session of request 1 is alive and has not written yet" 30 s36o_alive p 2
-s23okw p "setup: the role session of request 2 is alive and has not written yet" 30 s36o_alive p 3
-s23okw p "setup: the role session of request 3 is alive and has not written yet" 30 s36o_alive p 4
-wt=$(s36end_wt p)
-q1=$(s33rdir p 1) q2=$(s33rdir p 2) q3=$(s33rdir p 3)
+unit() { echo "$(s23state p)/node/$1"; }
+# tree <node>: the working folder of that node's parent call, its own linked worktree
+tree() {
+	local f w
+	for f in "$S23/p/rec"/[0-9]*/pwd; do
+		w=$(cat "$f" 2>/dev/null)
+		[ "${w##*/}" = "$1" ] && [ -s "${f%/pwd}/pid" ] && [ -d "$w" ] && { echo "$w"; return 0; }
+	done
+	return 1
+}
+parents() { local u; for u in A01 A02 A03; do tree "$u" >/dev/null && [ -s "$(unit "$u")/session.pid" ] || return 1; done; }
+snap() {   # <worktree>: its state, as s36end_snap records one
+	git -C "$1" rev-parse HEAD && git -C "$1" status --porcelain --ignored &&
+		( cd "$1" && find . -path ./.git -prune -o -print | LC_ALL=C sort && find . -path ./.git -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum )
+}
+snaps() { local u; for u in A01 A02 A03; do snap "$(tree "$u")" >"$S23/p/wt.$u" && [ -s "$S23/p/wt.$u" ] || return 1; done; }
+request() {   # <node>: the unit's one request, by the loop's own roles.py start
+	printf 'S33-PROMPT-MARKER implementer %s\n' "$1" >"$S23/p/prompt.$1" &&
+		[ "$(env NOODLEBOT_STATE="$(unit "$1")" $(s33roles p) start --role implementer --rung 1 --agent noodlebot:implementer --prompt-file "$S23/p/prompt.$1")" = 1 ]
+}
+# all three role calls are alive and have not written; each request's run-session.sh runs and has no session.rc
+three_alive() {
+	local d q p n=0
+	for d in "$S23/p/rec"/[0-9]*; do
+		s36o_alive p "${d##*/}" && kill -0 "$(cat "$d/pid")" 2>/dev/null && n=$((n + 1))
+	done
+	[ "$n" = 3 ] || return 1
+	for q in "$q1" "$q2" "$q3"; do
+		p=$(cat "$q/session.pid" 2>/dev/null)
+		case $p in '' | *[!0-9]*) return 1 ;; esac
+		kill -0 "$p" 2>/dev/null && [ ! -e "$q/session.rc" ] && tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -qF run-session.sh || return 1
+	done
+}
+has_result() { [ -s "$1/result.json" ]; }
+q1=$(unit A01)/roles/1 q2=$(unit A02)/roles/1 q3=$(unit A03)/roles/1
+s23okw p "setup: nodes A01, A02 and A03 run (their worktrees are known)" 25 parents
+wt1=$(tree A01) wt2=$(tree A02) wt3=$(tree A03)
+s23ok p "setup: the three worktrees are distinct" test "$wt1" != "$wt2" -a "$wt1" != "$wt3" -a "$wt2" != "$wt3"
+s23ok p "setup: each worktree's state is recorded before the requests" snaps
+s23ok p "setup: the request of node A01 is made" request A01
+s23ok p "setup: the request of node A02 is made" request A02
+s23ok p "setup: the request of node A03 is made" request A03
+s23okw p "setup: the three role sessions are alive and have not written yet" 30 three_alive
 s23ok p "setup: every request's session.pid names its run-session.sh and no session.rc exists" sh -c 'for q; do [ -s "$q/session.pid" ] && [ ! -e "$q/session.rc" ] || exit 1; done' sh "$q1" "$q2" "$q3"
-( cd "$wt" && exec env -i PATH="$PATH" setsid sleep 300 ) </dev/null >/dev/null 2>&1 &
+( cd "$wt1" && exec env -i PATH="$PATH" setsid sleep 300 ) </dev/null >/dev/null 2>&1 &
 sl_a=$!
-( cd / && exec env -i PATH="$PATH" "X=${wt}-spec/x" setsid sleep 300 ) </dev/null >/dev/null 2>&1 &
+( cd / && exec env -i PATH="$PATH" "X=${wt2}-spec/x" setsid sleep 300 ) </dev/null >/dev/null 2>&1 &
 sl_b=$!
 ( cd / && exec env -i PATH="$PATH" setsid sh -c 'sleep 300; :' sh "${q3}2" ) </dev/null >/dev/null 2>&1 &
 sl_c=$!
 s23okw p "setup: leader a is alive and leads its own process group" 5 leader "$sl_a"
 s23okw p "setup: leader b is alive and leads its own process group" 5 leader "$sl_b"
 s23okw p "setup: leader c is alive and leads its own process group" 5 leader "$sl_c"
-s23okw p "setup: leader a's working directory is the worktree" 5 cwd_is "$sl_a" "$wt"
-s23okw p "setup: leader b's environment holds X=<worktree>-spec/x" 5 has_env "$sl_b" "X=${wt}-spec/x"
+s23okw p "setup: leader a's working directory is the worktree" 5 cwd_is "$sl_a" "$wt1"
+s23okw p "setup: leader b's environment holds X=<worktree>-spec/x" 5 has_env "$sl_b" "X=${wt2}-spec/x"
 s23okw p "setup: leader c's command line has the argument <request 3's folder>2" 5 has_arg "$sl_c" "${q3}2"
 
 echo "== S36-AC-5: stale session.pids name live leaders that only look like the requests' own"
+s23ok p "setup: all three role sessions are still alive, with no write and no session.rc, just before the pid files are overwritten" three_alive
 s23ok p "setup: request 1's session.pid is overwritten with leader a's pid" put_pid "$sl_a" "$q1"
 s23ok p "setup: request 2's session.pid is overwritten with leader b's pid" put_pid "$sl_b" "$q2"
 s23ok p "setup: request 3's session.pid is overwritten with leader c's pid" put_pid "$sl_c" "$q3"
-s23okw p "S36-AC-5 (stale pid, cwd is the worktree): the request ends: roles/1/result.json is written" 40 s36end_has_result p 1
-s23okw p "S36-AC-5 (stale pid, environment names <worktree>-spec): the request ends: roles/2/result.json is written" 40 s36end_has_result p 2
-s23okw p "S36-AC-5 (stale pid, argument names <folder>2): the request ends: roles/3/result.json is written" 40 s36end_has_result p 3
+s23okw p "S36-AC-5 (stale pid, cwd is the worktree): the request ends: A01/roles/1/result.json is written" 40 has_result "$q1"
+s23okw p "S36-AC-5 (stale pid, environment names <worktree>-spec): the request ends: A02/roles/1/result.json is written" 40 has_result "$q2"
+s23okw p "S36-AC-5 (stale pid, argument names <folder>2): the request ends: A03/roles/1/result.json is written" 40 has_result "$q3"
 sleep 2
 s23ok p "S36-AC-5 (stale pid, cwd is the worktree): the live leader's group is still alive after the request's end (it was never signalled)" alive "$sl_a"
 s23ok p "S36-AC-5 (stale pid, environment names <worktree>-spec): the live leader's group is still alive after the request's end" alive "$sl_b"

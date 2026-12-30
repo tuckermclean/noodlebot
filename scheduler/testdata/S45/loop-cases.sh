@@ -63,10 +63,10 @@ esac
 exec "$S45_FAKE_CODEX" "$@"
 SH
 chmod +x "$S23/bin/codex.tmp" && mv -f "$S23/bin/codex.tmp" "$S23/bin/codex"
-parent=$(s33unit quota)
-first=$(s33rdir quota 1)
-next=$(s33rdir quota 2)
 top=$state/node/A02
+# S60: one role at a time per worktree, so the second role request is another
+# live parent's: A03 runs beside A01 on the original policy.
+s23graph quota A01 A03
 s33todo quota "tester 1 noodlebot:tester"
 s23loop quota SCHED_PROFILES=poolalpha,poolcodex SCHED_THROTTLE=1 USAGE_PROBE=0 \
 	"CODEX_HOME=$world/codexhome" "FAKE_CODEX_LOG=$world/codexlog" "FAKE_CODEX_OUTPUT=$src/testdata/harness/codex/normal.jsonl" \
@@ -74,6 +74,13 @@ s23loop quota SCHED_PROFILES=poolalpha,poolcodex SCHED_THROTTLE=1 USAGE_PROBE=0 
 	"S45_FAKE_CODEX=$src/testdata/harness/codex/codex"
 loop_pid=$s23pid
 s45check "fresh headroom admits the actual guarded tester on Codex" wait_line 8 '^guarded-tester$' "$execs"
+both_parents() { [ -s "$state/node/A01/session.pid" ] && [ -s "$state/node/A03/session.pid" ]; }
+s45check "two parents are live before the reserve is published" wait_until 8 both_parents
+# Either parent may have taken the request: map both paths to the actual one.
+parent=$state/node/A01 other=$state/node/A03
+[ -e "$parent/roles/1/request.json" ] || { parent=$state/node/A03 other=$state/node/A01; }
+first=$parent/roles/1
+next=$other/roles/1
 role_pid=$(cat "$first/session.pid" 2>/dev/null || :)
 s45check "first guarded request is on Codex" test "$(s32jv "$first/route.json" pool)" = poolcodex
 
@@ -81,7 +88,9 @@ s45check "first guarded request is on Codex" test "$(s32jv "$first/route.json" p
 # another role request. A second node becomes ready on a Codex-only rung.
 s45put "$percent" 90
 s45put "$clock" "$((start + 61))"
-s33todo quota "tester 1 noodlebot:tester"
+printf 'S33-PROMPT-MARKER tester 2\n' >"$world/prompt.second"
+env NOODLEBOT_STATE="$other" $(s33roles quota) start --role tester --rung 1 --agent noodlebot:tester --prompt-file "$world/prompt.second" >/dev/null
+s45check "the second request belongs to the other live parent" test -e "$next/request.json" -a "${first%/roles/*}" != "${next%/roles/*}"
 conf=$world/home/.config/noodlebot/models.json
 python3 -I -c '
 import json, sys
@@ -89,7 +98,7 @@ with open(sys.argv[1]) as f:
     policy = json.load(f)
 policy["orchestrator"]["ladder"][0]["tiers"] = [2, 2]
 print(json.dumps(policy))' "$conf" >"$conf.s45" && mv -f "$conf.s45" "$conf"
-s23graph quota A01 A02
+s23graph quota A01 A03 A02
 
 role_decided() {
 	[ -s "$next/route.json" ] || grep -q '^waiting:' "$next/status" 2>/dev/null
@@ -109,7 +118,7 @@ sys.exit(any(key in claims for key in sys.argv[2:]))' "$world/data/state/capacit
 }
 no_role_start() {
 	grep -qiE '^waiting: .*poolcodex.*(quota|reserve|90%|5-hour)' "$next/status" &&
-		[ ! -e "$next/route.json" ] && [ ! -e "$next/session.pid" ] && no_claims "$next" "$parent"
+		[ ! -e "$next/route.json" ] && [ ! -e "$next/session.pid" ] && no_claims "$next" "$parent" "$other"
 }
 no_top_start() {
 	grep -Ei 'A02.*not started' "$(s23log quota)" | grep -qiE 'poolcodex.*(quota|reserve|90%|5-hour)' &&
