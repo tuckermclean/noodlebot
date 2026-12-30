@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S45, S52 | T10 | M |
+| now | S45, S52, T12 | T10 | M |
 
 **Owns:** the new subscription quota source contract in `scheduler/quota.py`, quota collection and observation merging in `scheduler/usage.py`, the existing quota readers in `scheduler/capacity.py`, quota source documentation in `README.md`, the quota reads in routing and read-only status consumers, and focused offline tests and fixtures under `scheduler/` with their Makefile entries.
 **Resolves:** #426, #440
@@ -19,9 +19,9 @@ Each subscription selects its own quota source. The Claude source reads session 
 
 ## Changes
 
-1. Define the quota source operation in `quota.py`, selected by subscription identity independently of dispatch. Declare supported window IDs and scope separately from the available readings. Support rolling, weekly and monthly windows with provider reset times, and account-wide or exact-model scope. Each observation carries the window ID and scope, finite utilization from 0 to 1, reset time, observation time and normalized provider status. A source without quota declares that outcome explicitly. Omitted and invalid observations establish no headroom. *S46-AC-1.*
+1. Define the quota source operation in `quota.py`, selected by subscription identity independently of dispatch. Declare supported window IDs and scope separately from the available readings. Support rolling, weekly and monthly windows with provider reset times, and account-wide or exact-model scope. Each observation carries the window ID and scope, finite utilization from 0 to 1, reset time, observation time and normalized provider status. A source without quota declares that outcome explicitly. Omitted and invalid observations establish no headroom and hold nothing by themselves (T12). *S46-AC-1.*
 2. Adapt the Claude Code log reader and S45's Codex read to that contract. Map recorded pools to their subscriptions, using the existing profile identity for historical Claude logs. Preserve the newest applicable observation for each window and scope. Keep S45's bounded read, refresh cadence, cache sharing for the configured account and retention of a still-usable observation after transient failures. Keep provider calls outside the capacity ledger's write lock. *S46-AC-2.*
-3. Make `capacities.json` authoritative for current subscription/window/scope observations. Migrate still-applicable observations from both previous sources under the state lock. Prefer the newest valid observation for each subscription, window and scope, preserve its observation timestamp, and treat expired or unattributed readings as unavailable for ranking. Preserve claims, spend and historical samples. Read canonical quota in admission, ranking, CLI and existing report, site and API consumers. Use old quota fields only as import inputs, and keep history readable through the same views. *S46-AC-3, S46-AC-4.*
+3. Make `capacities.json` authoritative for current subscription/window/scope observations. Migrate still-applicable observations from both previous sources under the state lock. Prefer the newest valid observation for each subscription, window and scope, preserve its observation timestamp, and treat expired or unattributed readings as unavailable for ranking. An observation's age alone does not stop it counting toward a limit before its reset (T12). Preserve claims, spend and historical samples. Read canonical quota in admission, ranking, CLI and existing report, site and API consumers. Use old quota fields only as import inputs, and keep history readable through the same views. *S46-AC-3, S46-AC-4.*
 
 ## Gate
 
