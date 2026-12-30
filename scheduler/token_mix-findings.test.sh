@@ -239,6 +239,104 @@ def reader(snap):
     assert not re.search(r"nothing reads\s+`inference.json` until cutover", readme, re.I)
 
 
+def step(snap, request, event, **options):
+    # Each event is followed by a resume from the saved request state.
+    return json.loads(json.dumps(roles.transition(snap, request, event, **options)))
+
+
+def position(request):
+    return tuple(request.get(k) for k in ("role", "rung", "attempts", "guard"))
+
+
+def work_request(rung=1, attempts=0, role="implementer"):
+    return dict(role=role, rung=rung, attempts=attempts, guard="implementer", history=["prior finding"])
+
+
+def review(snap, request, reviewer="slice_reviewer"):
+    out = step(snap, request, "review", reviewer=reviewer)
+    assert position(out) == (reviewer, 1, 0, "reviewer"), position(out)
+    carried = {k: request[k] for k in ("role", "rung", "attempts", "guard")}
+    assert out.get("work") == carried and "prior finding" in out["history"], out
+    return out
+
+
+def is_stopped(snap, request):
+    assert request.get("status") == "stopped", request
+    for event, options in [("failed", {}), ("request_changes", {}), ("waiting", {}),
+                           ("review", {"reviewer": "slice_reviewer"}),
+                           ("refused", {"scope": "pool", "target": "meter-x", "until": 1.0})]:
+        later = step(snap, request, event, **options)
+        assert later == request, (event, later)
+
+
+def cycles(snap):
+    req = work_request()
+    for number, reviewer in enumerate(("slice_reviewer", "final_reviewer", "slice_reviewer"), 1):
+        req = step(snap, review(snap, req, reviewer), "request_changes")
+        assert position(req) == ("implementer", number + 1, number, "implementer"), (number, position(req))
+        assert "prior finding" in req["history"]
+    req = step(snap, review(snap, req), "request_changes")
+    assert position(req) == ("difficult", 1, 0, "implementer"), position(req)
+    assert req.get("status") != "stopped" and "prior finding" in req["history"], req
+
+
+def direct_findings(snap):
+    req = step(snap, work_request(2, 1), "request_changes")
+    assert position(req) == ("implementer", 3, 2, "implementer"), position(req)
+    bare = step(snap, dict(role="slice_reviewer", rung=1, attempts=0, guard="reviewer"), "request_changes")
+    assert position(bare) == ("implementer", 2, 1, "implementer"), position(bare)
+
+
+def rejected_fallback(snap, reviewed):
+    req = step(snap, work_request(4, 3), "failed")
+    assert position(req) == ("difficult", 1, 0, "implementer"), position(req)
+    if reviewed:
+        req = review(snap, req)
+    req = step(snap, req, "request_changes")
+    assert "prior finding" in req["history"]
+    is_stopped(snap, req)
+
+
+def reviewer_failure(snap):
+    req = step(snap, review(snap, work_request(2, 1)), "failed")
+    assert position(req) == ("slice_reviewer", 2, 1, "reviewer"), position(req)
+    assert req.get("work") == dict(role="implementer", rung=2, attempts=1, guard="implementer"), req
+    req = step(snap, req, "request_changes")
+    assert position(req) == ("implementer", 3, 2, "implementer"), position(req)
+
+
+def difficult_review(snap, reviewer):
+    req = review(snap, work_request(2, 1), reviewer)
+    work = req["work"]
+    for _ in range(snap.roles[reviewer].attempts):
+        req = step(snap, req, "failed")
+    assert position(req) == ("difficult", 1, 0, "reviewer") and req.get("work") == work, req
+    req = step(snap, req, "request_changes")
+    assert position(req) == ("implementer", 3, 2, "implementer"), position(req)
+    # The reviewer's difficult is spent: exhausting that reviewer again stops.
+    again = review(snap, req, reviewer)
+    for _ in range(snap.roles[reviewer].attempts):
+        again = step(snap, again, "failed")
+    is_stopped(snap, again)
+    # The implementer has not used its own difficult.
+    req = step(snap, step(snap, req, "failed"), "failed")
+    assert position(req) == ("difficult", 1, 0, "implementer"), position(req)
+
+
+def review_holds(snap):
+    req = step(snap, review(snap, work_request(3, 2)), "failed")
+    kept = position(req), req.get("work"), req["history"]
+    req = step(snap, req, "waiting")
+    assert (position(req), req.get("work"), req["history"]) == kept, req
+    for scope in ("target", "pool"):
+        req = step(snap, req, "refused", scope=scope, target="meter-x", until=time.time() + 60)
+        assert (position(req), req.get("work"), req["history"]) == kept, req
+    assert req["blocked"]
+    held = req["blocked"]
+    req = step(snap, req, "request_changes")
+    assert position(req) == ("implementer", 4, 3, "implementer") and req["blocked"] == held, req
+
+
 check("AC-1/AC-3 F1 decimal settlement", decimal_charge)
 check("AC-1/AC-3 F2 live foreground pickup", pickup)
 check("AC-1 F3 dispatch adapter restrictions", registry)
@@ -261,5 +359,13 @@ for longer in ("pool", "target"):
               (longer, 300), (shorter, 275))
 check("AC-4 identical Claude result without uuid or session_id", anonymous_replay, False)
 check("AC-4 anonymous replay across --since keeps fresh usage", anonymous_replay, True)
+check("AC-2 repeated review cycles advance rung and attempts", cycles)
+check("AC-2 findings without a review step advance the implementer", direct_findings)
+check("AC-2 a finding after the difficult fallback stops", rejected_fallback, False)
+check("AC-2 a reviewed difficult fallback rejected stops", rejected_fallback, True)
+check("AC-2 reviewer failure moves only the reviewer ladder", reviewer_failure)
+for name in ("slice_reviewer", "final_reviewer"):
+    check(f"AC-2 {name} difficult keeps the work and is not repeated", difficult_review, name)
+check("AC-2 waiting and refusal in review keep the position", review_holds)
 sys.exit(bool(context["fails"]))
 PY
