@@ -681,15 +681,17 @@ def codex_holds(state):
 
 
 def quota_facts(c):
-    """The shared Codex observation for one Codex profile (T12): the retained five-hour window, else the seven-day one, each
-    with its own read time and reset. missing when no usable window is retained; expired when its reset has passed or its
+    """The shared Codex observation for one Codex profile (T12): the first retained window whose reset is ahead, five-hour
+    before seven-day, else the first past one, each with its own read time and reset. missing when no usable window is
+    retained; expired when its reset has passed or its
     read is over 120 seconds old; stale when over 60 seconds; current otherwise. The status refuses nothing by itself:
     reserve_held decides the five-hour reserve, whatever the read's age."""
     if not isinstance(c.quota, dict):
         return {"status": "missing", "age_seconds": None, "window": None, "error": None}
     windows = c.quota.get("windows") if isinstance(c.quota.get("windows"), dict) else {}
     error = c.quota.get("error")
-    name = next((k for k in ("five_hour", "seven_day") if isinstance(windows.get(k), dict)), None)
+    names = [k for k in ("five_hour", "seven_day") if isinstance(windows.get(k), dict)]
+    name = next((k for k in names if (number(windows[k].get("resetsAt")) or 0) > c.now), names[0] if names else None)
     window = windows.get(name) if name else None
     observed = number(window.get("observed")) if window else None
     reset = number(window.get("resetsAt")) if window else None

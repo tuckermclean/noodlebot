@@ -975,8 +975,9 @@ def profile_text(r, t, name=None):
     """One profile's facts from its capacity record r at time t (T06-AC-8, T06-AC-13): its windows with each reading's age;
     eligible, or ineligible with its reasons (profile_reasons); running/max; and, when metered, its spend against the
     admission budget and the provider's own cap or balance, labelled apart. A Claude pool's missing or past window says
-    "no current reading" with its history instead (S57-AC-3). A Codex window that the newest read does not report says
-    "not reported" beside the windows it does (T12-AC-1); a Codex window past its reset says "expired", with no
+    "no current reading" with its history instead (S57-AC-3). A Codex window with no retained reading says
+    "not reported" beside the windows that have one (T12-AC-1); a retained one that the newest read omits shows its
+    percentage and age; a Codex window past its reset says "expired", with no
     percentage presented as current headroom (T12-AC-2)."""
     parts = []
     wins = r.get("windows") or {}

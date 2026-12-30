@@ -309,9 +309,10 @@ fallback. Use `SCHED_PROFILE=codex` or include `codex` in `SCHED_PROFILES` to co
 With capacity selection and `SCHED_THROTTLE=1`, `capacity.py` reads `account/rateLimits/read` through Codex's app server,
 using the same inherited Codex login context as routed sessions and without starting a model turn. Unavailable usage
 information never stops a start: a reply with no usable window, a timeout, a remote error, an unavailable CLI, an
-unreadable or missing cache, and a failed quota lock or refresh each leave the reading unavailable, and ordinary,
-priority and guarded role starts are admitted. The capacity status shows that reading as missing or expired, with no
-percentage presented as current headroom. Each Codex window is read by its own duration. A reply with only the weekly
+unreadable or missing cache, and a failed quota lock or refresh add no hold of their own, and ordinary, priority and
+guarded role starts are admitted where no retained window holds them; a failed lock uses the cache. The capacity status
+shows a missing reading, or one past its reset, as missing or expired, with no percentage presented as current
+headroom. Each Codex window is read by its own duration. A reply with only the weekly
 window, as codex-cli 0.180.0 gives, is a reading of that window; a missing, ambiguous or malformed window is not reported,
 and a valid window beside it is still applied. A reported window is held to its limit until its reset: the five-hour
 window holds every new Codex start, priority and guarded role starts included, once actual use reaches
