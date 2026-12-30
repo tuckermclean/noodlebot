@@ -902,6 +902,7 @@ loops. Every answer is JSON with `"version": 1`, except the event stream.
 - `/v1/repos`, `/v1/repos/<owner>/<name>`, and under it `/nodes`, `/nodes/<ID>`, `/sessions`, `/prs`, `/issues`.
 - `/v1/repos/<owner>/<name>/priority`: the priority issues.
 - `/v1/throttle`, `/v1/deploy`: the usage throttle; the deployed commit, rollback point, last deploy and rejections.
+- `/v1/stats`, `/v1/repos/<owner>/<name>/stats`: the attempt stats of `attempt_stats.py --json`, for every listed repository or for one. `?since=YYYY-MM-DD` and `?until=YYYY-MM-DD` set the range, both ends included (default: the last 7 days); a bad date is 400, an unknown repository 404.
 - `/v1/schema/<resource>`: the JSON schema of a resource.
 - `/v1/events`: a `text/event-stream` (not JSON) of status-log events. `?repo=<owner>/<name>` limits it to one repository;
   `?since=<cursor>` (or `Last-Event-ID`) resumes after an event.

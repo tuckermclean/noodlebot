@@ -462,6 +462,7 @@ TESTS = \
 	scheduler/capacity-t12.test.sh \
 	scheduler/loop-t12.test.sh \
 	scheduler/readme-t12.test.sh \
+	scheduler/api-p05.test.sh \
 	scheduler/token_mix.test.sh \
 	scheduler/token_mix-findings.test.sh
 
