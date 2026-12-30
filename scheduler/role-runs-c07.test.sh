@@ -141,6 +141,7 @@ number = subprocess.check_output(cmd + [src/"roles.py", "start", "--role", "diff
 child = state/"roles"/number
 request = json.loads((child/"request.json").read_text())
 env.pop("SCHED_PROFILE", None)
+(child/"route.json").write_text(json.dumps({"model":"fixture-review","effort":"high","pool":"fixture"}))
 dispatch = subprocess.call(cmd + [src/"harness.py", "exec-start", root/"pid", wt, child,
                                   "PROMPT", child/"prompt.md", root/"plugin"], env=env)
 write(state/"launches.jsonl", [dict(repo=repo, parent_session="restart", unit_kind="node",
