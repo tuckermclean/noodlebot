@@ -157,7 +157,7 @@ def _target_static_reason(snap, name, kind, guard):
 
 
 def _target_window_reason(snap, target, values, now):
-    """The active hard quota and projected five-hour holds for one subscription pool."""
+    """The active hard quota and soft holds (the five-hour projection and the weekly pace) for one subscription pool."""
     if target.subscription is None:
         return None
     windows = values["windows"]
@@ -175,13 +175,18 @@ def _target_window_reason(snap, target, values, now):
         limit = pool_limits.get(name, sub_limits.get(name, {}).get("max_utilization"))
         if limit is not None and rec["utilization"] >= limit / 100.0:
             return "%s window reached its configured max_utilization" % name.replace("_", "-")
-    five = windows.get("five_hour")
     usage = target_capacity.usage
-    if five and five["resetsAt"] > now and usage is not None:
-        samples = usage.window_samples(windows, values["samples"], now)
+    if usage is not None:
+        # The soft holds that capacity.py's select reads, as usage.holds makes them: the five-hour projection and, with
+        # USAGE_7D_PACE=1, the weekly window more than USAGE_7D_MARGIN (default 0.10) ahead of its pace for the week.
+        current = {name: dict(rec, status=rec.get("status", "allowed")) for name, rec in windows.items()}
+        samples = usage.window_samples(current, values["samples"], now)
         limit = target_capacity.finite(os.environ.get("USAGE_5H_LIMIT"))
-        if usage.projection(five, samples, now) >= (limit if limit is not None else 0.90):
-            return "five-hour window is projected to reach its configured limit"
+        margin = target_capacity.finite(os.environ.get("USAGE_7D_MARGIN"))
+        _, soft, _, _, _ = usage.holds(current, samples, now, 0.90 if limit is None else limit,
+                                       0.10 if margin is None else margin, os.environ.get("USAGE_7D_PACE") == "1")
+        if soft:
+            return soft[0]
     return None
 
 

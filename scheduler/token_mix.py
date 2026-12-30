@@ -100,13 +100,19 @@ def attempts(log, name):
         yield day, start, end
 
 
+def _anonymous(d):
+    """A result line with neither a UUID nor a session_id: its identical line is the only identity it has."""
+    return not isinstance(d.get("uuid"), str) and not (isinstance(d.get("session_id"), str) and d["session_id"])
+
+
 def totals(folder, name, start, end):
     """Use the harness's final totals, including its replay and cumulative resume accounting."""
     if not isinstance(name, str) or name not in harness_targets.TARGET_ADAPTERS:
         return None
     if name == "claude-code" and start:
         # A result UUID identifies a replay anywhere in this log, even without a session_id
-        # or when the original attempt falls outside the date filter.
+        # or when the original attempt falls outside the date filter. So does an identical line
+        # of a result with neither UUID nor session_id (the adapter's identical-line rule, across attempts).
         adapter = harness_targets._target_module(name)
         data = adapter._log(folder)
         current = adapter._results(data[start:end])
@@ -114,8 +120,10 @@ def totals(folder, name, start, end):
             return None
         previous = adapter._results(data[:start])
         seen = {d["uuid"] for d, _ in previous if isinstance(d.get("uuid"), str)}
+        bare = {json.dumps(d, sort_keys=True) for d, _ in previous if _anonymous(d)}
         current = [(d, cost) for d, cost in current
-                   if not isinstance(d.get("uuid"), str) or d["uuid"] not in seen]
+                   if not (isinstance(d.get("uuid"), str) and d["uuid"] in seen)
+                   and not (_anonymous(d) and json.dumps(d, sort_keys=True) in bare)]
         # Only the same conversation supplies a baseline for cumulative modelUsage.
         prior = adapter._distinct([d for d, _ in adapter._same_conversation(previous, current)])
         fresh = adapter._distinct(prior + [d for d, _ in current])[len(prior):]

@@ -51,6 +51,14 @@ POLL_DEFAULT = 1.0   # seconds between two looks at a request's result
 NOT_SERVED = "waiting: not served yet"
 
 
+def _expiry(until):
+    """A hold's expiry as a float for comparison: a value that is not a number is -inf, so a refusal replaces it."""
+    try:
+        return float(until)
+    except (TypeError, ValueError, OverflowError):
+        return -math.inf
+
+
 def transition(snapshot, request, event, scope=None, target=None, until=None):
     """Return the next durable role request state after one refusal, wait or work verdict.
 
@@ -67,7 +75,13 @@ def transition(snapshot, request, event, scope=None, target=None, until=None):
         if until is None:
             until = time.time() + snapshot.pools[selected.pool].settings.get("cooldown_seconds", 300)
         reason = "%s refusal for %s" % (scope, target)
-        out["blocked"][target] = {"scope": scope, "pool": selected.pool, "until": until, "reason": reason}
+        # A pool hold is keyed "pool:<pool>" and a target hold by its name (no target name has a colon), so the two
+        # stay independent. A repeated refusal keeps the later expiry: a replayed earlier one does not release it early.
+        key = "pool:%s" % selected.pool if scope == "pool" else target
+        prior = out["blocked"].get(key)
+        if isinstance(prior, dict) and _expiry(prior.get("until")) > _expiry(until):
+            return out
+        out["blocked"][key] = {"scope": scope, "pool": selected.pool, "until": until, "reason": reason}
         return out
     if event == "waiting":
         return out
