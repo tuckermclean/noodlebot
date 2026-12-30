@@ -627,7 +627,8 @@ def validate(d):
             vals = []
             for key in ("input", "output"):
                 value = mix_obj.get(key)
-                if not nonneg(value):
+                # An integer too large for a float is no finite number: the blend could not be shown or used as one.
+                if not nonneg(value) or value > sys.float_info.max:
                     add(problems, sub("token_mix", key), "must be a finite number of at least 0")
                 else:
                     vals.append(value)

@@ -100,7 +100,22 @@ def sibling(name):
 
 models = sibling("models.py")    # the version 2 policy: read_policy, version_2, check_v2, V2_ROLES, show, not_regular
 catalog = sibling("catalog.py")  # the S30 catalog: load, pools_of, harness_of, POOL, word
-target_capacity = sibling("capacity.py")
+
+
+class LazySibling:
+    """sibling(name), loaded at its first attribute use rather than at import."""
+
+    def __init__(self, name):
+        self._name, self._module = name, None
+
+    def __getattr__(self, attr):
+        if self._module is None:
+            self._module = sibling(self._name)
+        return getattr(self._module, attr)
+
+
+# Only target code uses capacity.py: legacy pick and start must not run it on import (S45's wrapper of it does work).
+target_capacity = LazySibling("capacity.py")
 
 
 def _target_record(state, record):

@@ -4,7 +4,6 @@ import argparse
 from collections import Counter
 import datetime
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -29,7 +28,8 @@ def date_arg(value):
 
 
 def number(value):
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    # Comparing, unlike math.isfinite, cannot overflow on an integer too large for a float; NaN fails it too.
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
 def runtime_root():

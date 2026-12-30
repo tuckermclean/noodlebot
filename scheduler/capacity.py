@@ -446,10 +446,12 @@ def target_event(state, route, event, **details):
     """Apply one target route lifecycle event to its matching claim, once.
 
     A late event for an older claim cannot release a newer claim for the same role folder. Lifecycle evidence is also
-    appended to routes.jsonl; a failure to write that evidence is logged and does not change admission state.
+    appended to routes.jsonl with the event's own UTC time; a failure to write that evidence is logged and does not
+    change admission state.
     """
     def evidence():
-        row = dict(route, event=event)
+        # The form of claim_target's rows (router.utc_text), over any time the route carries.
+        row = dict(route, event=event, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time())))
         # Only observed model and effort can supersede fields on the admitted route.
         row.update((k, v) for k, v in details.items() if k not in row or k in ("model", "effort"))
         try:
