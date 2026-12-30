@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S50, C03, T08 | S52 | M |
+| now | S50, C03, T08 | C07, S52 | M |
 
 **Owns:** normalized token extraction and result billing in the harness backends and shared harness interface, run accounting and display in `scheduler/capacity.py`, `scheduler/role_runs.py`, `scheduler/report.py` and `scheduler/status.sh`, and the focused tests and fixtures.
 **Resolves:** #440

@@ -2,11 +2,10 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | C04, P05, S52 | C10, S35 | M |
+| now | C04, P05, S52, C07 | C10, S35 | M |
 
 **Owns:** `scheduler/routing_stats.py` (new: the figures per role, rung, target, model and pool, the command and its `stats`
-function); in `scheduler/role_runs.py`, filling a run's line from its role session's result and route when the run was a
-role request (S33); in `scheduler/api.py`, the `GET /v1/routing` and `GET /v1/repos/<owner>/<name>/routing` routes and
+function); integration checks of C07's filled records against S52's target routes in the C05 tests; in `scheduler/api.py`, the `GET /v1/routing` and `GET /v1/repos/<owner>/<name>/routing` routes and
 their lines in the header comment; the schema `scheduler/api-schema/v1/routing.json` (new); in `scheduler/report.py`,
 the status issue's Routing lines; in `README.md`, the command and the routes; `scheduler/routing_stats.test.sh` (new),
 `scheduler/role-runs-c05.test.sh` (new), `scheduler/api-c05.test.sh` (new), `scheduler/report-c05.test.sh` (new), the
@@ -47,8 +46,7 @@ last 7 days. They are for the owner's decisions on targets, prices and ladder me
      runs of unknown cost counted apart.
    Each figure carries the counts it is made from. `routing_stats.py [--repo] [--since] [--until] [--json]` prints them,
    and `stats(root, repos, since, until)` returns the JSON object. Standard library only. *C05-AC-2.*
-2. **Role sessions in the ledger (`scheduler/role_runs.py`).** A run made by a role request is filled from its role
-   session's result event and route (S33) with C06 billing evidence. Each route of a sideways restart is its own run. Recorded historical subagent results remain readable. *C05-AC-1.*
+2. **Role sessions in the ledger (`scheduler/role_runs.py`).** Consume C07's role session rows directly after S52 and verify their result, route and C06 billing evidence through the routing report. Each route of a sideways restart is its own run. Recorded historical subagent results remain readable. *C05-AC-1.*
 3. **The API (`scheduler/api.py`).** `GET /v1/routing` and `GET /v1/repos/<owner>/<name>/routing`, with `?since=` and
    `?until=` (default the last 7 days), from `stats()`, under `scheduler/api-schema/v1/routing.json` served at
    `/v1/schema/routing`; 400 on a bad date and 404 on an unknown repository, as P05. *C05-AC-3.*
