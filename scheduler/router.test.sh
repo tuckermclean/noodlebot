@@ -168,6 +168,7 @@ led() {
 		for _s in "$@"; do cap_ refresh --profile "${_s%%:*}" || return 1; done
 	elif [ -f "$_record" ]; then
 		cp "$_record" "$cap" || exit 1
+		: >"$root/state/capacities.initialized" && (umask go-w && : >"$root/state/capacities.lock") || exit 1
 	else
 		for _s in "$@"; do cap_ refresh --profile "${_s%%:*}" || return 1; done
 		cp "$cap" "$_record" || exit 1
