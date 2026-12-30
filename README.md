@@ -621,8 +621,8 @@ Other waits the loop gives (an unreadable `request.json`, a pick it cannot read,
 it cannot record) show their own `waiting: <reason>` in `status`. A request whose model refused it, or whose session
 ended on a usage limit or a provider error, shows `waiting: restarting after` and the cause until the next tick starts
 it on another model of its rung. While routed starts are off (no valid version 2 policy with a catalog) or a start is
-held (the throttle or the disk hold), the loop checks and serves no request, so it stays `waiting: not served yet` while
-its unit's session runs.
+held (the throttle or the disk hold), the loop checks and serves no request, so its status does not change (`waiting: not
+served yet` if it was never served) while its unit's session runs.
 
 To find the requests already stranded, look for no `result.json`, no `route.json`, and a `rung` in `request.json` above
 the role's ladder in the unit's `models.json` (the owner's `~/.config/noodlebot/models.json` when the unit has none). A

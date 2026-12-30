@@ -27,7 +27,7 @@ node PR #@N@ of @REPO@: the bot's own PR, which conflicts with main. No human is
 - Role requests: the role request command the run names is "$NOODLEBOT_ROLES", the session's validated role
   request command, when that variable is set. Under it, every role dispatch is a role request: start it with its
   role, rung, agent and prompt file, then wait --id until it has a result, and a waiting or running answer is
-  never a failure. The rungs and the budget are the implementer ladder's, the number "ladder --role implementer"
+  never a failure. The implementer's rungs and the budget are the implementer ladder's, the number "ladder --role implementer"
   prints; after a role's last rung fails, one difficult request with the same agent and everything the earlier
   attempts were given, then step 7.
   Each role's rungs are counted by its own ladder. A rejected step is not repeated. The node skill's rules for
