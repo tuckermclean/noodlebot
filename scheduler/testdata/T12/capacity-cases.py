@@ -292,6 +292,19 @@ def retained():
         check(f"AC-3 the {name} hold ends at the window's reset", claimed(world, ended, "ended"), said(ended))
 
 
+    world = World("past-five-live-week")
+    world.reply(shaped(used=95))
+    seed = world.pick(NOW, "seed", "--priority", env={"SCHED_THROTTLE": "0"})
+    world.reply(shaped(five=False))
+    after = world.pick(NOW + 3601, "after")
+    check("AC-1 a fresh weekly reading after the five-hour reset admits a start with no expired reading in capacity output",
+          picked(seed) and claimed(world, after, "after") and "Codex quota reading" not in said(after), said(after))
+    for label, row, throttle in views(world, NOW + 3601):
+        check(f"AC-1 {label} reads a fresh weekly reading as current, not expired by the past five-hour window",
+              "7-day 37%" in row and "read 0m ago" in row and "Codex quota current, read 0s ago" in row
+              and "Codex quota expired" not in row and re.search(r"\beligible\b", row) and "open" in throttle,
+              row + " | " + throttle)
+
 scratch.mkdir()
 (scratch / "bin").mkdir()
 binary = scratch / "bin/codex"
