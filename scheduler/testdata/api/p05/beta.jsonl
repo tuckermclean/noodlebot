@@ -1,0 +1,1 @@
+{"kind":"run","repo":"acme/beta","node":"B01","slice":1,"role":"tester","model":"small","attempt":1,"outcome":"red_invalid","started":"@until@T12:00:00Z"}

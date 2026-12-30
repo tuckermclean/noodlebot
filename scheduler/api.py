@@ -20,6 +20,12 @@ never signals a process, touches a worktree or starts a loop):
 A request record is state/<n>/requests/<UTC time>-<counter>.json, {"control", "target", "time"}, written to a temporary
 file and renamed; the loop logs and removes it. Deploy requests write no record.
 
+Reads of the attempt stats (node P05): attempt_stats.py's figures, computed from the role-run ledgers on each request.
+  GET /v1/stats                           every listed repository
+  GET /v1/repos/<o>/<n>/stats             one listed repository
+Both take ?since=YYYY-MM-DD and ?until=YYYY-MM-DD (both ends included; default: the last 7 days) and answer with
+attempt_stats.py --json's object; a bad date is 400, an unknown repository 404.
+
 Every NOODLEBOT_API_HEAD_CHECK seconds (default 60) it compares its checkout's HEAD with the one it started
 under and, when it moved, re-execs itself keeping the lock and the listening socket (their fds are passed in
 NOODLEBOT_API_FDS). NOODLEBOT_API_KEEPALIVE (default 15) is the event stream's comment interval.
@@ -65,6 +71,17 @@ def _load_harness():
 
 
 harness = _load_harness()
+
+
+def _load_attempt_stats():
+    """scheduler/attempt_stats.py, the attempt figures (C04), loaded from the folder of this script as the harness is (P05)."""
+    spec = importlib.util.spec_from_file_location("attempt_stats", os.path.join(HERE, "attempt_stats.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+attempt_stats = _load_attempt_stats()
 
 
 def _load_forge():
@@ -816,6 +833,48 @@ def r_issues(m, req):
                     "labelled": i.get("labelled") if i and isinstance(i.get("labelled"), bool) else None, "state": state,
                     "reason": reason, "question": question, "issue_url": issue_url})
     return 200, {"issues": out, "modified": mtime(p)}
+
+
+# ---- attempt stats (node P05) ----
+
+def stats_range(req):
+    """The range of a stats request: ?since= and ?until= (YYYY-MM-DD, both ends included), by default the last 7 days (today
+    minus 6 to today), as attempt_stats.py's default. A bad date, a repeated parameter or a range that ends before it starts is 400."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(req.path).query, keep_blank_values=True)
+    dates = {}
+    for name in ("since", "until"):
+        vals = q.get(name, [])
+        if len(vals) > 1:
+            raise Err(400, "%s is given %d times" % (name, len(vals)))
+        if vals:
+            try:
+                dates[name] = attempt_stats.day(vals[0])
+            except ValueError as e:
+                raise Err(400, "%s: %s" % (name, e))
+    until = dates.get("until", datetime.date.today())
+    since = dates.get("since", datetime.date.fromordinal(max(until.toordinal() - 6, 1)))
+    if since > until:
+        raise Err(400, "since %s is after until %s" % (since, until))
+    return since, until
+
+
+def stats_answer(repos, req):
+    since, until = stats_range(req)
+    return 200, attempt_stats.stats(root, repos, since, until)
+
+
+@route(r"/v1/stats")
+def r_stats(m, req):
+    return stats_answer(repo_list(), req)
+
+
+@route(r"/v1/repos/([^/]+/[^/]+)/stats")
+def r_repo_stats(m, req):
+    # Matched by the CLI's identity: attempt_stats.canonical_repo on both names strips github: and nothing else.
+    want = attempt_stats.canonical_repo(m.group(1))
+    if want not in [attempt_stats.canonical_repo(name) for name in repo_list()]:
+        raise Err(404, "no such repository: " + m.group(1))
+    return stats_answer([want], req)
 
 
 # ---- control requests (node P03) ----

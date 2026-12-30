@@ -131,7 +131,12 @@ mix observed in recorded usage beside the configured one, so the owner can set i
 For a fixed binding, capacity unavailability waits on that target. For a ladder binding, selection
 is confined to the current rung. Among candidates admitted by capability, freshness, capacity and spend,
 the router prefers subscriptions with usable allowance, least used first, then metered targets by
-the owner's blended price. Declaration order breaks ties. A scoped provider refusal tries other
+the owner's blended price. Declaration order breaks ties. An implementer ladder binding can opt into
+ordered selection. For that role only, declaration order then ranks admitted subscriptions first
+and admitted metered targets second, preserving the same admission checks. Ordered frontier
+targets carry an explicit model family. After failed work on that final rung, the implementer
+gets at most one extra work attempt on the first eligible different family with prior findings.
+If none qualifies or the extra work fails, the ladder is exhausted. A scoped provider refusal tries other
 eligible candidates in the same rung. When none qualify, the role waits with the same attempt count.
 Only an actual failure of that role moves it up a rung. A review verdict requesting changes goes
 back to implementation. After the last work attempt fails, the existing single `difficult` request

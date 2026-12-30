@@ -5,7 +5,7 @@
 | now | S45, S52, T12 | T10 | M |
 
 **Owns:** the new subscription quota source contract in `scheduler/quota.py`, quota collection and observation merging in `scheduler/usage.py`, the existing quota readers in `scheduler/capacity.py`, quota source documentation in `README.md`, the quota reads in routing and read-only status consumers, and focused offline tests and fixtures under `scheduler/` with their Makefile entries.
-**Resolves:** #426, #440
+**Resolves:** #440, #426
 
 ## Purpose
 
