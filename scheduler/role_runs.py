@@ -523,6 +523,10 @@ def fill_role_evidence(worktree, state_dir, repo):
                     row["status"] = "cancelled"
                     row["outcome"] = "cancelled"
                     row.pop("findings", None)
+                elif current_status in ("stopped", "cancelled"):
+                    row["status"] = "cancelled"
+                    row["outcome"] = "cancelled"
+                    row.pop("findings", None)
                 elif current_status == "violation" or violated and is_final:
                     row["status"] = "violation"
                     row["outcome"] = "violation"
