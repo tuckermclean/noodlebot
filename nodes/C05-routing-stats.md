@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | C04, P05, S52, C07 | S35 | M |
+| now | C04, P05, S52, C07 | C10, S35 | M |
 
 **Owns:** `scheduler/routing_stats.py` (new: the figures per role, rung, target, model and pool, the command and its `stats`
 function); integration checks of C07's filled records against S52's target routes in the C05 tests; in `scheduler/api.py`, the `GET /v1/routing` and `GET /v1/repos/<owner>/<name>/routing` routes and

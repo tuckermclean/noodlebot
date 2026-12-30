@@ -1,0 +1,262 @@
+{
+ "type": "object",
+ "required": [
+  "version",
+  "since",
+  "until",
+  "repos",
+  "groups",
+  "skipped"
+ ],
+ "properties": {
+  "version": {
+   "type": "integer",
+   "const": 1
+  },
+  "since": {
+   "type": "string"
+  },
+  "until": {
+   "type": "string"
+  },
+  "repos": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "groups": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "repo",
+     "role",
+     "model"
+    ],
+    "properties": {
+     "repo": {
+      "type": "string"
+     },
+     "role": {
+      "enum": [
+       "implementer",
+       "tester",
+       "reviewer"
+      ]
+     },
+     "model": {
+      "type": "string"
+     },
+     "runs": {
+      "type": "integer"
+     },
+     "outcomes": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     },
+     "attempts": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "required": [
+        "green",
+        "total",
+        "rate"
+       ],
+       "properties": {
+        "green": {
+         "type": "integer"
+        },
+        "total": {
+         "type": "integer"
+        },
+        "rate": {
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "first_attempt_pass_rate": {
+      "type": "object",
+      "required": [
+       "green",
+       "total",
+       "rate"
+      ],
+      "properties": {
+       "green": {
+        "type": "integer"
+       },
+       "total": {
+        "type": "integer"
+       },
+       "rate": {
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      "additionalProperties": false
+     },
+     "fail": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "required": [
+        "count",
+        "total",
+        "rate"
+       ],
+       "properties": {
+        "count": {
+         "type": "integer"
+        },
+        "total": {
+         "type": "integer"
+        },
+        "rate": {
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "slices": {
+      "type": "object",
+      "required": [
+       "count",
+       "reached_4",
+       "stopped"
+      ],
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "reached_4": {
+        "type": "object",
+        "required": [
+         "count",
+         "rate"
+        ],
+        "properties": {
+         "count": {
+          "type": "integer"
+         },
+         "rate": {
+          "type": [
+           "number",
+           "null"
+          ]
+         }
+        },
+        "additionalProperties": false
+       },
+       "stopped": {
+        "type": "object",
+        "required": [
+         "count",
+         "rate"
+        ],
+        "properties": {
+         "count": {
+          "type": "integer"
+         },
+         "rate": {
+          "type": [
+           "number",
+           "null"
+          ]
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      "additionalProperties": false
+     },
+     "cost": {
+      "type": "object",
+      "required": [
+       "passed",
+       "mean_usd",
+       "known",
+       "unknown"
+      ],
+      "properties": {
+       "passed": {
+        "type": "integer"
+       },
+       "mean_usd": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "known": {
+        "type": "integer"
+       },
+       "unknown": {
+        "type": "integer"
+       }
+      },
+      "additionalProperties": false
+     },
+     "reviews": {
+      "type": "object",
+      "required": [
+       "count",
+       "request_changes",
+       "rate"
+      ],
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "request_changes": {
+        "type": "integer"
+       },
+       "rate": {
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "skipped": {
+   "type": "object",
+   "required": [
+    "ledgers",
+    "lines"
+   ],
+   "properties": {
+    "ledgers": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "lines": {
+     "type": "integer"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ "additionalProperties": false
+}
