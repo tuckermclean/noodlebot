@@ -465,6 +465,7 @@ declare -A route_said=()   # S32: the wait line, and the router's failure, said 
 declare -A role_said=()   # S33: the wait reason said last per request folder (role_wait; unset when the request starts)
 declare -A role_survived=()   # S33: the time a role session's group last survived SIGKILL (role_stop tries it again 30 s later)
 declare -A role_pending=()    # terminal results awaiting a write retry, kept in the loop after checking and publication
+declare -A role_locks=()   # S60: the marker path of each canonical worktree path hashed so far (role_lock_path)
 declare -A cap_said=()
 # cap_said_t holds one entry per distinct line: a small set per profile and reason, so it has no prune (an unset of a line's text would evaluate it as a subscript)
 declare -A cap_said_t=()   # capacity()'s status lines: the time each was last said (each line once, and again every $quiet_s seconds)
@@ -1194,7 +1195,7 @@ cap_end() {
 	else
 		capacity settle --profile "$2" --claim "$1" --basis "${basis:-none}" ${cost:+--cost "$cost"} \
 			--earlier-cost "${ecost:-0}" --earlier-unknown "${eunk:-0}"
-	fi || say "${saw:+$saw; }capacity.py could not record the end of ${1##*/} on profile $2"
+	fi || { cap_rc=1; say "${saw:+$saw; }capacity.py could not record the end of ${1##*/} on profile $2"; }
 	return 0
 }
 # on_profile <profile>: a session recorded on it may be resumed (S18-AC-11): it is one of the order with profiles (T06), else the selected one.
@@ -2521,25 +2522,36 @@ role_worktree_path() {
 	local real
 	if real=$(cd "$1" 2>/dev/null && pwd -P); then printf '%s\n' "$real"; else printf '%s\n' "$1"; fi
 }
+# role_lock_path <canonical worktree>: sets role_lock, the tree's marker. No command substitution around it: it keeps the hash.
 role_lock_path() {
-	local wt=$1 real key
-	real=$(cd "$wt" 2>/dev/null && pwd -P) || return 1
-	key=$(printf '%s' "$real" | sha256sum) || return 1
+	local key
+	role_lock=${role_locks[$1]:-}
+	[ -z "$role_lock" ] || return 0
+	key=$(printf '%s' "$1" | sha256sum) || return 1
 	key=${key%% *}
 	[ -n "$key" ] || return 1
-	printf '%s/role-worktrees/%s\n' "$state" "$key"
+	role_lock=$state/role-worktrees/$key
+	role_locks[$1]=$role_lock
 }
 role_lock_release() {
-	local q=$1 wt=$2 lock owner
-	lock=$(role_lock_path "$wt") || return 0
-	owner=$(readlink "$lock" 2>/dev/null) || return 0
-	[ "$owner" = "$q" ] && rm -f "$lock"
-	return 0
+	local owner
+	role_lock_path "$2" || return 0
+	[ -L "$role_lock" ] || return 0
+	owner=$(readlink "$role_lock" 2>/dev/null) || return 0
+	[ "$owner" != "$1" ] || rm -f "$role_lock"
+}
+# role_lock_held <request dir> <canonical worktree>: 0 while another unfinished request owns the tree. A read only, so that a
+# queued contender costs a tick no parsing of its request.
+role_lock_held() {
+	local owner
+	[ -d "$2" ] && role_lock_path "$2" && [ -L "$role_lock" ] || return 1
+	owner=$(readlink "$role_lock" 2>/dev/null) && [ "$owner" != "$1" ] && [ -e "$owner/request.json" ] && [ ! -e "$owner/result.json" ]
 }
 role_lock_acquire() {
-	local q=$1 wt=$2 lock owner
-	lock=$(role_lock_path "$wt") || return 2
-	mkdir -p "${lock%/*}" || return 2
+	local q=$1 lock owner
+	[ -d "$2" ] && role_lock_path "$2" || return 2
+	lock=$role_lock
+	[ -d "${lock%/*}" ] || mkdir -p "${lock%/*}" || return 2
 	if ln -sT "$q" "$lock" 2>/dev/null; then return 0; fi
 	owner=$(readlink "$lock" 2>/dev/null) || return 1
 	[ "$owner" = "$q" ] && return 0
@@ -2579,6 +2591,13 @@ for k, h in (v.items() if isinstance(v, dict) else []):
 role_serve() {
 	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 name pool model effort l text
 	local -a pa=() ex=() rl=()
+	if role_lock_held "$q" "$wt"; then
+		case ${role_said[$q]:-} in
+		'another role request owns its worktree' | 'no model can take it'*) ;;   # a reason of the request's own stands while the tree is taken
+		*) role_wait "$q" "$(task_name "$d")" "${q##*/}" 'another role request owns its worktree' ;;
+		esac
+		return 1
+	fi
 	IFS=$'\t' read -r n role rung guard <<<"$(python3 -I -c 'import json, sys
 r = json.load(open(sys.argv[1]))
 print("\t".join(str(r[k]) for k in ("id", "role", "rung", "guard")))' "$q/request.json" 2>/dev/null)"
@@ -2741,74 +2760,79 @@ role_publish_notes() {
 	python3 -I "$here/role_check.py" publish-notes --worktree "$2" --dir "$1" ||
 		{ say "${saw:+$saw; }$(task_name "${1%/roles/*}"): role request ${1##*/}: orchestrator notes could not be published"; return 1; }
 }
-# role_pending_store/read: persist the checked outcome before publishing notes. A loop restart can then finish the same
-# handoff without checking partially published staged bytes as role output.
+# role_pending_store <request dir> <outcome> <route outcome> <reason>: the checked outcome, one per line, renamed into
+# <request dir>/handoff.json before the notes are published. It stays until the claim is settled, so a restarted loop finishes
+# the same handoff without checking partially published staged bytes as role output.
 role_pending_store() {
-	python3 -I -c 'import json, os, sys
-q, outcome, route, reason = sys.argv[1:5]
-path = os.path.join(q, "handoff.json")
-tmp = path + ".%d.tmp" % os.getpid()
-try:
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"outcome": outcome, "route": route, "reason": reason}, f)
-        f.write("\n")
-    os.replace(tmp, path)
-except OSError:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    sys.exit(1)' "$1" "$2" "$3" "$4"
+	{ printf '%s\n' "$2" "$3" "$4" >"$1/handoff.json.tmp"; } 2>/dev/null && mv -fT "$1/handoff.json.tmp" "$1/handoff.json" && return 0
+	rm -f "$1/handoff.json.tmp"
+	return 1
 }
-role_pending_read() {
-	python3 -I -c 'import json, sys
+# role_claim_open <request dir> <pool>: 0 while the pool's record holds the request's claim, 1 when it does not (it is settled:
+# capacity.py settle charges again on a second call), 2 when the ledger cannot be read.
+role_claim_open() {
+	python3 -I -B -c 'import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as f:
-        value = json.load(f)
-    print(value["outcome"])
-    print(value["route"])
-    print(value["reason"])
-except (OSError, ValueError, KeyError, TypeError):
-    sys.exit(1)' "$1/handoff.json"
+        claims = json.load(f)["profiles"].get(sys.argv[3], {}).get("claims", {})
+    sys.exit(0 if sys.argv[2] in claims else 1)
+except FileNotFoundError:
+    sys.exit(1)
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(2)' "$root/state/capacities.json" "$1" "$2"
 }
-# role_handoff <request dir> <worktree> [<outcome> <route outcome> <reason>]: publish, then write the terminal result.
-# Keep the checked outcome durably before the first write. A failed publication or result write retries from the sealed
-# notes at the next tick, including after a loop restart, without judging a partial publication as role output.
+# role_handoff <request dir> <worktree> [<outcome> <route outcome> <reason>]: publish, write the terminal result, release the
+# worktree and settle the claim. A failed step is tried again at the next tick from the recorded outcome (role_pending, and
+# handoff.json after a loop restart). With a result.json already written only the release and the settlement are left.
 role_handoff() {
-	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g
-	local -a pending
-	if [ -n "$outcome" ]; then
-		role_pending[$q]=$outcome$'\n'$ro$'\n'$why
-		if ! role_pending_store "$q" "$outcome" "$ro" "$why"; then
+	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g published=0
+	local -a pending=()
+	[ -z "$outcome" ] || role_pending[$q]=$outcome$'\n'$ro$'\n'$why
+	if [ -n "${role_pending[$q]:-}" ]; then
+		mapfile -t pending <<<"${role_pending[$q]}"
+	else
+		{ mapfile -t pending <"$q/handoff.json"; } 2>/dev/null
+	fi
+	outcome=${pending[0]:-} ro=${pending[1]:-} why=${pending[2]:-}
+	if [ -z "$outcome" ]; then
+		say "${saw:+$saw; }$(task_name "$d"): role request $n: its checked handoff cannot be read, it is tried again at the next tick"
+		return 1
+	fi
+	if [ -e "$q/result.json" ]; then
+		published=1
+	else
+		if [ ! -e "$q/handoff.json" ] && ! role_pending_store "$q" "$outcome" "$ro" "$why"; then
 			say "${saw:+$saw; }$(task_name "$d"): role request $n: its checked handoff cannot be recorded, it is tried again at the next tick"
 			return 1
 		fi
-	else
-		local pending_text
-		pending_text=$(role_pending_read "$q") || {
-			say "${saw:+$saw; }$(task_name "$d"): role request $n: its checked handoff cannot be read, it is tried again at the next tick"
+		role_publish_notes "$q" "$wt" || return 1
+		if ! role_finish "$q" "$outcome" "$ro" "$why"; then
+			say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is tried again at the next tick"
 			return 1
-		}
-		mapfile -t pending <<<"$pending_text"
-		outcome=${pending[0]:-} ro=${pending[1]:-} why=${pending[2]:-}
-	fi
-	role_publish_notes "$q" "$wt" || return 1
-	if ! role_finish "$q" "$outcome" "$ro" "$why"; then
-		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is tried again at the next tick"
-		return 1
+		fi
 	fi
 	role_lock_release "$q" "$wt"
-	rm -f "$q/handoff.json"
+	pool=
+	{ read -r pool <"$q/profile"; } 2>/dev/null
+	pool=${pool:-anthropic}
+	[ "$outcome" != stopped ] || rm -f "$q/session.pid"
+	cap_rc=0
+	if [ "$outcome" != stopped ] || [ -n "$ro" ]; then
+		rc=0
+		[ "$published" = 0 ] || role_claim_open "$q" "$pool" || rc=$?
+		case $rc in
+		0) cap_end "$q" "$pool" "$q" ;;
+		1) ;;
+		*) cap_rc=1; note "${saw:+$saw; }$(task_name "$d"): role request $n: the capacity record cannot be read, its claim is settled at a later tick" ;;
+		esac
+	fi
+	[ "$cap_rc" = 0 ] || return 1   # handoff.json stays: the settlement is tried again
+	rm -f "$q/handoff.json" "$q/stopping"
 	unset "role_pending[$q]"
-	pool=$(cat "$q/profile" 2>/dev/null)
 	if [ "$outcome" = stopped ]; then
-		rm -f "$q/session.pid"
-		[ -z "$ro" ] || cap_end "$q" "${pool:-anthropic}" "$q"
-		rm -f "$q/stopping"
 		unset "role_said[$q]" "role_survived[$q]"
 		say "${saw:+$saw; }$(task_name "$d"): role request $n stopped: its unit's session has ended${why:+; $why}"
 	else
-		cap_end "$q" "${pool:-anthropic}" "$q"
 		if [ -n "$why" ]; then
 			nm=$(python3 -I -c 'import json, sys
 print(json.load(open(sys.argv[1])).get("name", ""))' "$q/route.json" 2>/dev/null)
@@ -2946,15 +2970,27 @@ role_stop() {
 # a limit or an error, which the next tick serves); a request with no route and no session of a unit whose session has ended is stopped (role_stop). A unit's liveness is
 # read from its folder (session.pid), never from memory, so a restarted loop stops them too. A request with a stopping file is stopped again, under
 # any unit state, until its result is written. A request with no route of a live unit is served (role_serve) unless the start hold stands (the
-# throttle, the disk hold) or the routed starts are off (route_on). A request that has a result is done.
+# throttle, the disk hold) or the routed starts are off (route_on). A request that has a result and no handoff.json is done.
 role_tick() {
 	local rf q d id p live wt
+	local -a unfinished=()
+	local -A tree=() busy=()
+	# S60: a request with a result and no unfinished handoff is done, and is skipped before anything forks. Each role already
+	# in its turn holds its tree's marker before any request is served: one started before the markers has none yet.
 	for rf in "$state"/node/*/roles/*/request.json "$state"/pr/*/roles/*/request.json; do
 		[ -e "$rf" ] || continue
-		q=${rf%/request.json} d=${q%/roles/*} id=${d##*/}
+		q=${rf%/request.json}
+		[ ! -e "$q/result.json" ] || [ -e "$q/handoff.json" ] || continue
+		unfinished+=("$q")
+		d=${q%/roles/*} id=${d##*/}
 		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
-		wt=$(role_worktree_path "$wt")
-		if [ -e "$q/result.json" ]; then role_lock_release "$q" "$wt"; continue; fi
+		tree[$q]=$(role_worktree_path "$wt")
+		[ ! -e "$q/result.json" ] || continue
+		[ -e "$q/route.json" ] || [ -e "$q/session.pid" ] || [ -e "$q/snapshot" ] || [ -e "$q/handoff.json" ] || continue
+		role_lock_acquire "$q" "${tree[$q]}" || busy[${tree[$q]}]=1   # a second role already in that tree
+	done
+	for q in "${unfinished[@]}"; do
+		d=${q%/roles/*} id=${d##*/} wt=${tree[$q]}
 		[ ! -e "$q/handoff.json" ] || { role_handoff "$q" "$wt"; continue; }
 		[ -z "${role_pending[$q]:-}" ] || { role_handoff "$q" "$wt"; continue; }
 		live=0 p=$(cat "$d/session.pid" 2>/dev/null)
@@ -2970,10 +3006,15 @@ role_tick() {
 		fi
 		[ "$live" = 1 ] || { role_stop "$q" "$wt"; continue; }
 		[ "$route_on" = 1 ] && [ "$starthold" = 0 ] || continue
+		if [ -n "${busy[$wt]:-}" ] && [ ! -e "$q/snapshot" ]; then
+			role_wait "$q" "$(task_name "$d")" "${q##*/}" "another role request owns its worktree"
+			continue
+		fi
+		# A request that did not start and has no snapshot has not had its turn: it gives the tree up to the next one.
 		case ${d%/*} in
 		*/node) role_serve "$q" "$d" "node/$id" "$wt" ;;
 		*/pr) role_serve "$q" "$d" "pr/$id" "$wt" ;;
-		esac
+		esac || [ -e "$q/snapshot" ] || role_lock_release "$q" "$wt"
 	done
 }
 # unit_role <unit dir>: S23: the role a resumed session of the unit keeps: the one launch recorded in <dir>/model.role; a unit started

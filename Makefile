@@ -49,6 +49,7 @@ TESTS = \
 	scheduler/loop-s48-dir.test.sh \
 	scheduler/roles-s60.test.sh \
 	scheduler/loop-s60.test.sh \
+	scheduler/roles-s60-recovery.test.sh \
 	scheduler/run-session-s36.test.sh \
 	scheduler/run-session-s47.test.sh \
 	scheduler/run-session-s48.test.sh \
