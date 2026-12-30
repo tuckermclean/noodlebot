@@ -72,6 +72,25 @@ else
 	fail "P05-AC-3: /v1/schema/stats answered $code or differs from stats.json"
 fi
 
+# The CLI treats github:owner/name and owner/name as one repository, so the
+# single-repository route must too, whichever spelling is listed or requested.
+repos_file=$home/.config/noodlebot/repos
+printf 'github:acme/alpha\ngithub:acme/beta\n' >"$repos_file"
+stats "$all"
+chk P05-AC-1 "GET /v1/stats returns the canonical names of github:-listed repositories" "d['repos'] == ['acme/alpha', 'acme/beta']"
+for name in $(jx "' '.join(d['repos'])"); do
+	stats "/v1/repos/$name/stats" --repo "$name"
+	stats "/v1/repos/github:$name/stats$range" --repo "github:$name" --since "$since" --until "$until"
+done
+printf 'acme/alpha\nacme/beta\n' >"$repos_file"
+stats "/v1/repos/github:acme/alpha/stats" --repo github:acme/alpha
+printf 'github:acme/alpha\ngithub:acme/empty\n' >"$repos_file"
+get "P05-AC-2 P05-AC-3" /v1/repos/acme/empty/stats stats &&
+	chk P05-AC-2 "a github:-listed repository without a ledger has empty groups" "d['groups'] == []"
+for name in other/alpha github:other/alpha gitlab:acme/alpha; do
+	err P05-AC-2 GET "/v1/repos/$name/stats" 404
+done
+
 snapshot >"$tmp/after"
 if ! cmp -s "$tmp/before" "$tmp/after"; then
 	fail "P05-AC-2: requests changed the runtime root: $(diff "$tmp/before" "$tmp/after" | head -n 4 | tr '\n' ' ')"
