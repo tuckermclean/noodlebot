@@ -538,5 +538,107 @@ check("C06-AC-1 claude-code: a start refused before the CLI leaves no attempt re
 check("C06-AC-1 codex: a start refused before the CLI leaves no attempt record",
       lambda: refused_not_recorded(codex(NO_CACHE_WRITE)))
 
+# --- a resume's cumulative codex totals, separate conversations in one log, codex cache writes ---------------------------
+
+OTHER_SID = "0197ffff-0000-7000-8000-000000000002"
+
+
+def codex_thread(*usages, thread=CODEX_SID):
+    """usages: (input, cached, output) or (input, cached, output, cache_write) thread totals."""
+    keys = ("input_tokens", "cached_input_tokens", "output_tokens", "cache_write_input_tokens")
+    return [{"type": "thread.started", "thread_id": thread}, {"type": "turn.started"}] + [
+        {"type": "turn.completed", "usage": dict(zip(keys, u))} for u in usages]
+
+
+def codex_resumed(first_lines, second_lines, rates=NO_CACHE_WRITE):
+    req = run(request(codex(rates)), first_lines)
+    run(req, second_lines, resume=True)
+    return req
+
+
+def codex_resume_difference():
+    # attempt 1: 600 input, 50 output, 400 cache_read: 600*3 + 50*15 + 400*0.3 = 2670 -> 0.00267
+    # attempt 2: the thread totals 3000/1300/110 minus 1000/400/50 = 2000/900/60, so input 1100, output 60, cache_read 900:
+    # 1100*3 + 60*15 + 900*0.3 = 3300 + 900 + 270 = 4470 -> 0.00447 (its earlier turn.completed counts once)
+    req = codex_resumed(codex_thread((10, 0, 1), (1000, 400, 50)),
+                        codex_thread((2000, 800, 80), (3000, 1300, 110)))
+    first, second = bill(req, 2)
+    priced(first, "0.00267", toks(600, 50, 400, None))
+    priced(second, "0.00447", toks(1100, 60, 900, None))
+    eq(second["provider_usd"], None, "provider_usd")
+    got = harness.target_result(req["state_dir"])
+    eq(got["tokens"], toks(1100, 60, 900, None), "result tokens of the current attempt")
+    eq(got["billing"], second, "result billing")
+
+
+def codex_restarted(totals, usd, tokens):
+    first, second = bill(codex_resumed(codex_thread((1000, 400, 50)), codex_thread(totals)), 2)
+    priced(first, "0.00267", toks(600, 50, 400, None))
+    priced(second, usd, tokens)
+
+
+def two_conversations(tp, first_lines, second_lines):
+    """Two starts in one state folder, the raw log appended: the second conversation's record."""
+    req = run(request(tp), first_lines)
+    before = os.path.getsize(os.path.join(req["state_dir"], "session.jsonl"))
+    run(req, second_lines)
+    eq([x["offset"] for x in attempts_of(req)], [0, before], "attempt offsets")
+    assert before > 0, "the first conversation left no log"
+    return bill(req, 2)[1]
+
+
+def claude_other_conversation():
+    # 1500*3 + 300*15 + 5000*0.3 + 500*3.75 = 4500 + 4500 + 1500 + 1875 = 12375 -> 0.012375
+    second = claude_lines(result_line("r2", {"claude-opus-5": model(1500, 300, 5000, 500)}, 0.9))
+    for line in second:
+        if "session_id" in line:
+            line["session_id"] = "sess-c06-other"
+    rec = two_conversations(claude(RATES), one(model(1000, 200, 3000, 400), 0.5), second)
+    priced(rec, "0.012375", toks(1500, 300, 5000, 500))
+    money(rec["provider_usd"], "0.9", "provider_usd")
+
+
+def codex_other_conversation():
+    # 1200*3 + 100*15 + 800*0.3 = 3600 + 1500 + 240 = 5340 -> 0.00534
+    rec = two_conversations(codex(NO_CACHE_WRITE), codex_thread((1000, 400, 50)),
+                            codex_thread((2000, 800, 100), thread=OTHER_SID))
+    priced(rec, "0.00534", toks(1200, 100, 800, None))
+
+
+def codex_cache_write():
+    # input 1000 - 400 cached - 100 written = 500; 500*3 + 50*15 + 400*0.3 + 100*3.75 = 2745 -> 0.002745
+    req = run(request(codex(RATES)), codex_thread((1000, 400, 50, 100)))
+    priced(bill(req)[0], "0.002745", toks(500, 50, 400, 100))
+    got = harness.target_result(req["state_dir"])
+    eq((got["tokens"], got["missing"]), (toks(500, 50, 400, 100), []), "result (tokens, missing)")
+
+
+def codex_cache_write_ambiguous():
+    req = run(request(codex(RATES)), codex_thread((500, 400, 50, 200)))
+    unknown(bill(req)[0], toks(None, 50, None, None))
+
+
+def codex_cache_write_resumed():
+    # thread totals 3000/1300/110/300 minus 1000/400/50/100: input 2000 - 900 - 200 = 900, output 60, read 900, write 200
+    # 900*3 + 60*15 + 900*0.3 + 200*3.75 = 2700 + 900 + 270 + 750 = 4620 -> 0.00462
+    req = codex_resumed(codex_thread((1000, 400, 50, 100)), codex_thread((3000, 1300, 110, 300)), rates=RATES)
+    priced(bill(req, 2)[1], "0.00462", toks(900, 60, 900, 200))
+
+
+check("C06-AC-1 codex: a resumed attempt is billed the thread totals' difference", codex_resume_difference)
+# 100*3 + 5*15 = 375 -> 0.000375
+check("C06-AC-1 codex: a restarted counter bills the attempt's own total",
+      lambda: codex_restarted((100, 0, 5), "0.000375", toks(100, 5, 0, None)))
+# only output went down: 2000*3 + 10*15 = 6150 -> 0.00615
+check("C06-AC-1 codex: one negative bucket bills the attempt's own total in every bucket",
+      lambda: codex_restarted((2000, 0, 10), "0.00615", toks(2000, 10, 0, None)))
+check("C06-AC-1 claude-code: a fresh conversation in the same log subtracts nothing from the other one",
+      claude_other_conversation)
+check("C06-AC-1 codex: a fresh conversation in the same log subtracts nothing from the other one",
+      codex_other_conversation)
+check("C06-AC-1 codex: reported cache writes are their own bucket, priced apart from input", codex_cache_write)
+check("C06-AC-1 codex: more cached and written input than input is unknown", codex_cache_write_ambiguous)
+check("C06-AC-1 codex: a resumed attempt's cache writes are the totals' difference", codex_cache_write_resumed)
+
 sys.exit(1 if fails else 0)
 PY
