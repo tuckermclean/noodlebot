@@ -87,10 +87,42 @@ converged() {
 same_result() { [ "$1/result.json" -ef "$1/result.first" ] && result "$1" "$2" "$2"; }
 started_once() { once "$1/starts.seen" "$2" && once "$1/claims" "$2" && once "$1/picks" "0 $2" && once "${1%/roles/*}/starts" 1; }
 
+# h-published is cut as c-published is. Then, for one replay tick, its claim cannot be read: loss, invalid evidence or a
+# missing original pool proves no settlement. The saved bytes come back and the same handoff must still be finished.
+unreadable() {
+	q=$unit/node/h-published/roles/1
+	led=$root/state/capacities.json
+	marker=$root/state/capacities.initialized
+	check 2 "h-published: cut after its result with the ledger's marker and one claim" \
+		test -e "$marker" -a -e "$q/result.json" -a "$(account h-published)" = "1 0 0"
+	cp -p "$led" "$tmp/ledger.saved" && cp -a "$q" "$tmp/request.saved" || return 1
+	for how in ledger claims profile; do
+		rm -rf "$q" && cp -a "$tmp/request.saved" "$q" && cp -p "$tmp/ledger.saved" "$led" || return 1
+		case $how in
+		ledger) mv "$led" "$tmp/ledger.aside" ;;
+		claims) python3 -I -c 'import json, sys
+v = json.load(open(sys.argv[1]))
+v["profiles"]["h-published"]["claims"] = []
+json.dump(v, open(sys.argv[1], "w"))' "$led" ;;
+		profile) mv "$q/profile" "$tmp/profile.aside" ;;
+		esac || return 1
+		turn || return 1
+		case $how in
+		ledger) check 2 "h-published: the ledger's marker stays while the ledger is away" test -e "$marker"
+			mv "$tmp/ledger.aside" "$led" ;;
+		claims) cp -p "$tmp/ledger.saved" "$led" ;;
+		profile) mv "$tmp/profile.aside" "$q/profile" ;;
+		esac || return 1
+		turn 2 || return 1
+		converged h-published ended "killed after the result, then one tick with the $how unreadable"
+	done
+}
+
 # Every unit has a role in its own linked worktree. All of them end, then each tick is killed at the next unit's boundary
 # and the next loop goes on from the disk. The first unit is never cut. Its finished request, copied, is settled history.
 boundaries() {
 	units='a-control b-unpublished c-published d-unsettled e-settled f-stopped-published g-stopped-settled'
+	units="$units h-published"
 	fresh boundaries || return 1
 	sep=
 	printf '{"profiles": {' >"$tmp/ledger"
@@ -126,6 +158,7 @@ boundaries() {
 			for n in 2 3 4 5 6 7; do cp -a "$unit/node/a-control/roles/1" "$unit/node/$k/roles/$n" || return 1; done ;;
 		esac
 	done
+	unreadable || return 1
 	turn 2 || return 1
 	keep_first
 	converged a-control ended "uninterrupted handoff"
