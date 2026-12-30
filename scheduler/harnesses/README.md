@@ -315,9 +315,12 @@ deployed session calls the target operations yet; the cutover (S52) moves the lo
   attempt, `exit_code` (from `session.rc`), `session_id` (the start event's) and `identity` (launch.json's fields). A SIGTERM
   to the harness reaches the CLI, and `session.rc` is then its exit code (143).
 - **Token buckets:** `input`, `output`, `cache_read` and `cache_write`, each disjoint, an int or None; `missing` lists the None
-  ones. claude-code: the current attempt's `usage()` (see Billing below). codex: `input` is `input_tokens` minus
-  `cached_input_tokens`, `cache_read` is `cached_input_tokens`, `cache_write` is None, and `output` is `output_tokens`, all from
-  the current attempt's last `turn.completed` usage.
+  ones. claude-code: the current attempt's `usage()` (see Usage below). codex: the current attempt's `usage()` (see Usage
+  below), with `output` the `output_tokens`, `cache_read` the `cached_input_tokens` and `input` the `input_tokens` less the
+  cached input. A usage that reports `cache_write_input_tokens` has `cache_write` = that count, and `input` less the cache
+  writes as well: the three are separate, so more cached and written input than `input_tokens` is ambiguous (`input`,
+  `cache_read` and `cache_write` None). A value that is no count makes `cache_write` and `input` None. Without a cached count
+  `input` cannot be split and is None. Without `cache_write_input_tokens`, `cache_write` is None, as before.
 - **Billing (C06):** `launch.json` also holds the billing snapshot: `billing` (`"subscription"`, or the target's rate card as a
   plain dict), `target_name` (or null) and `unknown_usd` (the pool's unknown charge; 1.0 by default). A resume never rewrites
   it. A target name must be a non-empty string and the unknown charge a non-negative number, else `TargetError(invalid)` before
@@ -332,13 +335,17 @@ deployed session calls the target operations yet; the cutover (S52) moves the lo
   result line is in the range and `reason` saying why the evidence does not account for all of the attempt's work. It is not a target operation; an adapter without it has unknown usage. claude-code: a result
   line's `usage` covers one turn cycle, while `modelUsage` and the reported cost are cumulative for the conversation, also across
   resumes. So with `modelUsage` the tokens are the sums over its models of the range's last result line minus those of the last
-  result line before `start`; a bucket that went negative means the counter restarted, and the range's own total is used. Without
-  `modelUsage` they are the `usage` of the range's distinct result lines (by `uuid`, else the identical line). `provider_usd` is
-  the same difference of the cost the backend reads from a result line. A bucket absent or not a non-negative int is None. codex:
-  the range's last `turn.completed` usage, normalized as above, with `provider_usd` None; more cached input than input is
-  ambiguous, so `input` and `cache_read` are None. claude-code gives a `reason` when an assistant or system init line follows
-  the range's last result line (a turn that was killed or cut), or when that result has no `modelUsage` though an earlier one
-  of the range has it.
+  result line before `start` of the same conversation (the `session_id` of the range's last result line; another conversation's
+  result lines in the log, and a line with no `session_id`, subtract nothing). A bucket that went negative means the counter
+  restarted, and the range's own total is used. Without `modelUsage` they are the `usage` of the range's distinct result lines
+  (by `uuid`, else the identical line). `provider_usd` is the same difference, of the same conversation, of the cost the backend
+  reads from a result line. A bucket absent or not a non-negative int is None. claude-code gives a `reason` when an assistant or
+  system init line follows the range's last result line (a turn that was killed or cut), or when that result has no `modelUsage`
+  though an earlier one of the range has it. codex: `usage` is cumulative for a thread, across resumes: the tokens are the range's
+  last `turn.completed` usage, normalized as in **Token buckets**, minus the last `turn.completed` usage before `start` of the same
+  thread, bucket by bucket, with the restart rule above. A turn's thread is the last `thread.started` before it, which may precede
+  the range (so a resume whose stream has no `thread.started` of its own still finds its thread); a turn with no thread subtracts
+  nothing. `provider_usd` is None, and `ended` is as above.
 - **target_billing(state_dir):** one record per `target.attempts` line, in order: `attempt`, `target` (`target_name`, else
   `<provider>/<model> <effort>` from launch.json), `pool`, `subscription`, `billing` (`metered` or `subscription`), `basis`
   (`target-priced`, `unknown` or `subscription`), `usd` (a plain decimal string, no exponent and no trailing zeros; None unless

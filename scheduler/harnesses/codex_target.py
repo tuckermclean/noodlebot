@@ -281,35 +281,84 @@ def _count(v):
 RESULT_TYPES = ("turn.completed", "turn.failed", "error")   # the raw lines that the reader turns into a result event
 
 
-def usage(state_dir, start, end):
-    """The token evidence of the raw log from byte start to end (None: to the end). Not a target operation: it is read for
-    each attempt by target_billing. The last turn.completed usage of the range, normalized as result() reads it (input minus
-    cached_input_tokens; more cached input than input is ambiguous, so input and cache_read are None). codex reports no
-    cache write and no provider cost. ended: a result line is in the range."""
+def _log(state_dir):
+    """The raw log's bytes (b"" without one)."""
     try:
         with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
-            span = f.read()[start:end]
+            return f.read()
     except OSError:
-        span = b""
-    ended, last = False, None
-    for line in span.split(b"\n"):
+        return b""
+
+
+def _buckets(u):
+    """A turn.completed usage object as the four buckets. Without cache_write_input_tokens, input is input_tokens less
+    cached_input_tokens (more cached input than input is ambiguous: input and cache_read None) and cache_write is None. With
+    it, cache_write is that count and input excludes it too: more cached and written input than input is ambiguous (input,
+    cache_read and cache_write None); a value that is no count makes cache_write and input None; without a cached count
+    the input cannot be split, so it is None."""
+    inp, cached = _count(u.get("input_tokens")), _count(u.get("cached_input_tokens"))
+    out = _count(u.get("output_tokens"))
+    if "cache_write_input_tokens" not in u:
+        if inp is not None and cached is not None:
+            if cached > inp:
+                inp, cached = None, None
+            else:
+                inp -= cached
+        return {"input": inp, "output": out, "cache_read": cached, "cache_write": None}
+    written = _count(u["cache_write_input_tokens"])
+    if written is None:
+        return {"input": None, "output": out, "cache_read": cached, "cache_write": None}
+    if inp is None or cached is None:
+        return {"input": None, "output": out, "cache_read": cached, "cache_write": written}
+    if cached + written > inp:
+        return {"input": None, "output": out, "cache_read": None, "cache_write": None}
+    return {"input": inp - cached - written, "output": out, "cache_read": cached, "cache_write": written}
+
+
+def _scan(blob, thread):
+    """The turn.completed lines of a raw log blob that carry a usage object, as (thread, buckets) in order, and whether the
+    blob has a result line (RESULT_TYPES). A line's thread is the id of the last thread.started before it; the blob starts
+    in `thread`, the one before it (None: none). Returns the thread the blob ends in too."""
+    turns, ended = [], False
+    for line in blob.split(b"\n"):
         try:
             d = json.loads(line.decode("utf-8"))
         except (ValueError, RecursionError):
             continue
         if not isinstance(d, dict):
             continue
-        ended = ended or d.get("type") in RESULT_TYPES
-        if d.get("type") == "turn.completed" and isinstance(d.get("usage"), dict):
-            last = d["usage"]
+        kind = d.get("type")
+        ended = ended or kind in RESULT_TYPES
+        if kind == "thread.started" and isinstance(d.get("thread_id"), str) and d["thread_id"]:
+            thread = d["thread_id"]
+        elif kind == "turn.completed" and isinstance(d.get("usage"), dict):
+            turns.append((thread, _buckets(d["usage"])))
+    return turns, ended, thread
+
+
+def _since(now, base):
+    """An attempt's buckets: its own last total minus the last total of its thread before it (base; None without one). A
+    bucket that went negative means the counter restarted, so the range's own total is used in every bucket."""
+    if base is None:
+        return now
+    diff = {k: None if now[k] is None or base[k] is None else now[k] - base[k] for k in _BUCKETS}
+    return now if any(v is not None and v < 0 for v in diff.values()) else diff
+
+
+def usage(state_dir, start, end):
+    """The token evidence of the raw log from byte start to end (None: to the end). Not a target operation: it is read for
+    each attempt by target_billing. codex's usage is cumulative for its thread, across resumes: the range's last turn.completed
+    usage, normalized by _buckets, minus the last turn.completed usage of the same thread before start (_since). A turn's
+    thread is the last thread.started before it, which may precede the range. codex reports no provider cost. ended: a
+    result line is in the range."""
+    data = _log(state_dir)
+    prior, _, thread = _scan(data[:start], None)
+    turns, ended, _ = _scan(data[start:end], thread)
     tokens = {k: None for k in _BUCKETS}
-    if last is not None:
-        inp, cached = _count(last.get("input_tokens")), _count(last.get("cached_input_tokens"))
-        if inp is not None and cached is not None and cached > inp:
-            inp, cached = None, None
-        elif inp is not None and cached is not None:
-            inp -= cached
-        tokens = {"input": inp, "output": _count(last.get("output_tokens")), "cache_read": cached, "cache_write": None}
+    if turns:
+        last_thread, now = turns[-1]
+        base = next((b for t, b in reversed(prior) if last_thread is not None and t == last_thread), None)
+        tokens = _since(now, base)
     return {"tokens": tokens, "provider_usd": None, "ended": ended}
 
 

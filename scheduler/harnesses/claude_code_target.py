@@ -316,13 +316,25 @@ def _cost(results, prior):
     return _money(now[-1] if diff < 0 else diff)
 
 
+def _same_conversation(prior, results):
+    """The earlier (result, cost) pairs of the conversation that the range's last result line belongs to, by its session_id.
+    Another conversation's totals in the same log are subtracted from nothing; a line with no session_id is of no known
+    conversation, so nothing is subtracted for it."""
+    sid = results[-1][0].get("session_id") if results else None
+    if not isinstance(sid, str) or not sid:
+        return []
+    return [(d, c) for d, c in prior if d.get("session_id") == sid]
+
+
 def usage(state_dir, start, end):
     """The token and provider cost evidence of the raw log from byte start to end (None: to the end). Not a target operation:
     harness_targets.target_billing reads it for each attempt. {"tokens": {input, output, cache_read, cache_write} (int or
     None), "provider_usd": str or None, "ended": bool (a result line is in the range), "reason": str or None (why the
-    evidence does not account for all of the attempt's work, so that its spend is unknown)}."""
+    evidence does not account for all of the attempt's work, so that its spend is unknown)}. The totals are minus the
+    earlier results of the same conversation only (_same_conversation)."""
     data = _log(state_dir)
-    prior, results = _results(data[:start]), _results(data[start:end])
+    results = _results(data[start:end])
+    prior = _same_conversation(_results(data[:start]), results)
     return {"tokens": _tokens([d for d, _ in results], [d for d, _ in prior]), "provider_usd": _cost(results, prior),
             "ended": bool(results), "reason": _untrusted(data[start:end])}
 
