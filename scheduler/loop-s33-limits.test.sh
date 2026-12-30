@@ -12,7 +12,7 @@
 # The limit goes first and has its reset past (it holds no profile), so that the error request finds both models free: the loop's own way
 # to avoid the failed model (a hold or an exclusion) is not pinned, only that the restart's model is another.
 # S33-AC-2, the two clocks: the loop's heartbeat (written at the start of every tick) counts ticks. A request is started within one tick:
-# the heartbeat changes at most once between the moment request.json first exists and the moment its role call first exists (once, not
+# the heartbeat changes at most once between the moment request.json first exists and the loop's status line that its role session started (once, not
 # never: the request appears between ticks, and the next tick serves it). A role session takes no queue turn: the machine's queue records
 # (starts.json, the start the node took; waiting.json) do not change and name no request, and no status line of a request says turn/queue.
 # The wording of the status lines is the loop's. The folders are under $tmp/S33.
@@ -47,9 +47,9 @@ wait_prints() {   # roles.py wait, run as the node session runs it, exits 0 and 
 	for w in "$@"; do s23has "$out" "$w" || return 1; done
 }
 # s33lim_watch <tag> <request id> <text> <file>: the ticks (changes of the heartbeat) between the moment roles/<id>/request.json first exists
-# and the moment a call with the text in its argv (the request's role call) first exists; prints "ticks <n>" to the file, or "timeout"
+# and the moment the status log holds "role session of role request <id> (role <role>, rung <k>) started as"; prints "ticks <n>" to the file, or "timeout"
 s33lim_watch() {
-	local t=$1 rf h last n=0 end
+	local t=$1 rf h last n=0 end found=
 	rf=$(s33rdir "$t" "$2")/request.json
 	end=$(( $(date +%s) + 40 ))
 	until [ -e "$rf" ]; do
@@ -57,11 +57,13 @@ s33lim_watch() {
 		sleep 0.02
 	done
 	last=$(cat "$(s23state "$t")/heartbeat" 2>/dev/null)
-	until grep -qsF -- "$3" "$S23/$t"/rec/*/arg.*; do
+	until [ -n "$found" ]; do
 		[ "$(date +%s)" -lt "$end" ] || { echo timeout >"$4"; return 0; }
+		# look for the line first, then read: a change made before the line was written is counted
+		grep -qsE -- "role session of role request $2 \(role [^,]*, rung [^)]*\) started as " "$(s23log "$t")" && found=1
 		h=$(cat "$(s23state "$t")/heartbeat" 2>/dev/null)
 		[ "$h" = "$last" ] || { n=$((n + 1)); last=$h; }
-		sleep 0.02
+		[ -n "$found" ] || sleep 0.02
 	done
 	echo "ticks $n" >"$4.tmp" && mv "$4.tmp" "$4"
 }

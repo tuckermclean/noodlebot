@@ -621,6 +621,17 @@ chk("D34-AC-2 only a push to main with a successful test job can publish",
 chk("D34-AC-2 publish tags and pushes the loaded image with the commit SHA and latest", d34_publish_tags)
 
 
+def d35_test_jobs():
+    _, args = d34_success
+    options = args[:args.index("d34-image")]
+    env = dict(arg.split("=", 1) for flag, arg in zip(options, options[1:])
+               if flag in ("-e", "--env") and "=" in arg)
+    return env.get("TEST_JOBS") == "4", "TEST_JOBS=%r, expected '4' (one test job per CPU)" % env.get("TEST_JOBS")
+
+
+chk("D35-AC-2 the in-image suite's docker run passes -e TEST_JOBS=4 before the image", d35_test_jobs)
+
+
 # ---------------------------------------------------------------- README, SPEC, AGENTS (AC-10)
 
 

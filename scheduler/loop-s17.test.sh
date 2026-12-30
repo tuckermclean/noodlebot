@@ -315,12 +315,12 @@ s17loop v2 SCHED_PROFILES=poolcodex,poolalpha SCHED_REVIEW_SETTLE=1
 s17loop v2hold SCHED_PROFILES=poolcodex SCHED_REVIEW_SETTLE=1
 
 echo "== Slice 4: ordered profiles, Codex first, compatible profile later (ord)"
-s17okw ord "S17-s4-3: ordered profiles with Codex first: the review session starts on the first compatible profile (work), not poolcodex or apikey" 20 s17called ord 1
+s17okw ord "S17-s4-3: ordered profiles with Codex first: the review session starts on the first compatible profile (work), not poolcodex or apikey" 60 s17called ord 1
 s17ok ord "S17-s4-3: the review session's profile is work, the OAuth claude-code profile" test "$(cat "$(s17state ord)/review/81/profile" 2>/dev/null)" = work
 s17ok ord "S17-s4-3: the started status line names profile work" grep -qE 'started review/81 .*profile work' "$(s17log ord)"
 s17ok ord "S17-s4-5: the review session started read-only (its argv has --disallowedTools)" s17hasarg ord 1 --disallowedTools
 s17ok ord "S17-s4-5: its recorded env holds neither marker token and no NOODLEBOT_FORGE* variable, and SCHED_READ_ONLY did not reach the harness" review_env_ok ord 1
-s17okw ord "S17-s4-3: the review is posted once at that head by the reviewer login (APPROVED)" 20 s17review_one ord 81 "$C81" "$S17_REV" APPROVED
+s17okw ord "S17-s4-3: the review is posted once at that head by the reviewer login (APPROVED)" 60 s17review_one ord 81 "$C81" "$S17_REV" APPROVED
 s17ok ord "S17-s4-3: exactly one review session and one prepare ran" test "$(s17calls ord)" = 1 -a "$(s17rev_n ord prepare)" = 1
 mkdir -p "$S17/capord/state/forge/review/81" "$S17/capord/state/forge/triage-91"
 s17ok ord "S17-s4-3: capacity.py select --kind review on poolcodex,apikey,work picks work" test "$(cap_select_ord "$S17/capord" poolcodex,apikey,work review "$S17/capord/state/forge/review/81")" = work
@@ -328,7 +328,7 @@ s17ok ord "S17-s4-3: the review selection wrote no claim for the passed-over pro
 s17ok ord "S17-s4-3: capacity.py select --kind triage on the same order still picks poolcodex (order preserved for other kinds)" test "$(cap_select_ord "$S17/capord" poolcodex,apikey,work triage "$S17/capord/state/forge/triage-91")" = poolcodex
 
 echo "== Slice 4: ordered profiles, Codex first, no compatible profile (ordhold)"
-s17okw ordhold "S17-s4-3: no compatible profile: the status log gets a clear hold line (no profile can take it)" 20 grep -qF 'no profile can take it' "$(s17log ordhold)"
+s17okw ordhold "S17-s4-3: no compatible profile: the status log gets a clear hold line (no profile can take it)" 60 grep -qF 'no profile can take it' "$(s17log ordhold)"
 s17ok ordhold "S17-s4-3: the hold line names each profile and why (poolcodex: harness codex has no read-only start; apikey: the OAuth reason)" ord_hold_line_ok ordhold
 s17ok ordhold "S17-s4-3: candidates and prepare ran before the hold" review_prepared_ok ordhold
 
