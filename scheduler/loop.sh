@@ -2586,15 +2586,13 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 		role_wait "$q" "$(task_name "$d")" "$n" "the route cannot be recorded in its folder"
 		return 1
 	fi
-	local launch_id launch_note unit_kind=${u%%/*} unit_key=${u#*/}
-	launch_id=$(python3 -I "$here/role_runs.py" launch "$q" --repo "$repo" --unit-kind "$unit_kind" --unit-key "$unit_key" 2>&1) || {
-		launch_note=$launch_id; launch_id=''
-		say "${saw:+$saw; }$(task_name "$d"): role request $n: launch evidence could not be recorded${launch_note:+ ($launch_note)}"
-	}
 	unset "role_said[$q]"
 	if ! fresh_log "$q"; then
 		rm -f "$q/route.json" "$q/profile"; cap_release "$q" "$pool"; return 1
 	fi
+	local launch_note
+	launch_note=$(python3 -I "$here/role_runs.py" launch "$q" --repo "$repo" --unit-kind "${u%%/*}" --unit-key "${u#*/}" 2>&1) ||
+		say "${saw:+$saw; }$(task_name "$d"): role request $n: launch evidence could not be recorded${launch_note:+ ($launch_note)}"
 	rm -f "$q/session.rc"
 	role_put "$q/status" running
 	quota_context_record "$q" "$pool"
@@ -2636,6 +2634,8 @@ if ro:
     if not isinstance(r, dict):
         r = {}
     route = {k: str(r.get(k, "")) for k in ("name", "pool", "model", "effort")}
+    if r.get("launch_id"):
+        route["launch_id"] = str(r["launch_id"])
     route["outcome"] = ro
     # A terminal retry can find routes.json already replaced while result.json is still missing.
     if not outcome or not routes or routes[-1] != route:
@@ -2720,6 +2720,7 @@ role_handoff() {
 		return 1
 	fi
 	unset "role_pending[$q]"
+	role_evidence "$d" "$wt"
 	pool=$(cat "$q/profile" 2>/dev/null)
 	if [ "$outcome" = stopped ]; then
 		rm -f "$q/session.pid"
@@ -2740,6 +2741,20 @@ print(json.load(open(sys.argv[1])).get("guard", ""))' "$q/request.json" 2>/dev/n
 			say "${saw:+$saw; }$(task_name "$d"): role session of role request $n ended (rc $rc): $outcome"
 		fi
 	fi
+}
+# role_evidence <unit state dir> <worktree>: C07: the unit's session ran its fill before its role sessions settled, and a guard's restore
+# can put the worktree's record back to an older copy. Once the unit's session is gone and no role session of it is left without a result
+# (a request that never started has none, and no restore to come), the evidence is filled again from the request folders. A failure is one
+# status line.
+role_evidence() {
+	local d=$1 wt=$2 p rf
+	p=$(cat "$d/session.pid" 2>/dev/null)
+	[ -z "$p" ] || ! alive "$p" "${d##*/}" || return 0
+	for rf in "$d"/roles/*/request.json; do
+		[ -e "${rf%/request.json}/result.json" ] || [ ! -e "${rf%/request.json}/session.pid" ] || return 0
+	done
+	timeout -k 1 30 python3 -I "$here/role_runs.py" fill "$wt" "$d" --repo "$repo" </dev/null >/dev/null 2>&1 9>&- ||
+		say "${saw:+$saw; }$(task_name "$d"): the role request evidence could not be filled"
 }
 # role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
 # was not ended by run-session.sh: its process group is ended first when it is the request's own (stop_group, so a role call still alive writes nothing
