@@ -141,6 +141,8 @@ back for changing files outside the spec files (see RESUMING below). Nobody can 
   never a failure. The rungs and the budget are the implementer ladder's, the number "ladder --role implementer"
   prints; after a role's last rung fails, one difficult request with the same agent and everything the earlier
   attempts were given, then step 7.
+  Each role's rungs are counted by its own ladder. A rejected step is not repeated. The node skill's rules for
+  refused, unlaunched and startup-failed requests apply.
 - Forge: every forge operation (a PR, an issue, a comment, a label, a CI run, a push) goes through the forge CLI,
   "$NOODLEBOT_FORGE" <family> <op> --opt value, which fetches credentials itself and prints JSON (a failed call
   exits non-zero). The skill's nodes.py needs no credentials of its own. Examples: "$NOODLEBOT_FORGE" pr create
