@@ -497,7 +497,8 @@ def _priced(rates, tokens):
 
 def _usage_of(name, state_dir, start, end):
     """(evidence, reason): the adapter's usage(state_dir, start, end) for the attempt's byte range, or (None, reason) when the
-    adapter exports none or its evidence cannot be read. The spend is then unknown; the failure is survived."""
+    adapter exports none or its evidence cannot be read. The spend is then unknown; the failure is survived. The reason is
+    also the evidence's own "reason", when the adapter says that it does not account for all of the work."""
     fn = getattr(_target_module(name), "usage", None)
     if not callable(fn):
         return None, "the target adapter %s has no usage evidence" % name
@@ -507,7 +508,7 @@ def _usage_of(name, state_dir, start, end):
         ev = None
     if not isinstance(ev, dict) or not isinstance(ev.get("tokens"), dict):
         return None, "the attempt's usage evidence cannot be read"
-    return ev, None
+    return ev, ev.get("reason")
 
 
 def _replaced(attempts, size):

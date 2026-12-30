@@ -319,22 +319,24 @@ deployed session calls the target operations yet; the cutover (S52) moves the lo
   `offset` (the raw log's size where the attempt begins), and the snapshot's `billing`, `target_name`, `pool`, `subscription` and
   `unknown_usd`.
 - **Usage:** an adapter may export `usage(state_dir, start, end)` for a byte range of the raw log (end None: to the end):
-  `{"tokens": {input, output, cache_read, cache_write}, "provider_usd": str or None, "ended": bool}`, `ended` meaning that a
-  result line is in the range. It is not a target operation; an adapter without it has unknown usage. claude-code: a result
+  `{"tokens": {input, output, cache_read, cache_write}, "provider_usd": str or None, "ended": bool, "reason": str or None}`, `ended` meaning that a
+  result line is in the range and `reason` saying why the evidence does not account for all of the attempt's work. It is not a target operation; an adapter without it has unknown usage. claude-code: a result
   line's `usage` covers one turn cycle, while `modelUsage` and the reported cost are cumulative for the conversation, also across
   resumes. So with `modelUsage` the tokens are the sums over its models of the range's last result line minus those of the last
   result line before `start`; a bucket that went negative means the counter restarted, and the range's own total is used. Without
   `modelUsage` they are the `usage` of the range's distinct result lines (by `uuid`, else the identical line). `provider_usd` is
   the same difference of the cost the backend reads from a result line. A bucket absent or not a non-negative int is None. codex:
   the range's last `turn.completed` usage, normalized as above, with `provider_usd` None; more cached input than input is
-  ambiguous, so `input` and `cache_read` are None.
+  ambiguous, so `input` and `cache_read` are None. claude-code gives a `reason` when an assistant or system init line follows
+  the range's last result line (a turn that was killed or cut), or when that result has no `modelUsage` though an earlier one
+  of the range has it.
 - **target_billing(state_dir):** one record per `target.attempts` line, in order: `attempt`, `target` (`target_name`, else
   `<provider>/<model> <effort>` from launch.json), `pool`, `subscription`, `billing` (`metered` or `subscription`), `basis`
   (`target-priced`, `unknown` or `subscription`), `usd` (a plain decimal string, no exponent and no trailing zeros; None unless
   target-priced), `reason` (None when priced), `tokens`, `rates` (None for a subscription), `provider_usd`, `unknown_usd` and
   `ended`. A metered attempt costs the sum over its buckets of tokens × rate / 1e6, the rates being `input_usd_per_mtok`,
   `output_usd_per_mtok`, `cache_read_usd_per_mtok` and `cache_write_usd_per_mtok` (USD per million tokens). Its spend is unknown,
-  with a reason, when it has no result line, when a bucket with a rate has no count, when a bucket with tokens has no rate, or
+  with a reason, when it has no result line, when its usage evidence gives a `reason` (`ended` stays true), when a bucket with a rate has no count, when a bucket with tokens has no rate, or
   when its launch has no billing snapshot (a launch from before C06). A bucket with no rate is not priced when its count is
   absent or zero. A subscription's `usd` is None. A record whose offset is past the log's end, or below the offset before it, means that the log
   was replaced: the attempts before it are unknown. `target_billing` writes nothing, and calling it again gives equal records.

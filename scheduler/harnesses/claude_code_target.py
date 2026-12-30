@@ -268,6 +268,32 @@ def _tokens(results, prior):
     return now if any(v is not None and v < 0 for v in diff.values()) else diff
 
 
+def _untrusted(blob):
+    """Why the range's last result line does not account for all of its work, or None (also without a result line): an
+    assistant or system init line follows it (a turn that was killed or cut), or it has no modelUsage while an earlier
+    result line of the range has one."""
+    models = after = False
+    last = None
+    for raw in blob.split(b"\n"):
+        try:
+            d = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            continue
+        kind = d.get("type") if isinstance(d, dict) else None
+        if kind == "result":
+            models = models or _has_models(d)
+            last, after = d, False
+        elif kind == "assistant" or (kind == "system" and d.get("subtype") == "init"):
+            after = True
+    if last is None:
+        return None
+    if after:
+        return "work follows the attempt's last result line (a turn that was cut)"
+    if models and not _has_models(last):
+        return "the attempt's last result line has no modelUsage, though an earlier one has"
+    return None
+
+
 def _money(d):
     """A Decimal as a plain decimal string: no exponent, trailing zeros stripped ("0.5", "0")."""
     return format(d.normalize(), "f")
@@ -293,11 +319,12 @@ def _cost(results, prior):
 def usage(state_dir, start, end):
     """The token and provider cost evidence of the raw log from byte start to end (None: to the end). Not a target operation:
     harness_targets.target_billing reads it for each attempt. {"tokens": {input, output, cache_read, cache_write} (int or
-    None), "provider_usd": str or None, "ended": bool (a result line is in the range)}."""
+    None), "provider_usd": str or None, "ended": bool (a result line is in the range), "reason": str or None (why the
+    evidence does not account for all of the attempt's work, so that its spend is unknown)}."""
     data = _log(state_dir)
     prior, results = _results(data[:start]), _results(data[start:end])
     return {"tokens": _tokens([d for d, _ in results], [d for d, _ in prior]), "provider_usd": _cost(results, prior),
-            "ended": bool(results)}
+            "ended": bool(results), "reason": _untrusted(data[start:end])}
 
 
 def finish(state_dir):
