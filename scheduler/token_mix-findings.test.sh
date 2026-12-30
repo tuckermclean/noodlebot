@@ -127,6 +127,34 @@ def usage(snap, case):
     assert counts == expected[case], counts
 
 
+def profile_attempts(snap, replay):
+    folder = state / "demo/node/A"
+    folder.mkdir(parents=True)
+    (folder / "harness").write_text("claude-code\n")
+    (folder / "profiles").write_text("1735689600 first\n1735776000 second\n")
+    first = dict(type="result", uuid="a", usage=dict(input_tokens=10,
+                 cache_creation_input_tokens=4, cache_read_input_tokens=20, output_tokens=5))
+    line = json.dumps(first) + "\n"
+    offset = len(line.encode()) if replay else 0
+    (folder / "profiles.pos").write_text(f"0\n{offset}\n")
+    if replay:
+        second = dict(first, uuid="b", usage=dict(first["usage"], input_tokens=4))
+        line += line + json.dumps(second) + "\n"
+    (folder / "session.jsonl").write_text(line)
+    def counts(*options):
+        output = subprocess.check_output([sys.executable, "-IB", str(src / "token_mix.py"),
+                                          "--repo", "org/demo", "--json", *options], timeout=5)
+        report = json.loads(output)
+        return tuple(report[key] for key in ("uncached_input", "complete", "incomplete"))
+
+    if replay:
+        actual = counts("--since", "2025-01-02")
+        assert actual == (4, 1, 0), actual
+    else:
+        actual = counts(), counts("--until", "2025-01-01"), counts("--since", "2025-01-02")
+        assert actual == ((10, 1, 1), (0, 0, 1), (10, 1, 0)), actual
+
+
 def schema(snap):
     readme = (src.parent / "README.md").read_text()
     paragraph = next(p for p in readme.split("\n\n") if "The file is JSON with the keys" in p)
@@ -149,5 +177,7 @@ check("AC-3 F8 empty key", empty_key)
 check("AC-3 F8 event identity", identity)
 check("AC-1 F9 optional schema", schema)
 check("AC-4 F9 offline reader", reader)
+check("S51-AC-4 replay without session_id", profile_attempts, True)
+check("S51-AC-4 equal profile offsets retain both dates", profile_attempts, False)
 sys.exit(bool(context["fails"]))
 PY
