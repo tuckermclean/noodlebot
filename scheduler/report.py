@@ -887,35 +887,31 @@ def status_usage_window(label, w, t, claude):
 
 
 def quota_status(r, t):
-    """The display-time freshness and hold reason for a retained Codex quota observation."""
+    """The display-time freshness of a retained Codex quota observation (T12), and the reason it holds a start, if any:
+    (status, age in seconds, reason), or None for a profile that is not Codex. The status is that of the window the
+    reading is taken from (capacity.py's quota_facts). The reason is the five-hour reserve only, while that window's reset
+    is ahead, whatever the read's age (capacity.py's reserve_held); a missing, stale or expired reading gives no reason."""
     if not r.get("quota_applies"):
         return None
     facts = r.get("quota_reading")
-    if not isinstance(facts, dict):
-        return "missing", None, "Codex quota reading missing; no usable five-hour headroom"
-    observed, reset, used = facts.get("observed"), facts.get("resetsAt"), facts.get("utilization")
     numeric = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-    if not numeric(observed) or not numeric(reset) or not numeric(used):
-        return "missing", None, "Codex quota reading missing; no usable five-hour headroom"
+    if not isinstance(facts, dict) or not all(numeric(facts.get(k)) for k in ("observed", "resetsAt", "utilization")):
+        return "missing", None, None
+    observed, reset, used = facts["observed"], facts["resetsAt"], facts["utilization"]
     age = t - observed
     if age < 0 or age > 120 or reset <= t:
-        detail = "reset passed" if reset <= t else "read is over 120 seconds old"
         status = "expired"
     elif age > 60:
-        status, detail = "stale", None
+        status = "stale"
     else:
-        status, detail = "current", None
+        status = "current"
     limit = r.get("quota_limit", 0.90)
     if not numeric(limit):
         limit = 0.90
-    if status == "missing":
-        reason = "Codex quota reading missing; no usable five-hour headroom"
-    elif status == "expired":
-        reason = "Codex quota reading expired (%s)" % detail
-    elif used >= limit:
+    reason = None
+    # A record written before T12 kept only a five-hour reading, so its missing "window" is five_hour.
+    if facts.get("window", "five_hour") == "five_hour" and reset > t and used >= limit:
         reason = "Codex five-hour quota %.0f%% used reaches reserve %.0f%%" % (used * 100, limit * 100)
-    else:
-        reason = None
     return status, max(0, int(age)), reason
 
 
@@ -979,14 +975,21 @@ def profile_text(r, t, name=None):
     """One profile's facts from its capacity record r at time t (T06-AC-8, T06-AC-13): its windows with each reading's age;
     eligible, or ineligible with its reasons (profile_reasons); running/max; and, when metered, its spend against the
     admission budget and the provider's own cap or balance, labelled apart. A Claude pool's missing or past window says
-    "no current reading" with its history instead (S57-AC-3)."""
+    "no current reading" with its history instead (S57-AC-3). A Codex window that the newest read does not report says
+    "not reported" beside the windows it does (T12-AC-1); a Codex window past its reset says "expired", with no
+    percentage presented as current headroom (T12-AC-2)."""
     parts = []
     wins = r.get("windows") or {}
     claude = name is not None and is_claude_pool(name, r)
+    codex = bool(r.get("quota_applies"))
     for k, lab in (("five_hour", "5-hour"), ("seven_day", "7-day")):
         w = wins.get(k)
         if claude and window_unavailable(w, t):
             parts.append("%s %s" % (lab, no_reading_text(w, t, local)))
+        elif codex and w is None and wins:
+            parts.append("%s not reported" % lab)
+        elif codex and w and window_unavailable(w, t):
+            parts.append("%s expired (reset passed%s)" % (lab, read_ago(w, t)))
         elif w:
             how = "" if w.get("status") in (None, "allowed") else "%s; " % w["status"]
             parts.append("%s %.0f%% (%sresets %s%s)" % (lab, w["utilization"] * 100, how, local(w["resetsAt"]), read_ago(w, t)))

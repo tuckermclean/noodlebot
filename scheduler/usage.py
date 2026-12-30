@@ -350,7 +350,9 @@ def _quota_number(value):
 
 
 def read_codex_quota(root):
-    """The sanitized atomically committed observation for this login context; unknown fields are never retained."""
+    """The sanitized atomically committed observation for this login context (T12-AC-1, -3): each window it keeps has its
+    own reset and observation, and no window needs another (a five-hour window is not required). Unknown fields are
+    never retained."""
     try:
         quota_path, _ = _codex_quota_paths(root)
         with open(quota_path, encoding="utf-8") as stream:
@@ -358,26 +360,24 @@ def read_codex_quota(root):
     except (OSError, ValueError, TypeError):
         raw = {}
     attempted = _quota_number(raw.get("attempted")) if isinstance(raw, dict) else None
-    observed = _quota_number(raw.get("observed")) if isinstance(raw, dict) else None
     windows = {}
     source = raw.get("windows") if isinstance(raw, dict) else None
-    if observed is not None and isinstance(source, dict):
+    if isinstance(source, dict):
         for key in ("five_hour", "seven_day"):
             window = source.get(key)
             if not isinstance(window, dict):
                 continue
             reset = _quota_number(window.get("resetsAt"))
             used = _quota_number(window.get("utilization"))
-            if reset is None or reset <= observed or used is None or not 0 <= used <= 1:
+            observed = _quota_number(window.get("observed"))
+            if reset is None or used is None or not 0 <= used <= 1 or observed is None or reset <= observed:
                 continue
             windows[key] = {"resetsAt": int(reset) if reset.is_integer() else reset,
                             "utilization": used, "observed": observed, "status": "allowed"}
-    if "five_hour" not in windows:
-        observed, windows = None, {}
     error = raw.get("error") if isinstance(raw, dict) else None
     if error not in (None, "timeout", "remote-error", "invalid-response", "unavailable"):
         error = "unavailable"
-    return {"attempted": attempted, "observed": observed, "windows": windows, "error": error}
+    return {"attempted": attempted, "windows": windows, "error": error}
 
 
 def _write_codex_quota(root, state):
@@ -395,7 +395,9 @@ def _write_codex_quota(root, state):
 
 
 def refresh_codex_quota(root, now):
-    """Reuse a recent observation or make one serialized, bounded Codex read; retain normalized data only."""
+    """Reuse a recent observation or make one serialized, bounded Codex read; retain normalized data only (T12-AC-1, -3).
+    A reply's usable windows replace those windows of the committed observation, each with its own reset and read
+    time. A window the reply does not carry, and every window when the read fails, keeps its earlier reset and read time."""
     fd = codex_quota_lock(root)
     try:
         cached = read_codex_quota(root)
@@ -410,8 +412,9 @@ def refresh_codex_quota(root, now):
             windows, error = harness.codex_quota(now)
         except Exception:
             windows, error = None, "unavailable"
-        if isinstance(windows, dict) and isinstance(windows.get("five_hour"), dict):
-            cached = {"attempted": now, "observed": now, "windows": windows, "error": None}
+        if isinstance(windows, dict) and windows:
+            cached["windows"].update(windows)
+            cached["error"] = None
         else:
             cached["error"] = error if error in ("timeout", "remote-error", "invalid-response", "unavailable") else "unavailable"
         _write_codex_quota(root, cached)

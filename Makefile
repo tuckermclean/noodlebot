@@ -453,7 +453,10 @@ TESTS = \
 	scheduler/harness-s50.test.sh \
 	scheduler/harness-s50b.test.sh \
 	scheduler/harness-s50c.test.sh \
-	scheduler/site-w10.test.sh
+	scheduler/site-w10.test.sh \
+	scheduler/capacity-t12.test.sh \
+	scheduler/loop-t12.test.sh \
+	scheduler/readme-t12.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)

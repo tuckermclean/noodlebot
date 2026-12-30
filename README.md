@@ -220,7 +220,7 @@ them: a running loop keeps its settings, so `scheduler/loops.sh stop` first, the
 | `QUALIFIED` | unset (unqualified) | Profile key, for the [local profile](#local-inference): `1` marks it qualified, which is set only after the owner accepts its recorded real workload. Any other value, or none, leaves it unqualified: infrastructure support, not the independence baseline. |
 | `SCHED_MAX` | `0` (no cap) | The most sessions a loop runs at once. |
 | label `noodlebot-priority` | none | Not a variable: the owner's label on an issue orders that issue's units (triage, nodes, feedback, updates) ahead of the others, and they respect the throttle: while it holds for any reason (the 5-hour projection, the 7-day pace, or a rejected window) they wait, with one status line per wait. The API mark does the same. With `SCHED_RAMP=0` priority changes nothing. |
-| label `noodlebot-priority-no-throttle` | none | Not a variable: the owner's override. It lets that issue's units start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace), ahead of the `noodlebot-priority` ones. It passes the soft holds only, never a hard hold (a rejected window, the 5-hour `allowed_warning` hold, or an unknown reading), and, with `SCHED_MAX` or the machine budget full, a node of that issue takes the slot of the loop's youngest running session that is not a no-throttle unit's: that session is paused, keeps its work and is resumed with its conversation once a slot is free. A triage, update or feedback unit of that issue pauses nothing. Only the loop's own sessions are paused, never another repository's, and `noodlebot-priority` never pauses one. Create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`. |
+| label `noodlebot-priority-no-throttle` | none | Not a variable: the owner's override. It lets that issue's units start while the throttle holds for a soft reason (the 5-hour projection or the 7-day pace), ahead of the `noodlebot-priority` ones. It passes the soft holds only, never a hard hold (a rejected window or the 5-hour `allowed_warning` hold), and, with `SCHED_MAX` or the machine budget full, a node of that issue takes the slot of the loop's youngest running session that is not a no-throttle unit's: that session is paused, keeps its work and is resumed with its conversation once a slot is free. A triage, update or feedback unit of that issue pauses nothing. Only the loop's own sessions are paused, never another repository's, and `noodlebot-priority` never pauses one. Create the label once with `scheduler/labels.py ensure-no-throttle --repo <owner/name>`. |
 | `SCHED_RAMP`, `SCHED_START_GAP` | `1`, the tick | The start queue: new sessions start one per gap across all loops (triages, updates and resumes first). `SCHED_RAMP=0` starts every ready unit at once. |
 | `SCHED_STARVE` | `21600` | A unit waiting longer than this (seconds) goes first. |
 | `SCHED_TICK`, `SCHED_POLL` | `60`, `2` | Seconds between GitHub checks, and between local checks. |
@@ -307,14 +307,21 @@ profile for capacity checks, including S27 provider rejections and S45's quota h
 fallback. Use `SCHED_PROFILE=codex` or include `codex` in `SCHED_PROFILES` to configure the profile order and failover.
 
 With capacity selection and `SCHED_THROTTLE=1`, `capacity.py` reads `account/rateLimits/read` through Codex's app server,
-using the same inherited Codex login context as routed sessions and without starting a model turn. It holds new Codex
-starts, including priority and guarded role starts, when no usable five-hour reading exists or actual use reaches
-`USAGE_5H_LIMIT` (default 90%). The last normalized reading is shared across selectors and profile aliases: it is reused
-for 60 seconds, refresh attempts are at least 60 seconds apart, and a read older than 120 seconds or past its five-hour
-reset is expired. A failed refresh keeps a still-usable reading, whose age and stale state appear in the capacity status.
-Priority passes the existing soft projection and weekly-pace holds but cannot pass this quota hold or S27's provider
-rejection. Other eligible profiles remain available for failover. `SCHED_THROTTLE=0` turns off the new quota hold; S27's
-provider rejection still applies.
+using the same inherited Codex login context as routed sessions and without starting a model turn. Unavailable usage
+information never stops a start: a reply with no usable window, a timeout, a remote error, an unavailable CLI, an
+unreadable or missing cache, and a failed quota lock or refresh each leave the reading unavailable, and ordinary,
+priority and guarded role starts are admitted. The capacity status shows that reading as missing or expired, with no
+percentage presented as current headroom. Each Codex window is read by its own duration. A reply with only the weekly
+window, as codex-cli 0.180.0 gives, is a reading of that window; a missing, ambiguous or malformed window is not reported,
+and a valid window beside it is still applied. A reported window is held to its limit until its reset: the five-hour
+window holds every new Codex start, priority and guarded role starts included, once actual use reaches
+`USAGE_5H_LIMIT` (default 90%), and the projection and the weekly pace hold ordinary starts. Each window keeps its own
+reset and read time until that reset, when a later read fails and when a later reply does not carry it, and its holds
+last until that reset however old its read is; a read older than 120 seconds is shown as expired. A provider rejection
+holds through its reset. The last normalized reading is shared across selectors and profile aliases: it is reused for 60
+seconds, and refresh attempts are at least 60 seconds apart. Priority passes the existing soft projection and weekly-pace
+holds but cannot pass the five-hour reserve or S27's provider rejection. Other eligible profiles remain available for
+failover. `SCHED_THROTTLE=0` turns off the quota reserve and the soft holds; S27's provider rejection still applies.
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
