@@ -74,8 +74,6 @@ jobs:
             test ! -e "$HOME/.config/noodlebot"
             test ! -e /opt/noodlebot/.config
           '
-      - name: D37 record removals (temporary)
-        run: sh .github/d37-record.sh start
       - name: "D06-AC-1: make test inside the image"
         # The sharded test.yml workflow enforces time budgets in PR review.
         # This workflow verifies the full suite in the built image: all Makefile TESTS, unsharded, with the time
@@ -89,9 +87,6 @@ jobs:
           docker run --rm --entrypoint bash -v nbtest-home:/home/noodlebot -e TMPDIR=/home/noodlebot/tmp \
             -e SITE_TESTS=required -e TEST_FILE_BUDGET=60 -e TEST_BUDGET=360 -e TEST_JOBS=4 \
             "$IMAGE" -ec 'mkdir -p "$TMPDIR" && git clone -q /opt/noodlebot ~/nb && cd ~/nb && make test'
-      - name: D37 record (temporary)
-        if: always()
-        run: sh .github/d37-record.sh show
       - name: "D06-AC-6: smoke start with container/compose.yaml"
         # Runs once the image is loaded, even when an earlier check failed; the job still fails with that check.
         if: ${{ !cancelled() && steps.load.outcome == 'success' }}

@@ -20,8 +20,6 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: D37 record removals (temporary)
-        run: sh .github/d37-record.sh start
       - name: Tools the tests use
         run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
       # The two steps differ only in TEST_BUDGET_ENFORCE. On pull requests the time budgets fail the
@@ -50,6 +48,3 @@ jobs:
           TEST_JOBS: 4
           TEST_FILE_BUDGET: 105
           TEST_BUDGET: 630
-      - name: D37 record (temporary)
-        if: always()
-        run: sh .github/d37-record.sh show
