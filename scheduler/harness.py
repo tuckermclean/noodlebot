@@ -100,7 +100,7 @@ def codex_quota(now):
 # the names are the module's own objects, so their identities are stable.
 _TARGET_NAMES = ("TargetError", "TARGET_OPERATIONS", "TARGET_ADAPTERS", "register_adapter", "target_operations",
                  "target_validate", "target_capabilities", "target_start", "target_resume", "target_events",
-                 "target_result", "target_handoff")
+                 "target_result", "target_handoff", "target_billing", "target_label")
 _TARGETS = []
 
 
@@ -636,11 +636,28 @@ def log_stat(state_dir):
         return {"path": path, "size": None, "mtime": None}
 
 
+def target_launch(state_dir):
+    """C06: the state folder's launch.json as a dict when it is a target session's (the file has a billing key), else None.
+    A folder without that key is historical, and its readers give what they always gave."""
+    if not state_dir:
+        return None
+    try:
+        with open(os.path.join(state_dir, "launch.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) and "billing" in doc else None
+
+
 def dispatches(state_dir):
     """The subagent dispatches of the session of a state folder, through its backend (C02): a list of objects with the
-    keys the backend gives them. A backend without the operation has none; a folder without a raw log has none."""
+    keys the backend gives them. A backend without the operation has none; a folder without a raw log has none. A target
+    session's (C06-AC-3): each object gains "billing", and its cost_usd is the target's
+    (harness_targets.target_dispatches)."""
     be = state_backend(state_dir)
-    return be.dispatches(state_dir) if hasattr(be, "dispatches") else []
+    out = be.dispatches(state_dir) if hasattr(be, "dispatches") else []
+    launch = target_launch(state_dir) if out else None
+    return _targets().target_dispatches(launch, out) if launch is not None else out
 
 
 def _usage():

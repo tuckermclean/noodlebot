@@ -194,6 +194,9 @@ def _run(request, argv, env, fresh):
     import signal, subprocess, threading
     bc = _backend()
     worktree, state_dir = request["worktree"], request["state_dir"]
+    begin = request.get("cli_begin")   # the registry's attempt record (C06), appended before the CLI runs
+    if callable(begin):
+        begin()
     fd, evf, base = bc._open_events(state_dir, fresh)
     reader = bc._Reader(bc._profile_of(state_dir), bc._prior(state_dir) if base else None)
     proc, pending = [None], []
@@ -250,20 +253,113 @@ def events(state_dir):
     return _backend().events(state_dir, write=False)
 
 
+def _attempt_base(state_dir):
+    """The raw log offset where the current attempt begins: target.pos's, 0 without one."""
+    try:
+        with open(os.path.join(state_dir, "target.pos"), encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
 def _attempt_lines(state_dir):
     """The raw lines of the current attempt (bytes): session.jsonl from the offset the registry wrote to target.pos (the
     whole log without one)."""
     try:
-        with open(os.path.join(state_dir, "target.pos"), encoding="utf-8") as f:
-            base = int(f.read().strip())
-    except (OSError, ValueError):
-        base = 0
-    try:
         with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
-            f.seek(base)
+            f.seek(_attempt_base(state_dir))
             return f.readlines()
     except OSError:
         return []
+
+
+def _count(v):
+    """A token count: a non-negative int (a bool is none), else None."""
+    return v if type(v) is int and v >= 0 else None
+
+
+RESULT_TYPES = ("turn.completed", "turn.failed", "error")   # the raw lines that the reader turns into a result event
+
+
+def _log(state_dir):
+    """The raw log's bytes (b"" without one)."""
+    try:
+        with open(os.path.join(state_dir, "session.jsonl"), "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def _buckets(u):
+    """A turn.completed usage object as the four buckets. Without cache_write_input_tokens, input is input_tokens less
+    cached_input_tokens (more cached input than input is ambiguous: input and cache_read None) and cache_write is None. With
+    it, cache_write is that count and input excludes it too: more cached and written input than input is ambiguous (input,
+    cache_read and cache_write None); a value that is no count makes cache_write and input None; without a cached count
+    the input cannot be split, so it is None."""
+    inp, cached = _count(u.get("input_tokens")), _count(u.get("cached_input_tokens"))
+    out = _count(u.get("output_tokens"))
+    if "cache_write_input_tokens" not in u:
+        if inp is not None and cached is not None:
+            if cached > inp:
+                inp, cached = None, None
+            else:
+                inp -= cached
+        return {"input": inp, "output": out, "cache_read": cached, "cache_write": None}
+    written = _count(u["cache_write_input_tokens"])
+    if written is None:
+        return {"input": None, "output": out, "cache_read": cached, "cache_write": None}
+    if inp is None or cached is None:
+        return {"input": None, "output": out, "cache_read": cached, "cache_write": written}
+    if cached + written > inp:
+        return {"input": None, "output": out, "cache_read": None, "cache_write": None}
+    return {"input": inp - cached - written, "output": out, "cache_read": cached, "cache_write": written}
+
+
+def _scan(blob, thread):
+    """The turn.completed lines of a raw log blob that carry a usage object, as (thread, buckets) in order, and whether the
+    blob has a result line (RESULT_TYPES). A line's thread is the id of the last thread.started before it; the blob starts
+    in `thread`, the one before it (None: none). Returns the thread the blob ends in too."""
+    turns, ended = [], False
+    for line in blob.split(b"\n"):
+        try:
+            d = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        kind = d.get("type")
+        ended = ended or kind in RESULT_TYPES
+        if kind == "thread.started" and isinstance(d.get("thread_id"), str) and d["thread_id"]:
+            thread = d["thread_id"]
+        elif kind == "turn.completed" and isinstance(d.get("usage"), dict):
+            turns.append((thread, _buckets(d["usage"])))
+    return turns, ended, thread
+
+
+def _since(now, base):
+    """An attempt's buckets: its own last total minus the last total of its thread before it (base; None without one). A
+    bucket that went negative means the counter restarted, so the range's own total is used in every bucket."""
+    if base is None:
+        return now
+    diff = {k: None if now[k] is None or base[k] is None else now[k] - base[k] for k in _BUCKETS}
+    return now if any(v is not None and v < 0 for v in diff.values()) else diff
+
+
+def usage(state_dir, start, end):
+    """The token evidence of the raw log from byte start to end (None: to the end). Not a target operation: it is read for
+    each attempt by target_billing. codex's usage is cumulative for its thread, across resumes: the range's last turn.completed
+    usage, normalized by _buckets, minus the last turn.completed usage of the same thread before start (_since). A turn's
+    thread is the last thread.started before it, which may precede the range. codex reports no provider cost. ended: a
+    result line is in the range."""
+    data = _log(state_dir)
+    prior, _, thread = _scan(data[:start], None)
+    turns, ended, _ = _scan(data[start:end], thread)
+    tokens = {k: None for k in _BUCKETS}
+    if turns:
+        last_thread, now = turns[-1]
+        base = next((b for t, b in reversed(prior) if last_thread is not None and t == last_thread), None)
+        tokens = _since(now, base)
+    return {"tokens": tokens, "provider_usd": None, "ended": ended}
 
 
 def finish(state_dir):
@@ -274,8 +370,9 @@ def finish(state_dir):
 
 
 def result(state_dir):
-    """The session's normalized result and token evidence, from the current attempt's lines alone: an attempt with no
-    result event that ended (session.rc) is a cutoff, with no text or tokens of an earlier one."""
+    """The session's normalized result and token evidence of the current attempt: its text and outcome from its result event,
+    its tokens from usage(). An attempt with no result event that ended (session.rc) is a cutoff, with no text or tokens of
+    an earlier one."""
     bc = _backend()
     evs = events(state_dir)
     start_event = next((e for e in evs if e.get("type") == "start"), {})
@@ -283,16 +380,12 @@ def result(state_dir):
     out = {"outcome": "unknown", "text": None, "exit_code": rc, "session_id": start_event.get("session"),
            "identity": _identity(state_dir),
            "tokens": {k: None for k in _BUCKETS}, "missing": list(_BUCKETS)}
+    tokens = usage(state_dir, _attempt_base(state_dir), None)["tokens"]
+    out["tokens"], out["missing"] = tokens, [k for k in _BUCKETS if tokens[k] is None]
     reader = bc._Reader(bc._profile_of(state_dir))
-    res, usage = None, None
+    res = None
     for line in _attempt_lines(state_dir):
         res = next((e for e in reader.feed(line) if e.get("type") == "result"), res)
-        try:
-            d = json.loads(line.decode("utf-8", "replace"))
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(d, dict) and d.get("type") == "turn.completed" and isinstance(d.get("usage"), dict):
-            usage = d["usage"]
     if res is None:
         if rc is not None:
             out["outcome"] = "cutoff"
@@ -302,12 +395,6 @@ def result(state_dir):
             out["outcome"] = "limit"
         elif res.get("subtype"):
             out["outcome"] = "success" if res["subtype"] == "success" else "error"
-    if usage is not None:
-        inp, cached = usage.get("input_tokens"), usage.get("cached_input_tokens")
-        tokens = {"input": inp - cached if isinstance(inp, int) and isinstance(cached, int) else inp,
-                  "output": usage.get("output_tokens"), "cache_read": cached, "cache_write": None}
-        out["tokens"] = tokens
-        out["missing"] = [k for k in _BUCKETS if tokens[k] is None]
     return out
 
 
