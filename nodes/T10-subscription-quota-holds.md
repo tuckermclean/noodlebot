@@ -5,7 +5,7 @@
 | now | S46 | S55, S56, T11 | M |
 
 **Owns:** the subscription admission policy in `scheduler/capacity.py` and `scheduler/usage.py`, the pool quota settings, subscription source and probe registration and the quota checks in `scheduler/loop.sh`, the quota settings in `README.md`, and the focused capacity, routing and loop tests and fixtures with their Makefile entries.
-**Resolves:** #426, #440
+**Resolves:** #440, #426
 
 ## Purpose
 
