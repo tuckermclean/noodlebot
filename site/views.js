@@ -189,6 +189,16 @@ function poolCard(p, now) {
     `${p.spend ? spendBlock(p.spend) : ''}${hist.length ? `<div class="chart-panel">${history(hist)}</div>` : ''}</li>`;
 }
 
+// the router's trail (W10), under the strip: pools.json's routes in the file's order (newest first), one line per pick
+// with its model and its pool, then its role, rung and time; a pick that moved from another pool says "from <pool>".
+// No routes, or an empty list: no trail.
+const routeItem = (r) => `<li><span class="route-model">${e(r.model)}</span> <span class="route-pool">${e(r.pool)}</span>` +
+  `${r.moved_from ? ` <span class="route-moved">from ${e(r.moved_from)}</span>` : ''} ` +
+  `<span class="route-role">${e(r.role)}, rung ${e(r.rung)}</span> <time>${e(r.time)}</time></li>`;
+const routeTrail = (routes) => Array.isArray(routes) && routes.length
+  ? `<section class="panel trail" data-section="routes"><h2>Recent routes</h2><ul>${routes.map(routeItem).join('')}</ul></section>`
+  : '';
+
 function poolsBody(P, ctx) {
   const S = P.summary || {};
   const open = S.open || [];
@@ -205,7 +215,8 @@ function poolsBody(P, ctx) {
     recent.map((r) => `<li><span class="pool-name">${e(r.pool)}</span>${r.harness ? ` <span class="harness">${e(r.harness)}</span>` : ''} ` +
       `<span class="age">${e(ageText(r.started, ctx.now))}</span></li>`).join('') + '</ul></section>' : '';
   const cards = (P.pools || []).map((p) => poolCard(p, ctx.now)).join('');
-  return `<h1>Throttle</h1><p class="overall">${overall}</p>${month}${cards ? `<ul class="cards">${cards}</ul>` : ''}${strip}`;
+  return `<h1>Throttle</h1><p class="overall">${overall}</p>${month}${cards ? `<ul class="cards">${cards}</ul>` : ''}${strip}` +
+    routeTrail(P.routes);
 }
 
 const eventItem = (v, isNew = false) => `<li${isNew ? NEW : ''}><time>${e(v.time)}</time> <span class="ev-repo">${e(v.repo)}</span> <span class="ev-text">${e(v.text)}</span></li>`;

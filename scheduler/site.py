@@ -12,7 +12,9 @@ Writes to --out (replacing its contents), as sorted-key JSON without spaces:
   pools.json                each recorded inference pool's state, reason, reopening time, windows, running sessions,
                             spend and five-hour history, the month's metered spend, the last ten sessions and the
                             summary (W08); only when two or more pools are recorded and state/capacities.json exists
-                            (scheduler/site-pools-schema.json names its keys and types)
+                            (scheduler/site-pools-schema.json names its keys and types), with routes (W10) when
+                            state/routes.jsonl has picks: the last ten picks, newest first, each with the pool it
+                            moved from, if any (scheduler/site-routes-schema.json names the keys and types of routes)
 scheduler/site-schema.json names every key and type. Fields are chosen by name, never dumped; every
 string read from a file goes through text() (local paths and token-shaped strings removed), then the
 length cuts apply. A pr-open node has merge_ready and merge_why (report.json's merge record of its PR, its head and
@@ -663,8 +665,9 @@ def pool_fields(p, usage, now):
 
 
 def pools_file(root, repos, now):
-    """The pools.json document (W08-AC-3, -4), or None when state/capacities.json is absent, the capacity.py pools
-    call fails (one log line) or the record holds fewer than two pools."""
+    """The pools.json document (W08-AC-3, -4; its routes, W10, when the ledger has picks), or None when
+    state/capacities.json is absent, the capacity.py pools call fails (one log line) or the record holds fewer than two
+    pools."""
     if not os.path.exists(os.path.join(root, "state", "capacities.json")):
         return None
     cmd = [sys.executable, "-I", os.path.join(HERE, "capacity.py"), "--now", str(now), "pools"]
@@ -695,10 +698,54 @@ def pools_file(root, repos, now):
     reopens = [p.get("reopens") for p in pools
                if p.get("state") in ("soft_hold", "hard_hold") and isinstance(p.get("reopens"), int)
                and not isinstance(p.get("reopens"), bool)]
-    return text_all({"pools": out_pools, "month": month,
-                     "recent": recent_sessions(root, repos, harnesses),
-                     "summary": {"open": [p.get("name") for p in pools if p.get("state") == "eligible"],
-                                 "reopens": min(reopens) if reopens else None}})
+    doc = {"pools": out_pools, "month": month, "recent": recent_sessions(root, repos, harnesses),
+           "summary": {"open": [p.get("name") for p in pools if p.get("state") == "eligible"],
+                       "reopens": min(reopens) if reopens else None}}
+    routes = route_trail(root)
+    if routes:   # W10: the key only when the ledger has picks, so without them pools.json is as W08 wrote it
+        doc["routes"] = routes
+    return text_all(doc)
+
+
+# ---- the routes (W10)
+
+ROUTES_TAIL = 1000   # the ledger's last lines read: the ten picks and the earlier picks of their units are among them
+ROUTES_SHOWN = 10
+
+
+def route_trail(root):
+    """pools.json's routes (W10): the last ten picks of state/routes.jsonl, newest first, each with its time, role,
+    rung, model, pool and moved_from, the pool the same unit's previous pick chose when that differs, else null.
+    A "none" decision and a line that is no decision record are left out. The ledger is read at its end, and only when
+    it is a regular file, so a FIFO, a directory or a link is never opened and the build cannot block. A missing or
+    unreadable ledger, or one with no pick, gives []."""
+    path = os.path.join(root, "state", "routes.jsonl")
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return []
+    except OSError:
+        return []
+    picks, last = [], {}   # the tail's picks, oldest first; each unit's pool at its latest pick
+    for line in tail_lines(path, ROUTES_TAIL):
+        try:
+            rec = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        chosen = rec.get("pick") if isinstance(rec, dict) else None
+        if not isinstance(chosen, dict):   # "none", or a line that is no decision
+            continue
+        unit, when, role, rung = rec.get("unit"), rec.get("time"), rec.get("role"), rec.get("rung")
+        pool, model = chosen.get("pool"), chosen.get("model")
+        if not (isinstance(when, str) and isinstance(role, str) and isinstance(rung, int) and not isinstance(rung, bool)
+                and isinstance(pool, str) and pool and isinstance(model, str) and model
+                and (unit is None or isinstance(unit, str))):
+            continue
+        earlier = last.get(unit) if unit is not None else None
+        if unit is not None:
+            last[unit] = pool
+        picks.append({"time": when, "role": role, "rung": rung, "model": model, "pool": pool,
+                      "moved_from": earlier if earlier != pool else None})
+    return picks[-ROUTES_SHOWN:][::-1]
 
 
 # ---- the activity file
