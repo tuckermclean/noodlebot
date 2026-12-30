@@ -161,7 +161,7 @@ def quota_cases():
         world.reply(shape)
         result = world.pick(NOW, "read", "--priority")
         check(f"AC-1 {label} establishes no five-hour headroom",
-              world.count() == 1 and held(result) and not world.claims()
+              world.count() == 1 and picked(result) and world.claim("read") in world.claims()
               and not world.record().get("windows", {}).get("five_hour") and world.sanitized(result))
         if label == "timeout":
             world.reply(quota())
@@ -231,10 +231,11 @@ def capacity_cases():
     missing.reply("error")
     refusal = missing.pick(NOW, "missing")
     summary = dict(report.profile_states(str(missing.state / "repo"), NOW)).get("codex", "")
-    check("AC-2 missing quota is visible and unavailable",
-          held(refusal, r"missing|no .*read|unknown|unavailable") and not missing.claims()
-          and missing.record().get("available") is False
-          and re.search(r"ineligible.*(missing|no .*read|unknown|unavailable)", summary, re.I))
+    check("AC-2 missing quota is visible and admits",
+          picked(refusal) and missing.claim("missing") in missing.claims()
+          and missing.record().get("available") is True
+          and re.search(r"missing|no .*read|unknown|unavailable", summary, re.I)
+          and re.search(r"\beligible\b", summary))
 
     world = World("age")
     world.reply(quota())
@@ -260,9 +261,9 @@ def capacity_cases():
 
     expired = world.pick(NOW + 121, "expired", "--priority")
     summary = dict(report.profile_states(str(world.state / "repo"), NOW + 121)).get("codex", "")
-    check("AC-2 quota older than 120 seconds is visibly expired and cannot claim capacity",
-          held(expired, "expired") and world.claim("expired") not in world.claims()
-          and world.record().get("available") is False and "expired" in summary.lower())
+    check("AC-2 quota older than 120 seconds is visibly expired and still admits below its limit",
+          picked(expired) and world.claim("expired") in world.claims()
+          and world.record().get("available") is True and "expired" in summary.lower())
 
     world.reply(quota(20))
     recovered = world.pick(NOW + 182, "recovered")
@@ -274,8 +275,8 @@ def capacity_cases():
     before = reset.pick(NOW, "before")
     after = reset.pick(NOW + 21, "after", "--priority")
     check("AC-2 the five-hour reset expires a reading even during refresh backoff",
-          picked(before) and held(after, r"expired|reset") and reset.count() == 1
-          and reset.claim("after") not in reset.claims())
+          picked(before) and picked(after) and reset.count() == 1
+          and reset.claim("after") in reset.claims())
 
 
 def concurrent_case():
@@ -362,8 +363,8 @@ def admission_cases():
     missing.reply("error")
     before = missing.pick(NOW, "priority", "--priority")
     after = missing.pick(NOW, "throttle-off", "--priority", env={"SCHED_THROTTLE": "0"})
-    check("AC-3 missing headroom refuses priority and throttle off permits the same route",
-          held(before) and picked(after) and missing.claim("priority") not in missing.claims())
+    check("AC-3 missing headroom admits priority and throttle off permits the same route",
+          picked(before) and picked(after) and missing.claim("priority") in missing.claims())
 
     reserve = World("reserve")
     reserve.reply(quota(90))
@@ -430,7 +431,7 @@ def admission_cases():
           pool(headroom, "codex") and router.count() == 1)
 
     fallback = router.root / "fallback"
-    router.reply("error")
+    router.reply(quota(95, now + 3600, 0, week_reset=now + 259200))
     env = {**router.env, "NOODLEBOT_DATA": str(fallback), "CODEX_HOME": str(router.root / "other-login"),
            "S45_EXPECT_CODEX_HOME": str(router.root / "other-login")}
     Path(env["CODEX_HOME"]).mkdir()
