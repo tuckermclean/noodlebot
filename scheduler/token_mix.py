@@ -51,15 +51,19 @@ def attempts(log, name):
         stamps = [stat.st_mtime] * len(positions)
     # Fresh starts can truncate the log. Drop overwritten offsets and their dates together.
     starts = {}
-    for (lo, hi), stamp in zip(claude._owned(positions), stamps):
+    for i, (lo, hi) in enumerate(claude._owned(positions)):
+        # Consecutive equal starts mean an empty attempt. Returning to the same offset
+        # after a larger start means the old attempt's bytes were overwritten.
+        if lo == hi and positions[i + 1] != lo:
+            continue
         if lo <= stat.st_size and (hi is None or lo <= hi):
-            starts.setdefault(lo, []).append(stamp)
-    offsets = Counter(starts.keys())
+            starts.setdefault(lo, []).append(stamps[i])
+    offsets = Counter({pos: len(dates) for pos, dates in starts.items()})
     if name == "codex":
         # Foreground resumes can have their own boundaries without a new profile record.
         boundaries = harness._load(name)._attempt_starts(folder)
         if boundaries:
-            offsets = Counter(pos for pos in boundaries if pos <= stat.st_size)
+            offsets = Counter({pos: offsets[pos] or 1 for pos in boundaries if pos <= stat.st_size})
     records = harness_targets._attempt_docs(harness_targets._attempts_bytes(folder))
     if records:
         # Each surviving attempt id owns a range, even when it wrote no bytes. Profile and
@@ -71,7 +75,7 @@ def attempts(log, name):
         try:
             last = int((folder / "target.pos").read_bytes())
             if 0 <= last <= stat.st_size:
-                offsets[last] = 1
+                offsets.setdefault(last, 1)
         except (OSError, ValueError):
             pass
     offsets.setdefault(0, 1)
@@ -101,15 +105,19 @@ def totals(folder, name, start, end):
     if not isinstance(name, str) or name not in harness_targets.TARGET_ADAPTERS:
         return None
     if name == "claude-code" and start:
-        # The adapter normally deduplicates within one attempt. Extend its result identity
-        # check across resumes of this conversation, including attempts outside the date filter.
+        # A result UUID identifies a replay anywhere in this log, even without a session_id
+        # or when the original attempt falls outside the date filter.
         adapter = harness_targets._target_module(name)
         data = adapter._log(folder)
         current = adapter._results(data[start:end])
         if not current or adapter._untrusted(data[start:end]):
             return None
-        previous = adapter._same_conversation(adapter._results(data[:start]), current)
-        prior = adapter._distinct([d for d, _ in previous])
+        previous = adapter._results(data[:start])
+        seen = {d["uuid"] for d, _ in previous if isinstance(d.get("uuid"), str)}
+        current = [(d, cost) for d, cost in current
+                   if not isinstance(d.get("uuid"), str) or d["uuid"] not in seen]
+        # Only the same conversation supplies a baseline for cumulative modelUsage.
+        prior = adapter._distinct([d for d, _ in adapter._same_conversation(previous, current)])
         fresh = adapter._distinct(prior + [d for d, _ in current])[len(prior):]
         tokens = adapter._tokens(fresh, prior)
     else:
