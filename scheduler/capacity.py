@@ -706,25 +706,47 @@ def codex_holds(state):
 
 
 def quota_facts(c):
-    """The shared Codex observation's freshness and normalized five-hour window for one Codex profile."""
+    """The shared Codex observation for one Codex profile (T12): the first retained window whose reset is ahead, five-hour
+    before seven-day, else the first past one, each with its own read time and reset. missing when no usable window is
+    retained; expired when its reset has passed or its
+    read is over 120 seconds old; stale when over 60 seconds; current otherwise. The status refuses nothing by itself:
+    reserve_held decides the five-hour reserve, whatever the read's age."""
     if not isinstance(c.quota, dict):
         return {"status": "missing", "age_seconds": None, "window": None, "error": None}
-    windows = c.quota.get("windows")
-    five = windows.get("five_hour") if isinstance(windows, dict) else None
-    observed = number(c.quota.get("observed"))
-    if not isinstance(five, dict) or observed is None:
-        return {"status": "missing", "age_seconds": None, "window": None, "error": c.quota.get("error")}
+    windows = c.quota.get("windows") if isinstance(c.quota.get("windows"), dict) else {}
+    error = c.quota.get("error")
+    names = [k for k in ("five_hour", "seven_day") if isinstance(windows.get(k), dict)]
+    name = next((k for k in names if (number(windows[k].get("resetsAt")) or 0) > c.now), names[0] if names else None)
+    window = windows.get(name) if name else None
+    observed = number(window.get("observed")) if window else None
+    reset = number(window.get("resetsAt")) if window else None
+    used = number(window.get("utilization")) if window else None
+    if observed is None or reset is None or used is None:
+        return {"status": "missing", "age_seconds": None, "window": None, "error": error}
     age = c.now - observed
-    reset = number(five.get("resetsAt"))
-    if age < 0 or age > 120 or reset is None or reset <= c.now:
+    if age < 0 or age > 120 or reset <= c.now:
         status = "expired"
     elif age > 60:
         status = "stale"
     else:
         status = "current"
     return {"status": status, "age_seconds": max(0, int(age)), "observed": observed,
-            "resetsAt": reset, "utilization": number(five.get("utilization")),
-            "window": five, "error": c.quota.get("error")}
+            "resetsAt": reset, "utilization": used, "window": name, "error": error}
+
+
+def window_states(wins, now):
+    """What the capacity output says of each Codex window without a reading ahead of its reset (T12): expired, with its
+    read age and no percentage, or not reported. With no window at all the reading is missing, which select says."""
+    out = []
+    for key, label in (("five_hour", "five-hour"), ("seven_day", "seven-day")) if wins else ():
+        w = wins.get(key)
+        if w is None:
+            out.append("%s window not reported" % label)
+        elif (number(w.get("resetsAt")) or 0) <= now:
+            observed = number(w.get("observed"))
+            age = "" if observed is None else ", read %ds ago" % max(0, int(now - observed))
+            out.append("%s window expired (reset passed%s)" % (label, age))
+    return out
 
 
 def cooldown_text(until):
@@ -742,20 +764,20 @@ def reserve_text(used, limit):
     return "Codex five-hour quota %.0f%% used reaches reserve %.0f%%" % (used * 100, limit * 100)
 
 
+def reserve_held(c, quota):
+    """Whether the retained five-hour reading holds the throttle's reserve (T12-AC-3): its reset is ahead and its use is
+    at the limit, whatever the read's age. A missing or five-hour-less reading holds nothing, and so does SCHED_THROTTLE=0."""
+    return bool(quota) and bool(c.quota_gate) and quota.get("window") == "five_hour" and quota["resetsAt"] > c.now \
+        and quota["utilization"] >= c.lim5
+
+
 def codex_refusals(name, c, quota):
     reasons = []
     until = c.codex.get(name)   # S27's provider rejection holds through its reset.
     if until is not None and until > c.now:
         reasons.append(usage_limit_text(until))
-    if quota and c.quota_gate:
-        if quota["status"] == "missing":
-            reasons.append("Codex quota reading missing; no usable five-hour headroom")
-        elif quota["status"] == "expired":
-            detail = "reset passed" if quota.get("resetsAt") is not None and quota["resetsAt"] <= c.now \
-                else "read is over 120 seconds old"
-            reasons.append("Codex quota reading expired (%s)" % detail)
-        elif quota["utilization"] is not None and quota["utilization"] >= c.lim5:
-            reasons.append(reserve_text(quota["utilization"], c.lim5))
+    if reserve_held(c, quota):   # T12: a missing, stale or expired reading refuses nothing; only the reserve holds
+        reasons.append(reserve_text(quota["utilization"], c.lim5))
     return reasons
 
 
@@ -860,7 +882,7 @@ def view(name, c, key=None, priority=False, candidate=None):
               "max_sessions": s["max"] if s else None, "metered": metered, "settled_usd": v["settled_usd"],
               "reserved_usd": reserved, "unknown_usd": v["unknown_usd"], "exposure_usd": expo,
               "admission_limit_usd": s["limit"] if s else None, "provider_cap_usd": v["provider_cap_usd"],
-              "quota_reading": {k: value for k, value in quota.items() if k != "window"},
+              "quota_reading": dict(quota),
               "quota_applies": codex, "quota_gate": c.quota_gate, "quota_limit": c.lim5,
               "quota_context": quota_context if codex else None,
               "balance_usd": v["balance_usd"], "balance_hold": v["balance_hold"], "refuse": refuse}
@@ -913,7 +935,10 @@ def select(a, c, writable, state):
         if codex and quota["status"] != "current":
             age = " (read %ds ago)" % quota["age_seconds"] if quota["age_seconds"] is not None else ""
             detail = "" if quota["error"] is None else "; refresh %s" % quota["error"]
-            say("capacity: %s: Codex quota reading %s%s%s" % (name, quota["status"], age, detail))
+            unavailable = "; unavailable, it holds nothing" if quota["status"] == "missing" else ""
+            say("capacity: %s: Codex quota reading %s%s%s%s" % (name, quota["status"], age, detail, unavailable))
+        for text in window_states(fields["windows"], c.now) if codex else ():
+            say("capacity: %s: %s" % (name, text))
         lacks = lacks_roles(name) if a.kind in ROLE_KINDS else None   # S28: a role-dispatching kind needs roles
         if lacks:
             say("capacity: %s: harness %s lacks roles" % (name, lacks))
@@ -988,12 +1013,12 @@ def revalidate(c):
     c.now = c.fixed_now if c.fixed_now is not None else time.time()
     c.readings = usage.readings(c.state, c.now, c.quota_context) if usage is not None else {}
     c.codex = codex_holds(c.state)
-    if c.quota_locked:
+    if usage is not None:   # the committed observation, whether or not the quota lock was taken (T12-AC-3)
         try:
             c.quota = usage.read_codex_quota(c.state)
         except Exception:
             c.quota = None
-            say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
+            say("capacity: Codex quota observation cannot be read; the reading is unavailable")
 
 
 def cooldown_of(name):
@@ -1203,13 +1228,12 @@ def run(a, now, state, fixed_now=None):
     quota_gate = os.environ.get("SCHED_THROTTLE", "1") == "1"
     quota = None
     quota_fd = None
-    quota_locked = False
     if codex_profiles and usage is not None:
         if a.command == "select":
             try:
                 usage.refresh_codex_quota(state, fixed_now)
             except Exception:
-                say("capacity: Codex quota refresh or cache failed; no usable five-hour headroom")
+                say("capacity: Codex quota refresh or cache failed; the reading is unavailable")
     # A selecting process takes the per-login quota lock before the shared ledger lock.
     # Refresh has finished above, outside the ledger lock; holding both here prevents a
     # quota publication from crossing the final claim. Other ledger commands never take
@@ -1217,9 +1241,8 @@ def run(a, now, state, fixed_now=None):
     if a.command == "select" and codex_profiles and quota_gate and usage is not None:
         try:
             quota_fd = usage.codex_quota_lock(state)
-            quota_locked = True
         except Exception:
-            say("capacity: Codex quota lock failed; no usable five-hour headroom")
+            say("capacity: Codex quota lock failed; the committed reading is used")
     fd = lock(state)
     try:
         # Re-read the clock and S27 events after waiting for the ledger lock. The quota app-server
@@ -1230,11 +1253,11 @@ def run(a, now, state, fixed_now=None):
         codex = codex_holds(state)
         if codex_profiles and usage is not None:
             try:
-                if a.command == "select" and quota_gate and not quota_locked:
-                    raise OSError("quota lock unavailable")
-                quota = usage.read_codex_quota(state)   # atomic committed cache read; never waits for the app server
+                # The atomic committed cache read: it never waits for the app server, and a failed quota lock
+                # still uses it (T12-AC-3).
+                quota = usage.read_codex_quota(state)
             except Exception:
-                say("capacity: Codex quota observation cannot be read; no usable five-hour headroom")
+                say("capacity: Codex quota observation cannot be read; the reading is unavailable")
         led, writable, acct = accounting(state, fd)
         c = types.SimpleNamespace(
             now=decision_now, state=state, led=led, acct=acct, readings=readings, codex=codex, gap=start_gap(),
@@ -1242,7 +1265,7 @@ def run(a, now, state, fixed_now=None):
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
             pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err,
             quota=quota, quota_gate=quota_gate,
-            quota_context=quota_context, quota_locked=quota_locked, fixed_now=fixed_now,
+            quota_context=quota_context, fixed_now=fixed_now,
             ledger_fd=fd)
         if a.command == "select":
             return select(a, c, writable, state), 0
@@ -1269,16 +1292,14 @@ def ends_of(c, fields):
     if until is not None and until > c.now:
         ends[usage_limit_text(until)] = int(until)
     quota = quota_facts(c) if fields["quota_applies"] else {}
-    if quota and c.quota_gate and quota["status"] in ("current", "stale") and quota["utilization"] is not None \
-            and quota["utilization"] >= c.lim5:
+    if reserve_held(c, quota):
         ends[reserve_text(quota["utilization"], c.lim5)] = int(quota["resetsAt"])
     return ends
 
 
 def reopens_of(c, fields, why):
     """When a refused pool reopens (W08 Contract): the latest end among its refusals, or None when it has none, or when
-    one of them has no end (a balance hold, a budget, the session cap, the credential or the settings, a quota with no
-    reading)."""
+    one of them has no end (a balance hold, a budget, the session cap, the credential or the settings)."""
     ends = ends_of(c, fields)
     if not why or any(r not in ends for r in why):
         return None

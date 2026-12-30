@@ -828,7 +828,9 @@ def _quota_window(value, duration, now):
 
 
 def _quota_windows(result, now):
-    """The normalized Codex subscription windows, or None when five-hour headroom is ambiguous or invalid."""
+    """The usable normalized Codex subscription windows (T12-AC-1), or None when none is usable (no reading). Each window
+    is read by its own duration: a five-hour or a seven-day window that is missing, ambiguous (two of its duration) or
+    malformed is not reported, and the other one still is. A lone weekly window, as codex-cli 0.180.0 gives, is a reading."""
     if not isinstance(result, dict):
         return None
     if "rateLimitsByLimitId" in result:
@@ -856,17 +858,12 @@ def _quota_windows(result, now):
             five.append(value)
         elif duration == 10080:
             weekly.append(value)
-    if len(five) != 1:
-        return None
-    five_hour = _quota_window(five[0], 300, now)
-    if five_hour is None:
-        return None
-    out = {"five_hour": five_hour}
-    if len(weekly) == 1:
-        seven_day = _quota_window(weekly[0], 10080, now)
-        if seven_day is not None:
-            out["seven_day"] = seven_day
-    return out
+    out = {}
+    for key, found, duration in (("five_hour", five, 300), ("seven_day", weekly, 10080)):
+        window = _quota_window(found[0], duration, now) if len(found) == 1 else None
+        if window is not None:
+            out[key] = window
+    return out or None
 
 
 def quota_read(now):

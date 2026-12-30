@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | G01, G03, A11 | none | S |
+| now | G01, G03, A11 | S58 | S |
 
 **Owns:** in `scheduler/loop.sh`, in `start_feedback`, the rendering of a spec PR's released answer into the feedback
 prompt; in `scheduler/unattended-feedback.md`, the answer line (or its placeholder); `scheduler/loop-g16*.test.sh` (new)

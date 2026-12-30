@@ -636,13 +636,12 @@ scope_check() {
 	return 1
 }
 
-# scope_hb: with the work scope, the loop is alive while it asks for a turn, but a loaded tick can outlast turn.py's
-# liveness window (three SCHED_TICKs). Refresh a stale
-# heartbeat so the machine's queue still sees this loop. A scope-only path: without the setting the heartbeat is
-# today's, one write at each tick's start.
-scope_hb() {
+# alive_hb: the loop is alive while it asks for a turn, with or without a work scope, but a loaded tick can outlast
+# turn.py's liveness window (three SCHED_TICKs). Refresh a stale heartbeat before the queue is asked (the list and each
+# ask) so the machine's queue still sees this loop. With no waiting unit nothing is asked, so nothing is refreshed.
+alive_hb() {
 	local h
-	[ "$scope_set" = 1 ] && [ "${#wlist[@]}" -gt 0 ] || return 0
+	[ "${#wlist[@]}" -gt 0 ] || return 0
 	h=$(cat "$state/heartbeat" 2>/dev/null) || h=0
 	case $h in '' | *[!0-9]*) h=0 ;; esac
 	[ $(( $(date +%s) - h )) -lt $(( 3 * tick_s )) ] || { date +%s >"$state/heartbeat.tmp" && mv "$state/heartbeat.tmp" "$state/heartbeat"; }
@@ -4286,7 +4285,7 @@ queue_round() {
 	# S23: under a policy hold the loop lists no unit and asks for no turn. tick() then drops its waiting.json, so no held
 	# unit sits at the head of the machine's order; the waiting records stay, so a unit keeps the time it has waited.
 	[ "$pol_hold" = 1 ] && return 0
-	scope_hb   # the queue is asked at the end of a possibly slow tick: the loop is alive
+	alive_hb   # the queue is asked at the end of a possibly slow tick: the loop is alive
 	# pnext: nxt = the waiting priority unit not yet tried that comes first in priority.json's order ('' if none)
 	pnext() {
 		nxt=''
@@ -4334,7 +4333,7 @@ queue_round() {
 	[ "${#lines[@]}" != 0 ] || return 0   # S28: no unit is waiting (none wanted, or each held before the queue): turn.py ask is not run
 	local max=$(( ${#wlist[@]} + 1 ))
 	while [ $((tries += 1)) -le "$max" ]; do
-		scope_hb
+		alive_hb
 		out=$(python3 -I "$here/turn.py" ask "${targs[@]}" --tick "$tick_s" 2>&1) ||
 			{ note "$saw; turn.py ask failed ($(echo "$out" | tr '\n' ' ')); nothing started"; return; }
 		[ -n "$out" ] || { machine_hold "$saw"; return; }

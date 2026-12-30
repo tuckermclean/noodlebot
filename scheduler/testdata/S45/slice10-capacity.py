@@ -40,7 +40,7 @@ def refresh_spacing(explicit):
         select(NOW + 51 if explicit else None)
         check("AC-2 " + ("explicit clock governs refresh backoff" if explicit else
                         "refresh backoff starts at the clock sampled under the lock"),
-              status == 0 and first.startswith("none:") and waited and attempts == [start])
+              status == 0 and first == "codex" and waited and attempts == [start])
         clock = NOW + 71
         select(NOW + 61 if explicit else None)
         check("AC-2 " + ("explicit clock permits a new attempt after the interval" if explicit else

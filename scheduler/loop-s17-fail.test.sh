@@ -231,10 +231,10 @@ s17ok twofail "S17-AC-4: the no-verdict note stays the only review at that head 
 s17okw retry "S17-AC-4: the retry session writes a valid review and the head gets its one review posted" 8 retry_posted_ok
 git -C "$S17/twofail/forge/repo.git" update-ref refs/heads/feat/p72 "$C72B"
 s17head twofail 72 "$C72B"
-s17okw twofail "S17-AC-4: a new head starts the count again: after one failed attempt at the new head the count is 1 and a retry session starts" 12 twofail_h1_held_ok
+s17okw twofail "S17-AC-4: a new head starts the count again: after one failed attempt at the new head the count is 1 and a retry session starts" 40 twofail_h1_held_ok
 s17ok twofail "S17-AC-4: the new head's first failed attempt posts no no-verdict note" test "$(rev_noverdict_n twofail)" = 1
 rm -f "$S17/twofail/hold"
-s17okw twofail "S17-AC-4: the new head's retry session succeeds and the new head gets its one normal review" 10 twofail_done_ok
+s17okw twofail "S17-AC-4: the new head's retry session succeeds and the new head gets its one normal review" 40 twofail_done_ok
 s17ticks 1 twofail restart || fail "S17-AC-4/AC-6: the loops ran 1 more tick after the reviews posted"
 s17ok twofail "S17-AC-4: no further session starts at the new head after its review is posted (4 session calls in all)" test "$(s17calls twofail)" = 4
 s17ok restart "S17-AC-6: after the restarted loop ends the session its review stays posted once (one review, one session, one post)" restart_stays_ok

@@ -23,7 +23,8 @@ def protocol_review():
     wrong_default.reply(reply)
     wrong = wrong_default.pick(NOW, "unrelated", "--priority")
     check("AC-1 nullable map still requires the default to name Codex",
-          wrong_default.count() == 1 and held(wrong) and not wrong_default.claims())
+          wrong_default.count() == 1 and picked(wrong) and wrong_default.claim("unrelated") in wrong_default.claims()
+          and "five_hour" not in wrong_default.record().get("windows", {}))
 
     nested = quota()
     snapshot = nested["rateLimitsByLimitId"]["codex"]
@@ -44,7 +45,7 @@ def protocol_review():
         world = World(label.replace(" ", "-"))
         world.reply(response)
         result = world.pick(NOW, "priority", "--priority")
-        check(f"AC-1 {label}", world.count() == 1 and held(result) and not world.claims()
+        check(f"AC-1 {label}", world.count() == 1 and picked(result) and world.claim("priority") in world.claims()
               and "five_hour" not in world.record().get("windows", {}))
 
 
@@ -174,10 +175,12 @@ def race_review(which, boundary, reason):
         results = [collected(process) for process in processes]
     check(f"AC-2/S45-AC-3 {which} barrier reached and refresh shared",
           picked(initial) and in_refresh and all_waiting and at_ledger and pending and world.count() == 2)
+    rejected = which == "S27-rejection"   # an expired or reset reading refuses nothing (T12)
     for name, result in zip(names, results):
-        check(f"AC-2/S45-AC-3 {which} refuses {name} at admission",
+        check(f"AC-2/S45-AC-3 {which} {'refuses' if rejected else 'admits'} {name} at admission",
               picked(initial) and in_refresh and all_waiting and at_ledger and pending
-              and held(result, reason) and world.claim(name, name) not in world.claims())
+              and (held(result, reason) and world.claim(name, name) not in world.claims() if rejected
+                   else picked(result) and world.claim(name, name) in world.claims()))
 
 
 def ledger_review():
@@ -267,8 +270,7 @@ exec {shlex.quote(sys.executable)} -I -B {shlex.quote(str(wrapper))} "$@"
             check(f"AC-2/S45-AC-3 {label} derives {freshness} quota and eligibility at display time",
                   picked(seed) and cli.returncode == 0 and read(ledger) == before and world.count() == 1
                   and freshness in line.lower()
-                  and (("ineligible" in line and "hold" in throttle.lower()) if freshness == "expired"
-                       else (re.search(r"\beligible\b", line) and "open" in throttle.lower())))
+                  and re.search(r"\beligible\b", line) and "open" in throttle.lower())
 
 
 protocol_review()
