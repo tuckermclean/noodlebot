@@ -2590,13 +2590,17 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 	if ! fresh_log "$q"; then
 		rm -f "$q/route.json" "$q/profile"; cap_release "$q" "$pool"; return 1
 	fi
-	local launch_note
-	launch_note=$(python3 -I "$here/role_runs.py" launch "$q" --repo "$repo" --unit-kind "${u%%/*}" --unit-key "${u#*/}" 2>&1) ||
-		say "${saw:+$saw; }$(task_name "$d"): role request $n: launch evidence could not be recorded${launch_note:+ ($launch_note)}"
+	local launch_note prompt
+	prompt=$(cat "$q/prompt.md" 2>/dev/null)
+	# C07: a prompt too long for one argument never reaches run-session.sh, so it is no start; the spawn below fails the same way, into session.stderr
+	if env true "$prompt" >/dev/null 2>&1; then
+		launch_note=$(python3 -I "$here/role_runs.py" launch "$q" --repo "$repo" --unit-kind "${u%%/*}" --unit-key "${u#*/}" 2>&1) ||
+			say "${saw:+$saw; }$(task_name "$d"): role request $n: launch evidence could not be recorded${launch_note:+ ($launch_note)}"
+	fi
 	rm -f "$q/session.rc"
 	role_put "$q/status" running
 	quota_context_record "$q" "$pool"
-	env SCHED_ROLE_LOOP_HANDOFF=1 SCHED_PROFILE=$pool SCHED_MODEL_ROLE= SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$q" "$(cat "$q/prompt.md" 2>/dev/null)" </dev/null 9>&- >>"$q/session.jsonl" 2>"$q/session.stderr" &
+	env SCHED_ROLE_LOOP_HANDOFF=1 SCHED_PROFILE=$pool SCHED_MODEL_ROLE= SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$q" "$prompt" </dev/null 9>&- >>"$q/session.jsonl" 2>"$q/session.stderr" &
 	echo "$!" >"$q/session.pid"
 	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n (role $role, rung $rung) started as $name ($model) on pool $pool"
 	return 0

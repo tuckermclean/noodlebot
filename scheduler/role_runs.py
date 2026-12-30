@@ -47,6 +47,7 @@ import tempfile
 import time
 import uuid
 
+sys.dont_write_bytecode = True   # the modules loaded from HERE leave no __pycache__ in a deployed checkout
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROLES = ("tester", "implementer", "reviewer")
 FIGURES = ("model", "models", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd",
@@ -254,10 +255,30 @@ def launch_request(q, repo, unit_kind, unit_key):
     print(launch_id)
 
 
+def usage_buckets(q, route_harness):
+    """The four token buckets as the target adapter's usage() reads the launch's log (all of it: each start has a fresh
+    one). The adapter is the one of the folder's harness file, else of the route. {} without an adapter or evidence."""
+    try:
+        with open(os.path.join(q, "harness"), encoding="utf-8") as f:
+            name = f.read().strip()
+    except OSError:
+        name = ""
+    if HERE not in sys.path:   # this script runs isolated (-I), as in pool_windows
+        sys.path.insert(0, HERE)
+    import harness_targets
+    name = name or route_harness
+    if name not in harness_targets.TARGET_ADAPTERS:
+        return {}
+    evidence, _ = harness_targets._usage_of(name, q, 0, None)
+    if evidence is None:
+        return {}
+    return {k + "_tokens": evidence["tokens"].get(k) for k in ("input", "output", "cache_read", "cache_write")}
+
+
 def observed(q):
-    """What the child's own raw log reports (Claude Code stream-json or codex exec --json): its model and token buckets.
-    What it does not report is absent here, so it stays unknown; neither log reports an effort, and the request is never
-    taken as an observation."""
+    """The models the child's own raw log reports (Claude Code stream-json or codex exec --json). What it does not report
+    is absent here, so it stays unknown; neither log reports an effort, and the request is never taken as an
+    observation."""
     _, lines = read_file(os.path.join(q, "session.jsonl"))
     models, out = [], {}
 
@@ -265,30 +286,17 @@ def observed(q):
         if isinstance(model, str) and model and not model.startswith("<") and model not in models:
             models.append(model)
 
-    def count(usage, name):
-        value = usage.get(name)
-        return value if known(value) else None
-
     for e in lines:
         o = e["obj"]
         if not o:
             continue
-        kind, usage = o.get("type"), o.get("usage")
+        kind = o.get("type")
         if kind == "system" and o.get("subtype") == "init":
             add(o.get("model"))
         elif kind == "assistant" and isinstance(o.get("message"), dict) and not o.get("parent_tool_use_id"):
             add(o["message"].get("model"))
-        elif kind == "result":
-            if isinstance(o.get("modelUsage"), dict):
-                out["models"] = sorted(o["modelUsage"]) or None
-            if isinstance(usage, dict):
-                out.update(input_tokens=count(usage, "input_tokens"), output_tokens=count(usage, "output_tokens"),
-                           cache_read_tokens=count(usage, "cache_read_input_tokens"),
-                           cache_write_tokens=count(usage, "cache_creation_input_tokens"))
-        elif kind == "turn.completed" and isinstance(usage, dict):
-            total, cached = count(usage, "input_tokens"), count(usage, "cached_input_tokens")
-            out.update(input_tokens=None if total is None or cached is None else max(0, total - cached),
-                       output_tokens=count(usage, "output_tokens"), cache_read_tokens=cached)
+        elif kind == "result" and isinstance(o.get("modelUsage"), dict):
+            out["models"] = sorted(o["modelUsage"]) or None
     if models:
         out["model"] = models[-1]
         out["models"] = out.get("models") or models
@@ -326,6 +334,7 @@ def finish_launch(q, status):
             found["wall_s"] = max(0, round(now - started, 3))
         found["status"] = status
         found.update(observed(q))
+        found.update(usage_buckets(q, found.get("harness")))
         out = render(lines)
         if out != data:
             replace(path, out)
@@ -349,7 +358,7 @@ def launch_rows(state_dir):
             key = (o.get("repo"), o.get("parent_session"), o.get("unit_kind"), o.get("unit_key"),
                    o.get("request_id"), o["launch_id"])
             if key not in seen:
-                out.append(dict(o))
+                out.append({k: v for k, v in o.items() if k != "_started_epoch"})
                 seen.add(key)
     return out
 
@@ -380,11 +389,12 @@ def c07_key(row, repo, session, unit_kind, unit_key):
 
 
 def producing_launch(judgment_producer, matching):
-    """The launch a judgment belongs to: the one it names, and no other when it names one that is not there; with none
-    named, the last launch that was not turned away."""
+    """The launch a judgment belongs to: the one it names, or with none named the last one. Never a launch that was
+    turned away, and no other than the one it names."""
+    able = [l for l in matching if l.get("status") not in ("refused", "limit", "error")]
     if judgment_producer:
-        return next((l for l in matching if l.get("launch_id") == judgment_producer), None)
-    return next((l for l in reversed(matching) if l.get("status") not in ("refused", "limit", "error")), matching[-1])
+        return next((l for l in able if l.get("launch_id") == judgment_producer), None)
+    return able[-1] if able else None
 
 
 def judged_row(launch, judgment, matching, repo, session):
@@ -397,6 +407,9 @@ def judged_row(launch, judgment, matching, repo, session):
     row["session"] = launch.get("parent_session") or judgment.get("parent_session") or session
     row["parent_session"] = row["session"]
     row["request_id"] = launch.get("request_id", judgment.get("request_id"))
+    for k in ("model_asked", "effort_asked"):   # each launch keeps its own route, whatever the judged one asked
+        if k in launch:
+            row[k] = launch[k]
     for k in ("role", "guard", "rung", "unit_kind", "unit_key", "node", "pr", "slice", "attempt", "review", "label",
               "reviewed_work"):
         if launch.get(k) is not None:
@@ -464,6 +477,8 @@ def fill_role_evidence(worktree, state_dir, repo):
         key = c07_key(request, repo, session, unit_kind, unit_key)
         if not any(c07_key(l, repo, session, unit_kind, unit_key) == key for l in launches):
             wait_by_key[key] = (request, status, result)
+    # Only the requests this state folder has are this fill's: another parent's line stays as it is and reaches no ledger.
+    own = set(wait_by_key) | {c07_key(l, repo, session, unit_kind, unit_key) for l in launches}
 
     ledger = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(state_dir))), "role-runs.jsonl")
     fd = os.open(ledger + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
@@ -491,7 +506,8 @@ def fill_role_evidence(worktree, state_dir, repo):
             updated = []
             for e in lines:
                 o = e["obj"]
-                if not o or o.get("kind") != "run" or "request_id" not in o:
+                if (not o or o.get("kind") != "run" or "request_id" not in o
+                        or c07_key(o, repo, session, unit_kind, unit_key) not in own):
                     updated.append(e)
                     continue
                 key = c07_key(o, repo, session, unit_kind, unit_key)
@@ -508,7 +524,9 @@ def fill_role_evidence(worktree, state_dir, repo):
                     for launch in matching:
                         prior = earlier.get((key, launch["launch_id"]))
                         if judgment is None:
-                            row = dict(prior or launch, kind="run")
+                            # the launch record is newer than an earlier fill's copy of it, which may predate its end
+                            row = dict(prior or {})
+                            row.update({k: v for k, v in launch.items() if v is not None or k not in row}, kind="run")
                         else:
                             row = judged_row(launch, judgment, matching, repo, session)
                             if prior and "windows" in prior:
@@ -527,7 +545,7 @@ def fill_role_evidence(worktree, state_dir, repo):
                     updated.append(e)
                     archive.append(o)
                 else:
-                    req, req_status, result = wait_by_key.get(key, ({}, "waiting: not served yet", {}))
+                    req, req_status, result = wait_by_key[key]
                     row = dict(o)
                     row.update({"repo": req.get("repo") or o.get("repo") or repo,
                                 "session": req.get("parent_session") or session,
@@ -592,7 +610,10 @@ def fill_role_evidence(worktree, state_dir, repo):
             has_findings = source is not None and "findings" in source
             producing = source.get("producing_launch_id") if source else None
             matching = [launch for launch in launches if c07_key(launch, repo, session, unit_kind, unit_key) == key]
-            final = producing_launch(producing, matching) if matching else None
+            final = producing_launch(producing, matching)
+            # a cancellation or violation also lands on a turned-away launch that was named, or was the last with none
+            closing = final or next((l for l in reversed(matching)
+                                     if not producing or l.get("launch_id") == producing), None)
             status, result = request_state.get(key, ("", {}))
             cancelled = result.get("outcome") == "stopped" or status == "stopped"
             violated = result.get("reason", "").startswith("role violation:")
@@ -600,7 +621,8 @@ def fill_role_evidence(worktree, state_dir, repo):
                 launch = launch_by_key.get(key, {}).get(row.get("launch_id"), {})
                 current_status = launch.get("status") or row.get("status") or "unrecorded"
                 is_final = final is not None and row.get("launch_id") == final.get("launch_id")
-                if cancelled and (is_final or current_status not in ("refused", "limit", "error")):
+                is_closing = closing is not None and row.get("launch_id") == closing.get("launch_id")
+                if cancelled and (is_closing or current_status not in ("refused", "limit", "error")):
                     row["status"] = "cancelled"
                     row["outcome"] = "cancelled"
                     row.pop("findings", None)
@@ -608,7 +630,7 @@ def fill_role_evidence(worktree, state_dir, repo):
                     row["status"] = "cancelled"
                     row["outcome"] = "cancelled"
                     row.pop("findings", None)
-                elif current_status == "violation" or violated and is_final:
+                elif current_status == "violation" or violated and is_closing:
                     row["status"] = "violation"
                     row["outcome"] = "violation"
                     row.pop("findings", None)
