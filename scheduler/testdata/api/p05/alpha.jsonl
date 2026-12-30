@@ -1,0 +1,5 @@
+{"kind":"run","repo":"acme/alpha","node":"A01","slice":1,"role":"tester","model":"small","attempt":1,"outcome":"red_ok","started":"@old@T12:00:00Z"}
+{"kind":"run","repo":"acme/alpha","node":"A01","slice":1,"role":"implementer","model":"small","attempt":1,"outcome":"gate_failed","started":"@early@T12:00:00Z"}
+{"kind":"run","repo":"acme/alpha","node":"A01","slice":1,"role":"implementer","model":"large","attempt":2,"outcome":"green","started":"@since@T12:00:00Z"}
+{"kind":"slice","repo":"acme/alpha","node":"A01","slice":1,"outcome":"passed","passed_at":2,"cost_usd":1.50}
+{"kind":"run","repo":"acme/alpha","node":"A02","slice":1,"role":"reviewer","review":"slice","model":"large","attempt":1,"outcome":"request_changes","started":"@late@T12:00:00Z"}
