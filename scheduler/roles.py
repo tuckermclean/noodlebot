@@ -34,6 +34,7 @@ be read or has no ladder for the role. A file operation that fails exits 1, also
 library only.
 """
 import argparse
+import copy
 import json
 import math
 import os
@@ -45,6 +46,7 @@ ROLE_GUARD = {"tester": "tester", "implementer": "implementer", "slice_reviewer"
               "final_reviewer": "reviewer"}   # the guard role of each policy role; difficult takes it from --as
 ROLES = tuple(ROLE_GUARD) + ("difficult",)
 GUARDS = ("tester", "implementer", "reviewer")
+REVIEWERS = ("slice_reviewer", "final_reviewer")   # the roles whose verdict on the implementation is a review
 WAIT_DEFAULT = 300   # seconds
 WAIT_MAX = 540       # seconds: a larger --timeout is clamped to this
 POLL_DEFAULT = 1.0   # seconds between two looks at a request's result
@@ -59,12 +61,59 @@ def _expiry(until):
         return -math.inf
 
 
-def transition(snapshot, request, event, scope=None, target=None, until=None):
-    """Return the next durable role request state after one refusal, wait or work verdict.
+def _implementation(request):
+    """The implementation that findings act on, as {role, rung, attempts, guard}: the work a review carries, else the
+    request itself when it is the implementer's or the implementer's difficult. A bare reviewer request carries no
+    work, so it is the implementer at rung 1 with no attempts."""
+    work = request.get("work")
+    if isinstance(work, dict):
+        return {k: work.get(k) for k in ("role", "rung", "attempts", "guard")}
+    role, guard = request.get("role"), request.get("guard")
+    if role == "implementer" or (role == "difficult" and guard == "implementer"):
+        return {"role": role, "rung": request.get("rung", 1), "attempts": request.get("attempts", 0),
+                "guard": "implementer"}
+    return {"role": "implementer", "rung": 1, "attempts": 0, "guard": "implementer"}
 
-    Refusals and waits preserve the same role attempt. Only a terminal work failure consumes its role's next attempt;
-    reviewer findings route back to implementation, and exhaustion makes one guarded difficult request.
+
+def _difficult(snapshot, out, role, guard):
+    """The role's one difficult request, guarded by guard, once its attempts are used. A role whose difficult was made
+    before, or a policy with no difficult binding, stops the request instead."""
+    spent = list(out.get("difficult_spent", []))
+    out.update(role="difficult", rung=1, attempts=0, guard=guard)
+    if role in spent or snapshot.roles.get("difficult") is None:
+        out["status"] = "stopped"
+    else:
+        out["difficult_spent"] = spent + [role]
+    return out
+
+
+def _findings(snapshot, out, request):
+    """Findings advance the implementation's rung and attempts as a failure does, and once those are used make the
+    implementer's one difficult request. A difficult implementation has no further request: it stops."""
+    position = _implementation(request)
+    if position["role"] == "difficult":
+        out["status"] = "stopped"
+        return out
+    out.pop("work", None)   # the request is the implementation again
+    binding = snapshot.roles.get("implementer")
+    if binding is not None and binding.target is None and position["rung"] < binding.attempts:
+        out.update(role="implementer", rung=position["rung"] + 1, attempts=position["attempts"] + 1,
+                   guard="implementer")
+        return out
+    return _difficult(snapshot, out, "implementer", "implementer")
+
+
+def transition(snapshot, request, event, scope=None, target=None, until=None, reviewer=None):
+    """Return the next durable role request state after one refusal, wait, review or work verdict.
+
+    Refusals and waits preserve the same role attempt. A review makes a reviewer request that carries the implementation
+    as work. Only a terminal work failure consumes its role's next attempt, and a reviewer's failure moves only its own
+    ladder. Findings advance the implementation like a failure. A role whose attempts are used makes one guarded
+    difficult request; exhausting that role again, or findings on a difficult implementation, stops the request. A
+    stopped request comes back unchanged.
     """
+    if request.get("status") == "stopped":
+        return copy.deepcopy(request)
     out = dict(request)
     out["history"] = list(request.get("history", []))
     out["blocked"] = dict(request.get("blocked", {}))
@@ -85,9 +134,12 @@ def transition(snapshot, request, event, scope=None, target=None, until=None):
         return out
     if event == "waiting":
         return out
-    if event == "request_changes":
-        out.update(role="implementer", rung=1, attempts=0, guard="implementer")
+    if event == "review":
+        if reviewer in REVIEWERS:
+            out.update(role=reviewer, rung=1, attempts=0, guard="reviewer", work=_implementation(request))
         return out
+    if event == "request_changes":
+        return _findings(snapshot, out, request)
     if event != "failed":
         return out
     if request.get("role") == "difficult":
@@ -100,11 +152,7 @@ def transition(snapshot, request, event, scope=None, target=None, until=None):
         out["attempts"] = request.get("attempts", 0) + 1
         return out
     guard = request.get("guard") or ROLE_GUARD.get(role, "implementer")
-    difficult = snapshot.roles.get("difficult")
-    out.update(role="difficult", rung=1, attempts=0, guard=guard)
-    if difficult is None:
-        out["status"] = "stopped"
-    return out
+    return _difficult(snapshot, out, role, guard)
 
 
 class Refused(Exception):
