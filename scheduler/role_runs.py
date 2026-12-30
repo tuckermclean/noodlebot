@@ -380,6 +380,8 @@ def fill_role_evidence(worktree, state_dir, repo):
         fcntl.flock(fd, fcntl.LOCK_EX)
         archive = []
         expanded = set()
+        file_by_key = {}
+        file_updates = []
         for path in paths:
             data, lines = read_file(path)
             updated = []
@@ -389,12 +391,18 @@ def fill_role_evidence(worktree, state_dir, repo):
                     updated.append(e)
                     continue
                 if "session" in o:
-                    updated.append(e)
-                    archive.append(dict(o))
+                    key = c07_key(o, repo, session, unit_kind, unit_key)
+                    matching = [l for l in launches if c07_key(l, repo, session, unit_kind, unit_key) == key]
+                    if o.get("launch_id") or not matching:
+                        updated.append(e)
+                        file_by_key.setdefault(key, updated)
+                        archive.append(o)
                     if o.get("launch_id"):
-                        expanded.add((c07_key(o, repo, session, unit_kind, unit_key), o["launch_id"]))
-                    continue
+                        expanded.add((key, o["launch_id"]))
+                    if o.get("launch_id") or not matching:
+                        continue
                 key = c07_key(o, repo, session, unit_kind, unit_key)
+                file_by_key.setdefault(key, updated)
                 matching = [l for l in launches if c07_key(l, repo, session, unit_kind, unit_key) == key]
                 if matching:
                     producing = o.get("producing_launch_id")
@@ -455,9 +463,7 @@ def fill_role_evidence(worktree, state_dir, repo):
                     row.pop("findings", None)
                     archive.append(row)
                     updated.append({"raw": None, "obj": row, "old": None})
-            rendered = render(updated)
-            if rendered != data:
-                replace(path, rendered)
+            file_updates.append((path, data, updated))
         # Launches without an orchestrator judgment remain visible with their route status.
         for launch in launches:
             key = c07_key(launch, repo, session, unit_kind, unit_key)
@@ -478,7 +484,66 @@ def fill_role_evidence(worktree, state_dir, repo):
             if isinstance(row.get("billing"), dict) and row["billing"].get("basis") == "subscription":
                 row.setdefault("windows", launch.get("windows", pool_windows(state_dir, launch.get("pool"))))
             archive.append(row)
+            if key in file_by_key:
+                file_by_key[key].append({"raw": None, "obj": row, "old": None})
             expanded.add((key, launch.get("launch_id")))
+
+        # A request's launch list can grow after an earlier fill. Keep the judgment on its producing
+        # launch and refresh terminal status for every launch before writing either archive.
+        request_state = {c07_key(request, repo, session, unit_kind, unit_key): (status, result)
+                         for request, status, result in requests}
+        launch_by_key = {}
+        for launch in launches:
+            key = c07_key(launch, repo, session, unit_kind, unit_key)
+            launch_by_key.setdefault(key, {})[launch.get("launch_id")] = launch
+        groups = {}
+        for row in archive:
+            if row.get("kind") == "run" and "request_id" in row and row.get("launch_id"):
+                groups.setdefault(c07_key(row, repo, session, unit_kind, unit_key), []).append(row)
+        for key, rows in groups.items():
+            source = next((row for row in reversed(rows)
+                           if row.get("outcome") not in (None, "unrecorded", "cancelled", "violation")), None)
+            outcome = source.get("outcome") if source else None
+            findings = source.get("findings") if source else None
+            has_findings = source is not None and "findings" in source
+            producing = source.get("producing_launch_id") if source else None
+            matching = [launch for launch in launches if c07_key(launch, repo, session, unit_kind, unit_key) == key]
+            final = next((launch for launch in matching if launch.get("launch_id") == producing), None) if producing else None
+            if final is None and matching:
+                final = next((launch for launch in reversed(matching)
+                              if launch.get("status") not in ("refused", "limit", "error")), matching[-1])
+            status, result = request_state.get(key, ("", {}))
+            cancelled = result.get("outcome") == "stopped" or status == "stopped"
+            violated = result.get("reason", "").startswith("role violation:")
+            for row in rows:
+                launch = launch_by_key.get(key, {}).get(row.get("launch_id"), {})
+                current_status = launch.get("status") or row.get("status") or "unrecorded"
+                is_final = final is not None and row.get("launch_id") == final.get("launch_id")
+                if cancelled and (is_final or current_status not in ("refused", "limit", "error")):
+                    row["status"] = "cancelled"
+                    row["outcome"] = "cancelled"
+                    row.pop("findings", None)
+                elif current_status == "violation" or violated and is_final:
+                    row["status"] = "violation"
+                    row["outcome"] = "violation"
+                    row.pop("findings", None)
+                else:
+                    row["status"] = current_status
+                    if is_final and outcome is not None:
+                        row["outcome"] = outcome
+                        if has_findings:
+                            row["findings"] = findings
+                    elif current_status not in ("refused", "limit", "error"):
+                        row["outcome"] = "unrecorded"
+                        row.pop("findings", None)
+                    else:
+                        row.pop("outcome", None)
+                        row.pop("findings", None)
+
+        for path, data, updated in file_updates:
+            rendered = render(updated)
+            if rendered != data:
+                replace(path, rendered)
 
         # Requests which never had an orchestrator judgment and never had a launch still leave wait evidence.
         for key, (req, status, result) in wait_by_key.items():
