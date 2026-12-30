@@ -155,6 +155,78 @@ def profile_attempts(snap, replay):
         assert actual == ((10, 1, 1), (0, 0, 1), (10, 1, 0)), actual
 
 
+def weekly(snap, scenarios):
+    # Six days left means one seventh of the week has elapsed. The hard limit is 85%.
+    now = time.time()
+    for used, pace, margin, admit in scenarios:
+        window = dict(status="allowed", observed=now, resetsAt=now + 6 * 86400, utilization=used)
+        context["seed"](openai={"windows": {"seven_day": window}})
+        with patch("time.time", return_value=now), patch.dict(
+                os.environ, USAGE_7D_PACE=pace, USAGE_7D_MARGIN=margin):
+            rec = route(snap, "difficult", guard="reviewer")  # fixed to gpt-medium
+        claims = profiles()["openai"].get("claims", {})
+        actual = rec["target"], bool(rec["claim_id"]), len(claims)
+        expected = ("gpt-medium", True, 1) if admit else (None, False, 0)
+        assert actual == expected, (used, pace, margin, actual)
+        if admit:
+            assert claims[rec["key"]]["claim_id"] == rec["claim_id"]
+            assert capacity.target_event(state, rec, "release")
+        else:
+            assert rec["rejected"]["gpt-medium"]
+
+
+def live_holds(snap, first, second):
+    now = time.time()
+    # Deliver the same pair in both orders, including replay of a shorter refusal.
+    picks = []
+    for order in ((first, second), (second, first)):
+        req = dict(role="implementer", rung=3, attempts=2, guard="implementer")
+        for scope, expiry in order:
+            req = roles.transition(snap, req, "refused", scope=scope, target="meter-x", until=now + expiry)
+            req = json.loads(json.dumps(req))
+            assert (req["role"], req["rung"], req["attempts"]) == ("implementer", 3, 2)
+        timeline = []
+        for elapsed in (1, 275, 300):
+            with patch("time.time", return_value=now + elapsed):
+                rec = route(snap, req["role"], req["rung"], blocked=req["blocked"])
+                timeline.append(rec["target"])
+                if rec["target"]:
+                    assert capacity.target_event(state, rec, "release")
+                else:
+                    assert not profiles().get("meter", {}).get("claims")
+        picks.append(timeline)
+    # Both holds live, only the longer one live, then both expired.
+    both = None if "pool" in (first[0], second[0]) else "cheap-output"
+    longer = None if first[0] == "pool" else "cheap-output"
+    assert picks == [[both, longer, "meter-x"]] * 2, picks
+
+
+def anonymous_replay(snap, filtered):
+    folder = state / "demo/node/A"
+    folder.mkdir(parents=True)
+    (folder / "harness").write_text("claude-code\n")
+    (folder / "profiles").write_text("1735689600 first\n1735776000 second\n")
+    result = json.loads((src / "testdata/token-mix/session.jsonl").read_bytes().splitlines()[-1])
+    del result["uuid"], result["session_id"]
+    line = json.dumps(result) + "\n"
+    (folder / "profiles.pos").write_text(f"0\n{len(line.encode())}\n")
+    log = line + line
+    options = []
+    expected = (10, 4, 20, 5)
+    if filtered:
+        # The original falls before --since. Keep the distinct, also anonymous result.
+        result["usage"]["input_tokens"] = 3
+        log += json.dumps(result) + "\n"
+        options = ["--since", "2025-01-02"]
+        expected = (3, 4, 20, 5)
+    (folder / "session.jsonl").write_text(log)
+    output = subprocess.check_output([sys.executable, "-IB", str(src / "token_mix.py"),
+                                      "--repo", "org/demo", "--json", *options], timeout=5)
+    report = json.loads(output)
+    counts = tuple(report[k] for k in ("uncached_input", "cache_writes", "cache_reads", "output"))
+    assert counts == expected, counts
+
+
 def schema(snap):
     readme = (src.parent / "README.md").read_text()
     paragraph = next(p for p in readme.split("\n\n") if "The file is JSON with the keys" in p)
@@ -179,5 +251,15 @@ check("AC-1 F9 optional schema", schema)
 check("AC-4 F9 offline reader", reader)
 check("S51-AC-4 replay without session_id", profile_attempts, True)
 check("S51-AC-4 equal profile offsets retain both dates", profile_attempts, False)
+check("AC-1/S51-AC-3 seven-day pace blocks a claim only when enabled", weekly,
+      [(0.85, "0", "0.10", False), (0.80, "0", "0.10", True), (0.80, "1", "0.10", False)])
+check("AC-1/S51-AC-3 seven-day pace uses the configured margin", weekly,
+      [(0.20, "1", "0.10", True), (0.20, "1", "0.03", False)])
+for longer in ("pool", "target"):
+    for shorter in ("pool", "target"):
+        check(f"AC-2 {longer} +300 and {shorter} +275 in both orders", live_holds,
+              (longer, 300), (shorter, 275))
+check("AC-4 identical Claude result without uuid or session_id", anonymous_replay, False)
+check("AC-4 anonymous replay across --since keeps fresh usage", anonymous_replay, True)
 sys.exit(bool(context["fails"]))
 PY
