@@ -2768,18 +2768,16 @@ role_pending_store() {
 	rm -f "$1/handoff.json.tmp"
 	return 1
 }
-# role_claim_open <request dir> <pool>: 0 while the pool's record holds the request's claim, 1 when it does not (it is settled:
-# capacity.py settle charges again on a second call), 2 when the ledger cannot be read.
+# role_claim_open <request dir> <pool>: 0 while the pool's record holds the request's claim, 3 when a ledger that capacity.py
+# reads as ok has the pool's claims without it (it is settled: capacity.py settle charges again on a second call). Any other
+# status, a crash of this reader included, proves neither.
 role_claim_open() {
-	python3 -I -B -c 'import json, sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        claims = json.load(f)["profiles"].get(sys.argv[3], {}).get("claims", {})
-    sys.exit(0 if sys.argv[2] in claims else 1)
-except FileNotFoundError:
-    sys.exit(1)
-except (OSError, ValueError, KeyError, TypeError, AttributeError):
-    sys.exit(2)' "$root/state/capacities.json" "$1" "$2"
+	python3 -I -B -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import capacity
+led, st = capacity.load(sys.argv[2])
+claims = led["profiles"].get(sys.argv[4], {}).get("claims") if st == "ok" else None
+sys.exit(2 if claims is None else 0 if sys.argv[3] in claims else 3)' "$here" "$root/state" "$1" "$2"
 }
 # role_handoff <request dir> <worktree> [<outcome> <route outcome> <reason>]: publish, write the terminal result, release the
 # worktree and settle the claim. A failed step is tried again at the next tick from the recorded outcome (role_pending, and
@@ -2814,16 +2812,22 @@ role_handoff() {
 	role_lock_release "$q" "$wt"
 	pool=
 	{ read -r pool <"$q/profile"; } 2>/dev/null
-	pool=${pool:-anthropic}
+	[ -n "$pool" ] || pool=$(python3 -I -B -c 'import json, sys
+print(json.load(open(sys.argv[1]))["pool"])' "$q/route.json" 2>/dev/null)
 	[ "$outcome" != stopped ] || rm -f "$q/session.pid"
 	cap_rc=0
 	if [ "$outcome" != stopped ] || [ -n "$ro" ]; then
 		rc=0
 		[ "$published" = 0 ] || role_claim_open "$q" "$pool" || rc=$?
+		# Settle only on the claim's own pool. A session that ran has a log: without it its cost would read as never started.
+		[ -n "$pool" ] || rc=2
+		if [ "$rc" = 0 ] && { [ "$published" = 1 ] || [ -e "$q/session.rc" ]; } && ! [ -f "$q/session.jsonl" -a -r "$q/session.jsonl" ]; then
+			rc=2
+		fi
 		case $rc in
 		0) cap_end "$q" "$pool" "$q" ;;
-		1) ;;
-		*) cap_rc=1; note "${saw:+$saw; }$(task_name "$d"): role request $n: the capacity record cannot be read, its claim is settled at a later tick" ;;
+		3) ;;
+		*) cap_rc=1; note "${saw:+$saw; }$(task_name "$d"): role request $n: its capacity record, pool or session log cannot be read, its claim is settled at a later tick" ;;
 		esac
 	fi
 	[ "$cap_rc" = 0 ] || return 1   # handoff.json stays: the settlement is tried again
@@ -2960,7 +2964,7 @@ role_stop() {
 		[ $(( $(date +%s) - ${role_survived[$q]:-0} )) -ge 30 ] || return 1
 		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session (pid $p) survived SIGKILL, it is stopped again at the next tick"; return 1; }
 	fi
-	[ -e "$q/route.json" ] && ro=stopped
+	{ [ -e "$q/route.json" ] || [ -e "$q/profile" ]; } && ro=stopped   # either one: the route may hold a claim (none before launch)
 	role_recheck "$q" "$wt"   # the group is gone (stop_group has returned, or no live session was found)
 	[ ! -s "$q/violation" ] || why="role violation: $(head -n 1 "$q/violation")"
 	role_handoff "$q" "$wt" stopped "$ro" "$why"
