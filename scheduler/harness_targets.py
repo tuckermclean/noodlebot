@@ -8,9 +8,11 @@ unavailable. The registry gives each adapter its TargetError.
 """
 import importlib.util
 import json
+import math
 import os
 import sys
 import uuid
+from decimal import Decimal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -133,7 +135,7 @@ def _make_launch(request, guard_installed):
             "subscription": target.subscription, "conversation_id": str(uuid.uuid4()),
             "kind": request.get("kind"), "guard": request.get("guard"), "agent": request.get("agent"),
             "guard_installed": bool(guard_installed),
-            "headers": [h[0] for h in (provider.headers or ())]}
+            "headers": [h[0] for h in (provider.headers or ())], **_billing_fields(request)}
 
 
 def _write_launch(state_dir, launch):
@@ -170,7 +172,8 @@ def _resolved_plugin(request):
 
 def _begin_attempt(state_dir):
     """Before the CLI of a start or resume runs: drop the earlier run's session.rc, so that an interrupted run leaves no
-    exit code to hand off on, and record in target.pos the raw log's size, where this attempt's lines begin."""
+    exit code to hand off on, and record in target.pos the raw log's size, where this attempt's lines begin. Returns that
+    offset."""
     try:
         try:
             os.remove(os.path.join(state_dir, "session.rc"))
@@ -184,6 +187,7 @@ def _begin_attempt(state_dir):
             f.write("%d\n" % base)
     except OSError as e:
         raise TargetError("usage", "the session's state folder cannot be prepared (%s)" % type(e).__name__) from None
+    return base
 
 
 def _end_attempt(name, state_dir, rc):
@@ -250,10 +254,10 @@ def target_start(request):
     _target_validated(target, request["provider"])
     request = _resolved_plugin(request)
     guarded = _target_guard_checked(request)
-    _begin_attempt(request["state_dir"])
     launch = _make_launch(request, guarded)
+    base = _begin_attempt(request["state_dir"])
     _write_launch(request["state_dir"], launch)
-    rc = _target_call(target.harness, "start", request, launch)
+    rc = _run_attempt(target.harness, "start", request, launch, base)
     rc = 0 if rc is None else int(rc)
     _end_attempt(target.harness, request["state_dir"], rc)
     return rc
@@ -308,8 +312,8 @@ def target_resume(request):
     _target_validated(target, request["provider"])
     request = _resolved_plugin(request)
     _target_guard_checked(request)
-    _begin_attempt(request["state_dir"])
-    rc = _target_call(target.harness, "resume", request, launch)
+    base = _begin_attempt(request["state_dir"])
+    rc = _run_attempt(target.harness, "resume", request, launch, base)
     rc = 0 if rc is None else int(rc)
     _end_attempt(target.harness, request["state_dir"], rc)
     return rc
@@ -330,9 +334,13 @@ def target_events(state_dir):
 
 
 def target_result(state_dir):
-    """The session's normalized result and token evidence through the adapter its launch.json names."""
+    """The session's normalized result and token evidence through the adapter its launch.json names, with the billing record
+    of its current attempt (None without target.attempts)."""
     name, _ = _launch_adapter(state_dir)
-    return _target_call(name, "result", state_dir)
+    res = _target_call(name, "result", state_dir)
+    records = target_billing(state_dir)
+    res["billing"] = records[-1] if records else None
+    return res
 
 
 def target_handoff(state_dir, worktree):
@@ -366,3 +374,263 @@ def target_handoff(state_dir, worktree):
         if p.returncode != 0:
             raise TargetError("result_check", "the result check failed")
     return _target_call(name, "handoff", state_dir, worktree)
+
+
+# --- C06: the billing records of a target session (harnesses/README.md, "Billing") ----------------------------------------
+BUCKETS = ("input", "output", "cache_read", "cache_write")
+RATE_KEYS = {"input": "input_usd_per_mtok", "output": "output_usd_per_mtok", "cache_read": "cache_read_usd_per_mtok",
+             "cache_write": "cache_write_usd_per_mtok"}
+REPLACED = "the session log was replaced after this attempt began"
+
+
+def _billing_fields(request):
+    """launch.json's billing snapshot: the target's billing ("subscription", or its rate card as a plain dict), the request's
+    target_name (a non-empty string, or None) and unknown_usd (the pool's unknown charge; default 1.0). A bad value is
+    TargetError(invalid), raised before any file is written."""
+    billing = request["target"].billing
+    name = request.get("target_name")
+    if name is not None and (not isinstance(name, str) or not name):
+        raise TargetError("invalid", "the target name is not a name")
+    unknown = request.get("unknown_usd")
+    unknown = 1.0 if unknown is None else unknown
+    if type(unknown) not in (int, float) or not math.isfinite(unknown) or unknown < 0:
+        raise TargetError("invalid", "the unknown charge is not a non-negative number")
+    return {"billing": billing if billing == "subscription" else dict(billing), "target_name": name,
+            "unknown_usd": float(unknown)}
+
+
+def _attempts_bytes(state_dir):
+    """target.attempts as raw bytes (b"" without the file); TargetError(usage) when it cannot be read."""
+    try:
+        with open(os.path.join(state_dir, "target.attempts"), "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return b""
+    except OSError:
+        raise TargetError("usage", "the session's target.attempts cannot be read") from None
+
+
+def _attempt_docs(data):
+    """The records of target.attempts (dicts, in order). A line that is no complete record is skipped: a record is written
+    before its CLI runs, so a cut-short one means that no CLI ran."""
+    out = []
+    for raw in data.split(b"\n"):
+        try:
+            d = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(d, dict) and isinstance(d.get("attempt"), str) and type(d.get("offset")) is int and d["offset"] >= 0:
+            out.append(d)
+    return out
+
+
+def _record_attempt(state_dir, launch, base):
+    """Append the attempt's record to target.attempts before its CLI runs: its id ("<conversation_id>:<n>", n counting the
+    conversation's attempts from 1), the raw log offset where it begins (base) and launch.json's billing snapshot. The file
+    is never truncated."""
+    data = _attempts_bytes(state_dir)
+    conversation = str(launch.get("conversation_id"))
+    n = 1 + sum(1 for d in _attempt_docs(data) if d["attempt"].startswith(conversation + ":"))
+    doc = {"attempt": "%s:%d" % (conversation, n), "offset": base, "billing": launch.get("billing"),
+           "target_name": launch.get("target_name"), "pool": launch.get("pool"),
+           "subscription": launch.get("subscription"), "unknown_usd": launch.get("unknown_usd")}
+    lead = "\n" if data and not data.endswith(b"\n") else ""   # ends a record that an earlier write cut short
+    try:
+        with open(os.path.join(state_dir, "target.attempts"), "a", encoding="utf-8") as f:
+            f.write(lead + json.dumps(doc, sort_keys=True) + "\n")
+    except OSError as e:
+        raise TargetError("usage", "the session's target.attempts cannot be written (%s)" % type(e).__name__) from None
+
+
+def _run_attempt(name, op, request, launch, base):
+    """The adapter's start or resume, with the attempt's record appended as its CLI is about to run: an adapter calls
+    request["cli_begin"]() then (both built-in adapters do, at the start of their run). An adapter that does not is recorded
+    when its call returns. A refusal before the CLI (TargetError) leaves no record; any other failure records the attempt,
+    since its CLI may have run."""
+    state_dir = request["state_dir"]
+    done = []
+
+    def begin():
+        if not done:
+            _record_attempt(state_dir, launch, base)
+            done.append(True)
+    try:
+        rc = _target_call(name, op, dict(request, cli_begin=begin), launch)
+    except TargetError:
+        raise
+    except BaseException:
+        begin()
+        raise
+    begin()
+    return rc
+
+
+def _dec(v):
+    """A non-negative finite JSON number as a Decimal of its own text (a float's binary tail is no part of its price)."""
+    return Decimal(repr(v)) if type(v) in (int, float) and math.isfinite(v) and v >= 0 else None
+
+
+def _money(d):
+    """A Decimal as a plain decimal string: no exponent, trailing zeros stripped ("0.0105", "0")."""
+    return format(d.normalize(), "f")
+
+
+def _priced(rates, tokens):
+    """(usd, reason): the tokens priced at the rate card (USD per million tokens) as a decimal string, or (None, reason) when
+    the spend is unknown. A bucket with a rate needs its count; a bucket without one is not priced, but its count must be
+    absent or zero."""
+    total = Decimal(0)
+    for k in BUCKETS:
+        n, rate = tokens[k], rates.get(RATE_KEYS[k])
+        if rate is None:
+            if n:
+                return None, "%s tokens have no rate in the rate card" % k
+            continue
+        r = _dec(rate)
+        if r is None:
+            return None, "the rate card's %s is not a non-negative number" % RATE_KEYS[k]
+        if n is None:
+            return None, "the result gives no %s count" % k
+        total += n * r
+    return _money(total / 1000000), None
+
+
+def _usage_of(name, state_dir, start, end):
+    """(evidence, reason): the adapter's usage(state_dir, start, end) for the attempt's byte range, or (None, reason) when the
+    adapter exports none or its evidence cannot be read. The spend is then unknown; the failure is survived. The reason is
+    also the evidence's own "reason", when the adapter says that it does not account for all of the work."""
+    fn = getattr(_target_module(name), "usage", None)
+    if not callable(fn):
+        return None, "the target adapter %s has no usage evidence" % name
+    try:
+        ev = fn(state_dir, start, end)
+    except Exception:
+        ev = None
+    if not isinstance(ev, dict) or not isinstance(ev.get("tokens"), dict):
+        return None, "the attempt's usage evidence cannot be read"
+    return ev, ev.get("reason")
+
+
+def _replaced(attempts, size):
+    """How many leading attempts sit in a replaced log. A record whose offset is past the log's end, or below the offset of
+    the record before it, shows that the log was replaced: the attempts before that record are unknown."""
+    bad = 0
+    for j, d in enumerate(attempts):
+        if d["offset"] > size:
+            bad = max(bad, j + 1)
+        elif j and d["offset"] < attempts[j - 1]["offset"]:
+            bad = max(bad, j)
+    return bad
+
+
+def _log_size(state_dir):
+    try:
+        return os.path.getsize(os.path.join(state_dir, "session.jsonl"))
+    except OSError:
+        return 0
+
+
+def _target_label(name, launch):
+    """The target a billing record or a dispatch's billing names: the target_name (a non-empty string), else
+    "<provider>/<model> <effort>" from launch.json."""
+    if isinstance(name, str) and name:
+        return name
+    route = launch.get("provider") if isinstance(launch.get("provider"), dict) else {}
+    return "%s/%s %s" % (route.get("name"), launch.get("model"), launch.get("effort"))
+
+
+def target_label(launch):
+    """The target of a target session, from its launch.json (the name the report and the dispatches give)."""
+    return _target_label(launch.get("target_name"), launch)
+
+
+def _billing_record(d, launch, ev, why):
+    """One attempt's billing record, from its target.attempts record d, its usage evidence ev (None: unknown, for the reason
+    why)."""
+    billing = d.get("billing")
+    tokens, ended, provider_usd = {k: None for k in BUCKETS}, False, None
+    if ev is not None:
+        tokens = {k: ev["tokens"].get(k) for k in BUCKETS}
+        ended, provider_usd = bool(ev.get("ended")), ev.get("provider_usd")
+    unknown = d.get("unknown_usd")
+    if not (type(unknown) in (int, float) and math.isfinite(unknown)):
+        unknown = 1.0
+    rec = {"attempt": d["attempt"], "target": _target_label(d.get("target_name"), launch),
+           "pool": d.get("pool"), "subscription": d.get("subscription"),
+           "tokens": tokens, "provider_usd": provider_usd, "unknown_usd": float(unknown), "ended": ended}
+    if billing == "subscription":
+        return dict(rec, billing="subscription", basis="subscription", usd=None, reason=None, rates=None)
+    rates = dict(billing) if isinstance(billing, dict) else None
+    usd, reason = None, why
+    if rates is None:
+        reason = "the launch has no billing snapshot"
+    elif why is None:
+        usd, reason = _priced(rates, tokens) if ended else (None, "the attempt has no result line")
+    return dict(rec, billing="metered", basis="target-priced" if usd is not None else "unknown", usd=usd, reason=reason,
+                rates=rates)
+
+
+def target_billing(state_dir):
+    """The billing records of a target session, one per line of target.attempts, in order (harnesses/README.md, "Billing").
+    A pure function of the raw log and the snapshots: it writes nothing, and calling it again gives equal records."""
+    attempts = _attempt_docs(_attempts_bytes(state_dir))
+    if not attempts:
+        return []
+    name, launch = _launch_adapter(state_dir)
+    bad = _replaced(attempts, _log_size(state_dir))
+    out = []
+    for i, d in enumerate(attempts):
+        if i < bad:
+            ev, why = None, REPLACED
+        else:
+            end = attempts[i + 1]["offset"] if i + 1 < len(attempts) else None
+            ev, why = _usage_of(name, state_dir, d["offset"], end)
+        out.append(_billing_record(d, launch, ev, why))
+    return out
+
+
+def _list_usd(v):
+    """A dispatch's list-price cost (a finite non-negative number, as the backend gives it) as a plain decimal string,
+    rounded to twelve places (a float's binary tail is no part of the price); None for anything else."""
+    if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+        return None
+    return _money(Decimal(repr(round(v, 12))))
+
+
+def _only_model(models, model):
+    """Whether every model a dispatch ran is the target's: its models list (a backend that gives none is taken on its
+    dominant model alone). A dispatch that also ran another model cannot be priced at one rate: its spend is unknown."""
+    return models is None or (isinstance(models, list) and all(m == model for m in models))
+
+
+def target_dispatches(launch, objs):
+    """C06-AC-3: the dispatches of a target session (objs: the backend's objects; launch: its launch.json, which has a
+    billing key), each with its billing object (harnesses/README.md, "Billing"). A subscription charges nothing: cost_usd
+    None, basis "subscription". Metered: a dispatch that ran only the target's model costs the target's rates on its own
+    counts (basis "target-priced", the same pricing as a billing record); another model, or counts the rates cannot price,
+    is unknown with a reason and cost_usd None. provider_usd keeps the list-price cost the backend gave, as a plain decimal
+    string."""
+    billing, model = launch.get("billing"), launch.get("model")
+    rates = dict(billing) if isinstance(billing, dict) else None
+    name = target_label(launch)
+    out = []
+    for d in objs:
+        usd, reason = None, None
+        if billing == "subscription":
+            basis = "subscription"
+        else:
+            if rates is None:
+                reason = "the launch has no billing snapshot"
+            elif not isinstance(model, str) or d.get("model") != model:
+                reason = "the dispatch ran %s, not the target's model %s" % (d.get("model") or "no model", model)
+            elif not _only_model(d.get("models"), model):
+                reason = "the dispatch also ran models other than the target's %s" % model
+            else:
+                usd, reason = _priced(rates, {"input": d.get("input_tokens"), "output": d.get("output_tokens"),
+                                              "cache_read": d.get("cache_read_tokens"),
+                                              "cache_write": d.get("cache_write_tokens")})
+            basis = "target-priced" if usd is not None else "unknown"
+        out.append(dict(d, cost_usd=None if usd is None else float(usd),
+                        billing={"target": name, "basis": basis, "reason": reason, "rates": rates,
+                                 "provider_usd": _list_usd(d.get("cost_usd"))}))
+    return out

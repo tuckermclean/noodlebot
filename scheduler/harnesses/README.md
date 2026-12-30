@@ -58,6 +58,7 @@ and the interface operation that serves it. Capabilities (`usage`, `resume`, `bg
 | `report.py` `narration` (~l.293-319) | the orchestrator's latest text and the subagent it waits on | text of the orchestrator, running `Agent` or `Task` tool uses against their results, result subtypes | `events` |
 | `report.py` `last_result` (~l.322-333) | the closing message of a session | the last result's text | `events` |
 | `report.py` `cost_turns`, `cost_text` (~l.348-380; callers ~l.511, 513, 792, 1260) | cost and turns of a task's sessions | cost and turns of the well-formed results of the whole log | `events` |
+| `report.py` `billing_text` (called by `cost_text`, `post_events`, `day_summary`; `status.sh`) | a target session's billing line (C06-AC-3); none for a historical folder | `target_billing`; `billing.jsonl` and the capacity ledger for the windows | `target_billing` |
 | `site.py` `alive` (~l.153-166) | whether a unit's session is live, for the status site | `/proc/<pid>/cmdline` | `matches` |
 
 ## Event schema
@@ -249,6 +250,14 @@ run on a model the table lacks has `cost_usd` null and its token counts kept. `c
 writes have no 5-minute and 1-hour split that adds up to its `cache_creation_input_tokens`. The table is kept by hand: prices
 change and models appear, and its date says how old it is.
 
+A target session (C06: its `launch.json` has a `billing` key) gives each object a `billing` object: `target`, `basis`
+(`target-priced`, `unknown` or `subscription`), `reason` (null when priced), `rates` (the snapshot's rate card; null for a
+subscription) and `provider_usd` (the list-price `cost_usd` the object replaces, as a plain decimal string, or null). Its
+`cost_usd` is then the target's. A metered target prices a dispatch that ran only the target's model with the target's rates on
+the dispatch's own counts, the pricing of `target_billing`, and gives the amount as a float; a dispatch that ran another
+model too, or whose counts the rates cannot price, gives `cost_usd` null with basis `unknown` and a reason. A subscription
+gives `cost_usd` null with basis `subscription`. A folder without the key is unchanged.
+
 ## Target operations (S50)
 
 `scheduler/harness.py` also has the target operations: `validate`, `capabilities`, `start`, `resume`, `events`, `result` and
@@ -272,7 +281,8 @@ deployed session calls the target operations yet; the cutover (S52) moves the lo
   no `env_key`.
 - **launch.json:** written before the CLI runs, with no secret: the harness, the provider route (name, api, endpoint,
   subscription), model, effort, pool, subscription, a new `conversation_id` (uuid4) for each fresh start, kind, guard, agent,
-  `guard_installed` and the header names. `resume` is refused with `TargetError(identity)`, before any CLI runs, unless
+  `guard_installed`, the header names and the billing snapshot (`billing`, `target_name`, `unknown_usd`; see Billing below).
+  `resume` is refused with `TargetError(identity)`, before any CLI runs, unless
   launch.json reads and the harness, route, model, effort, pool, subscription, conversation_id, kind, guard and agent, and the
   session id of the state folder's own start event, all match. A resume keeps the conversation_id.
 - **Guard admission:** a guarded launch (kind `node` or `pr`, or a guard role) first needs the adapter's installation check.
@@ -305,9 +315,55 @@ deployed session calls the target operations yet; the cutover (S52) moves the lo
   attempt, `exit_code` (from `session.rc`), `session_id` (the start event's) and `identity` (launch.json's fields). A SIGTERM
   to the harness reaches the CLI, and `session.rc` is then its exit code (143).
 - **Token buckets:** `input`, `output`, `cache_read` and `cache_write`, each disjoint, an int or None; `missing` lists the None
-  ones. claude-code: `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens` of the result
-  line's usage. codex: `input` is `input_tokens` minus `cached_input_tokens`, `cache_read` is `cached_input_tokens`,
-  `cache_write` is None, and `output` is `output_tokens`, all from the current attempt's last `turn.completed` usage.
+  ones. claude-code: the current attempt's `usage()` (see Usage below). codex: the current attempt's `usage()` (see Usage
+  below), with `output` the `output_tokens`, `cache_read` the `cached_input_tokens` and `input` the `input_tokens` less the
+  cached input. A usage that reports `cache_write_input_tokens` has `cache_write` = that count, and `input` less the cache
+  writes as well: the three are separate, so more cached and written input than `input_tokens` is ambiguous (`input`,
+  `cache_read` and `cache_write` None). A value that is no count makes `cache_write` and `input` None. Without a cached count
+  `input` cannot be split and is None. Without `cache_write_input_tokens`, `cache_write` is None, as before.
+- **Billing (C06):** `launch.json` also holds the billing snapshot: `billing` (`"subscription"`, or the target's rate card as a
+  plain dict), `target_name` (or null) and `unknown_usd` (the pool's unknown charge; 1.0 by default). A resume never rewrites
+  it. A target name must be a non-empty string and the unknown charge a non-negative number, else `TargetError(invalid)` before
+  any file is written. Each start and resume appends one line to `target.attempts`, which is never truncated, as its CLI is
+  about to run: the adapter calls `request["cli_begin"]()` at the start of its run (both built-in adapters do), so a refusal
+  before the CLI (`TargetError`) appends none; an adapter that does not call it is recorded when its call returns, and any other
+  failure records the attempt. A line holds `attempt` (`<conversation_id>:<n>`, n counting the conversation's attempts from 1),
+  `offset` (the raw log's size where the attempt begins), and the snapshot's `billing`, `target_name`, `pool`, `subscription` and
+  `unknown_usd`.
+- **Usage:** an adapter may export `usage(state_dir, start, end)` for a byte range of the raw log (end None: to the end):
+  `{"tokens": {input, output, cache_read, cache_write}, "provider_usd": str or None, "ended": bool, "reason": str or None}`, `ended` meaning that a
+  result line is in the range and `reason` saying why the evidence does not account for all of the attempt's work. It is not a target operation; an adapter without it has unknown usage. claude-code: a result
+  line's `usage` covers one turn cycle, while `modelUsage` and the reported cost are cumulative for the conversation, also across
+  resumes. So with `modelUsage` the tokens are the sums over its models of the range's last result line minus those of the last
+  result line before `start` of the same conversation (the `session_id` of the range's last result line; another conversation's
+  result lines in the log, and a line with no `session_id`, subtract nothing). A bucket that went negative means the counter
+  restarted, and the range's own total is used. Without `modelUsage` they are the `usage` of the range's distinct result lines
+  (by `uuid`, else the identical line). `provider_usd` is the same difference, of the same conversation, of the cost the backend
+  reads from a result line. A bucket absent or not a non-negative int is None. claude-code gives a `reason` when an assistant or
+  system init line follows the range's last result line (a turn that was killed or cut), or when that result has no `modelUsage`
+  though an earlier one of the range has it. codex: `usage` is cumulative for a thread, across resumes: the tokens are the range's
+  last `turn.completed` usage, normalized as in **Token buckets**, minus the last `turn.completed` usage before `start` of the same
+  thread, bucket by bucket, with the restart rule above. A turn's thread is the last `thread.started` before it, which may precede
+  the range (so a resume whose stream has no `thread.started` of its own still finds its thread); a turn with no thread subtracts
+  nothing. `provider_usd` is None, and `ended` is as above.
+- **target_billing(state_dir):** one record per `target.attempts` line, in order: `attempt`, `target` (`target_name`, else
+  `<provider>/<model> <effort>` from launch.json), `pool`, `subscription`, `billing` (`metered` or `subscription`), `basis`
+  (`target-priced`, `unknown` or `subscription`), `usd` (a plain decimal string, no exponent and no trailing zeros; None unless
+  target-priced), `reason` (None when priced), `tokens`, `rates` (None for a subscription), `provider_usd`, `unknown_usd` and
+  `ended`. A metered attempt costs the sum over its buckets of tokens × rate / 1e6, the rates being `input_usd_per_mtok`,
+  `output_usd_per_mtok`, `cache_read_usd_per_mtok` and `cache_write_usd_per_mtok` (USD per million tokens). Its spend is unknown,
+  with a reason, when it has no result line, when its usage evidence gives a `reason` (`ended` stays true), when a bucket with a rate has no count, when a bucket with tokens has no rate, or
+  when its launch has no billing snapshot (a launch from before C06). A bucket with no rate is not priced when its count is
+  absent or zero. A subscription's `usd` is None. A record whose offset is past the log's end, or below the offset before it, means that the log
+  was replaced: the attempts before it are unknown. `target_billing` writes nothing, and calling it again gives equal records.
+- **target_result:** `tokens` and `missing` are the current attempt's usage, and `billing` is its record (None without
+  `target.attempts`).
+- **Reports (C06):** a target session's dispatches carry their `billing` object into `role_runs.py fill`'s run lines (and its
+  unrecorded lines). A subscription's line also gets `windows`: the pool's windows from the capacity ledger
+  (`capacity.observation`), each with `age_s` (the fill's time minus its observed time, null when unknown), `scope`
+  `"shared pool"` and `allowance_delta` `"unavailable"`; none unexpired gives `[]`. `report.billing_text` gives the one line
+  the status and the session-end line show for a target session: the target, its target-priced sum (or spend unknown with
+  its reason), or the shared pool windows with their ages. A folder without `billing` in its `launch.json` gets none of it.
 
 ## Antigravity CLI qualification (S54)
 
