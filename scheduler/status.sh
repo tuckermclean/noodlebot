@@ -123,10 +123,18 @@ for e in harness.events(sys.argv[2], write=False):
         acts.append("   %s%s: %s" % ("> " if e.get("subagent") else "", e.get("name"), e.get("label") or ""))
     elif e.get("type") == "result":
         acts.append("   [turn ended: %s, %s turns]" % (e.get("subtype"), e.get("turns")))
+if harness.target_launch(sys.argv[2]) is not None:   # C06-AC-3: the target billing line, printed under the RUNNING line
+    try:
+        import report   # imported for a target session only
+        bt = report.billing_text(sys.argv[2])
+        if bt is not None: print("BILLING " + bt)
+    except Exception:
+        pass   # the billing line is left out; the lines of the session still print
 print("\n".join(acts[-4:]) or "   (none yet)")' "$nb" "$sdir" 2>/dev/null)
 	logline=$(printf '%s\n' "$sess" | sed -n 's/^LOG //p')
 	echo "== $label RUNNING (pid $p, for $(ps -o etime= -p "$p" | tr -d ' ')); log ${logline% *}, last written ${logline##* }"
-	printf '%s\n' "$sess" | grep -v '^LOG '
+	printf '%s\n' "$sess" | sed -n 's/^BILLING /   billing: /p'
+	printf '%s\n' "$sess" | grep -v -e '^LOG ' -e '^BILLING '
 	if [[ $sdir == */adopt/* ]]; then git -C "$wtroot/adopt-$(basename "$sdir")" log --oneline -3 origin/main..HEAD 2>/dev/null | sed 's/^/   commit /'
 	elif [[ $sdir != */issue/* ]]; then git -C "$wtroot/$id" log --oneline -3 origin/main..HEAD 2>/dev/null | sed 's/^/   commit /'; fi
 done

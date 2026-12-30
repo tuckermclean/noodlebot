@@ -58,6 +58,7 @@ and the interface operation that serves it. Capabilities (`usage`, `resume`, `bg
 | `report.py` `narration` (~l.293-319) | the orchestrator's latest text and the subagent it waits on | text of the orchestrator, running `Agent` or `Task` tool uses against their results, result subtypes | `events` |
 | `report.py` `last_result` (~l.322-333) | the closing message of a session | the last result's text | `events` |
 | `report.py` `cost_turns`, `cost_text` (~l.348-380; callers ~l.511, 513, 792, 1260) | cost and turns of a task's sessions | cost and turns of the well-formed results of the whole log | `events` |
+| `report.py` `billing_text` (called by `cost_text`, `post_events`, `day_summary`; `status.sh`) | a target session's billing line (C06-AC-3); none for a historical folder | `target_billing`; `billing.jsonl` and the capacity ledger for the windows | `target_billing` |
 | `site.py` `alive` (~l.153-166) | whether a unit's session is live, for the status site | `/proc/<pid>/cmdline` | `matches` |
 
 ## Event schema
@@ -249,6 +250,14 @@ run on a model the table lacks has `cost_usd` null and its token counts kept. `c
 writes have no 5-minute and 1-hour split that adds up to its `cache_creation_input_tokens`. The table is kept by hand: prices
 change and models appear, and its date says how old it is.
 
+A target session (C06: its `launch.json` has a `billing` key) gives each object a `billing` object: `target`, `basis`
+(`target-priced`, `unknown` or `subscription`), `reason` (null when priced), `rates` (the snapshot's rate card; null for a
+subscription) and `provider_usd` (the list-price `cost_usd` the object replaces, as a plain decimal string, or null). Its
+`cost_usd` is then the target's. A metered target prices a dispatch that ran only the target's model with the target's rates on
+the dispatch's own counts, the pricing of `target_billing`, and gives the amount as a float; a dispatch that ran another
+model too, or whose counts the rates cannot price, gives `cost_usd` null with basis `unknown` and a reason. A subscription
+gives `cost_usd` null with basis `subscription`. A folder without the key is unchanged.
+
 ## Target operations (S50)
 
 `scheduler/harness.py` also has the target operations: `validate`, `capabilities`, `start`, `resume`, `events`, `result` and
@@ -342,6 +351,12 @@ deployed session calls the target operations yet; the cutover (S52) moves the lo
   was replaced: the attempts before it are unknown. `target_billing` writes nothing, and calling it again gives equal records.
 - **target_result:** `tokens` and `missing` are the current attempt's usage, and `billing` is its record (None without
   `target.attempts`).
+- **Reports (C06):** a target session's dispatches carry their `billing` object into `role_runs.py fill`'s run lines (and its
+  unrecorded lines). A subscription's line also gets `windows`: the pool's windows from the capacity ledger
+  (`capacity.observation`), each with `age_s` (the fill's time minus its observed time, null when unknown), `scope`
+  `"shared pool"` and `allowance_delta` `"unavailable"`; none unexpired gives `[]`. `report.billing_text` gives the one line
+  the status and the session-end line show for a target session: the target, its target-priced sum (or spend unknown with
+  its reason), or the shared pool windows with their ages. A folder without `billing` in its `launch.json` gets none of it.
 
 ## Across harnesses
 

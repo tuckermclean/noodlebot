@@ -530,11 +530,24 @@ def _log_size(state_dir):
         return 0
 
 
+def _target_label(name, launch):
+    """The target a billing record or a dispatch's billing names: the target_name (a non-empty string), else
+    "<provider>/<model> <effort>" from launch.json."""
+    if isinstance(name, str) and name:
+        return name
+    route = launch.get("provider") if isinstance(launch.get("provider"), dict) else {}
+    return "%s/%s %s" % (route.get("name"), launch.get("model"), launch.get("effort"))
+
+
+def target_label(launch):
+    """The target of a target session, from its launch.json (the name the report and the dispatches give)."""
+    return _target_label(launch.get("target_name"), launch)
+
+
 def _billing_record(d, launch, ev, why):
     """One attempt's billing record, from its target.attempts record d, its usage evidence ev (None: unknown, for the reason
     why)."""
-    billing, name = d.get("billing"), d.get("target_name")
-    route = launch.get("provider") if isinstance(launch.get("provider"), dict) else {}
+    billing = d.get("billing")
     tokens, ended, provider_usd = {k: None for k in BUCKETS}, False, None
     if ev is not None:
         tokens = {k: ev["tokens"].get(k) for k in BUCKETS}
@@ -542,9 +555,8 @@ def _billing_record(d, launch, ev, why):
     unknown = d.get("unknown_usd")
     if not (type(unknown) in (int, float) and math.isfinite(unknown)):
         unknown = 1.0
-    target = name if isinstance(name, str) and name else "%s/%s %s" % (route.get("name"), launch.get("model"),
-                                                                     launch.get("effort"))
-    rec = {"attempt": d["attempt"], "target": target, "pool": d.get("pool"), "subscription": d.get("subscription"),
+    rec = {"attempt": d["attempt"], "target": _target_label(d.get("target_name"), launch),
+           "pool": d.get("pool"), "subscription": d.get("subscription"),
            "tokens": tokens, "provider_usd": provider_usd, "unknown_usd": float(unknown), "ended": ended}
     if billing == "subscription":
         return dict(rec, billing="subscription", basis="subscription", usd=None, reason=None, rates=None)
@@ -574,4 +586,51 @@ def target_billing(state_dir):
             end = attempts[i + 1]["offset"] if i + 1 < len(attempts) else None
             ev, why = _usage_of(name, state_dir, d["offset"], end)
         out.append(_billing_record(d, launch, ev, why))
+    return out
+
+
+def _list_usd(v):
+    """A dispatch's list-price cost (a finite non-negative number, as the backend gives it) as a plain decimal string,
+    rounded to twelve places (a float's binary tail is no part of the price); None for anything else."""
+    if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+        return None
+    return _money(Decimal(repr(round(v, 12))))
+
+
+def _only_model(models, model):
+    """Whether every model a dispatch ran is the target's: its models list (a backend that gives none is taken on its
+    dominant model alone). A dispatch that also ran another model cannot be priced at one rate: its spend is unknown."""
+    return models is None or (isinstance(models, list) and all(m == model for m in models))
+
+
+def target_dispatches(launch, objs):
+    """C06-AC-3: the dispatches of a target session (objs: the backend's objects; launch: its launch.json, which has a
+    billing key), each with its billing object (harnesses/README.md, "Billing"). A subscription charges nothing: cost_usd
+    None, basis "subscription". Metered: a dispatch that ran only the target's model costs the target's rates on its own
+    counts (basis "target-priced", the same pricing as a billing record); another model, or counts the rates cannot price,
+    is unknown with a reason and cost_usd None. provider_usd keeps the list-price cost the backend gave, as a plain decimal
+    string."""
+    billing, model = launch.get("billing"), launch.get("model")
+    rates = dict(billing) if isinstance(billing, dict) else None
+    name = target_label(launch)
+    out = []
+    for d in objs:
+        usd, reason = None, None
+        if billing == "subscription":
+            basis = "subscription"
+        else:
+            if rates is None:
+                reason = "the launch has no billing snapshot"
+            elif not isinstance(model, str) or d.get("model") != model:
+                reason = "the dispatch ran %s, not the target's model %s" % (d.get("model") or "no model", model)
+            elif not _only_model(d.get("models"), model):
+                reason = "the dispatch also ran models other than the target's %s" % model
+            else:
+                usd, reason = _priced(rates, {"input": d.get("input_tokens"), "output": d.get("output_tokens"),
+                                              "cache_read": d.get("cache_read_tokens"),
+                                              "cache_write": d.get("cache_write_tokens")})
+            basis = "target-priced" if usd is not None else "unknown"
+        out.append(dict(d, cost_usd=None if usd is None else float(usd),
+                        billing={"target": name, "basis": basis, "reason": reason, "rates": rates,
+                                 "provider_usd": _list_usd(d.get("cost_usd"))}))
     return out

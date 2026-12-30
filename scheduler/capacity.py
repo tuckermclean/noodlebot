@@ -1070,20 +1070,15 @@ def settle_target(state, folder_, key, now):
     the pool's windows observed at now, with allowance_delta "unavailable". Each record is the attempt's billing record
     plus "time", kept under the attempt's id in the pool's settled_attempts: an id already there adds nothing. The claim
     is popped once per pool and kept as ended only when one of that pool's new attempts is unknown. Then folder_'s
-    billing.jsonl is rewritten from the ledger's records of its attempts, which repairs a write that was lost."""
+    billing.jsonl is rewritten from the ledger's records of its attempts, which repairs a write that was lost. The records
+    are read and billing.jsonl is written while the ledger lock is held, so two calls cannot leave an older list in place.
+    settle-target is called only after the session's CLI has ended and before the next claim under the same key."""
     if not folder_ or not key:
         say("capacity: settle-target needs a state folder and a claim key; nothing is recorded")
         return 1
     folder_ = folder(folder_)
     if not os.path.isfile(os.path.join(folder_, "launch.json")):
         say("capacity: settle-target: %s has no launch.json; nothing is recorded" % folder_)
-        return 1
-    recs = target_records(folder_)
-    if not recs:
-        say("capacity: settle-target: %s has no target attempts; nothing is recorded" % folder_)
-        return 1
-    if any(not isinstance(r.get("pool"), str) or not r["pool"] for r in recs):
-        say("capacity: settle-target: an attempt of %s names no pool; nothing is recorded" % folder_)
         return 1
     try:
         os.makedirs(state, exist_ok=True)
@@ -1097,6 +1092,13 @@ def settle_target(state, folder_, key, now):
         led, writable, acct = accounting(state, fd)
         if not writable:
             say("capacity: settle-target: capacities.json %s; nothing is recorded" % acct)
+            return 1
+        recs = target_records(folder_)   # under the lock (C06-AC-2): read with the ledger, then billing.jsonl below
+        if not recs:
+            say("capacity: settle-target: %s has no target attempts; nothing is recorded" % folder_)
+            return 1
+        if any(not isinstance(r.get("pool"), str) or not r["pool"] for r in recs):
+            say("capacity: settle-target: an attempt of %s names no pool; nothing is recorded" % folder_)
             return 1
         where = {att: name for name, en in led["profiles"].items() for att in en.get("settled_attempts", {})}
         touched = {}   # pool -> whether one of its new attempts is unknown
@@ -1133,20 +1135,20 @@ def settle_target(state, folder_, key, now):
         except OSError as e:
             say("capacity: settle-target: capacities.json cannot be written (%s)" % (e.strerror or e))
             return 1
+        lines, seen = [], set()
+        for r in recs:
+            if r["attempt"] not in seen:
+                seen.add(r["attempt"])
+                rec = led["profiles"][where[r["attempt"]]]["settled_attempts"][r["attempt"]]
+                lines.append(json.dumps(rec, sort_keys=True) + "\n")
+        path = os.path.join(folder_, "billing.jsonl")
+        try:
+            write_lines(path, lines)
+        except OSError as e:
+            say("capacity: settle-target: %s cannot be written (%s)" % (path, e.strerror or e))
+            return 1
     finally:
         os.close(fd)
-    lines, seen = [], set()
-    for r in recs:
-        if r["attempt"] not in seen:
-            seen.add(r["attempt"])
-            rec = led["profiles"][where[r["attempt"]]]["settled_attempts"][r["attempt"]]
-            lines.append(json.dumps(rec, sort_keys=True) + "\n")
-    path = os.path.join(folder_, "billing.jsonl")
-    try:
-        write_lines(path, lines)
-    except OSError as e:
-        say("capacity: settle-target: %s cannot be written (%s)" % (path, e.strerror or e))
-        return 1
     return 0
 
 
