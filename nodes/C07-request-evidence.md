@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | S34, C06, C04 | C05, C08, C09 | M |
 
-**Owns:** Request and launch evidence in `scheduler/roles.py`, `scheduler/loop.sh`, `scheduler/run-session.sh` and `scheduler/role_runs.py`, the role recording instructions in the node and triage skills and any adopt resolution instructions and their prompt templates, focused fixtures, `scheduler/role-runs-c07.test.sh`, `scheduler/loop-c07.test.sh`, `scheduler/role-runs-c07-evidence.test.sh`, `scheduler/role-runs-c07-gaps.test.sh` and their Makefile entries.
+**Owns:** Request and launch evidence in `scheduler/roles.py`, `scheduler/loop.sh`, `scheduler/run-session.sh` and `scheduler/role_runs.py`, the role recording instructions in the node and triage skills and any adopt resolution instructions and their prompt templates, focused fixtures, `scheduler/role-runs-c07.test.sh`, `scheduler/loop-c07.test.sh`, `scheduler/role-runs-c07-evidence.test.sh`, `scheduler/role-runs-c07-gaps.test.sh`, `scheduler/role-runs-c07-resume.test.sh` and their Makefile entries.
 **Resolves:** #296
 
 ## Purpose
