@@ -337,6 +337,81 @@ def review_holds(snap):
     assert position(req) == ("implementer", 4, 3, "implementer") and req["blocked"] == held, req
 
 
+def legacy_wrapper(snap, command):
+    # The frozen S45 routed start replaces capacity.py with this unguarded wrapper (testdata/S45/slice3-loop.sh).
+    sch = state.parent / "scheduler"
+    sch.mkdir()
+    for script in src.glob("*.py"):
+        (sch / script.name).write_bytes(script.read_bytes())
+    (sch / "capacity.py").rename(sch / "capacity-real.py")
+    (sch / "capacity.py").write_text(
+        "import os\nfrom pathlib import Path\nimport runpy\nimport sys\n\n"
+        'script = Path(__file__).with_name("capacity-real.py")\n'
+        "sys.argv[0] = str(script)\n"
+        'sys.argv[1:1] = ["--now", Path(os.environ["S45_CLOCK"]).read_text().strip()]\n'
+        'runpy.run_path(str(script), run_name="__main__")\n')
+    clock = state.parent / "clock"
+    clock.write_text("%d\n" % time.time())
+    result = subprocess.run([sys.executable, "-IB", str(sch / "router.py"), command, "--help"], capture_output=True,
+                            text=True, timeout=5, env=dict(os.environ, S45_CLOCK=str(clock)))
+    assert result.returncode == 0, (result.returncode, result.stderr.strip()[-120:])
+    assert result.stdout.startswith("usage: router.py " + command), result.stdout[:80]
+
+
+def admission_refusal(snap, case):
+    until = time.time() + 600
+    claim = {"time": time.time(), "reserve": 1.5, "claim_id": "old", "metered": True}
+    entry, reason = {
+        "duplicate": ({"claims": {str(state / "demo/node/A"): claim}}, "session already claimed"),
+        "cooldown": ({"cooldown_until": until}, capacity.cooldown_text(until)),
+        "provider cap": ({"provider_cap_usd": 1}, "provider cap below admission budget"),
+    }[case]
+    context["seed"](meter=entry)
+    before = profiles()
+    result = route(snap)
+    assert not result["target"] and not result["claim_id"], result
+    assert result["rejected"] == {name: reason for name in ("cheap-output", "meter-x")}, result["rejected"]
+    assert profiles() == before, profiles()
+
+
+def event_times(snap, action):
+    with patch("time.time", return_value=time.time() - 3600):
+        rec = route(snap)
+    assert rec["target"], rec
+    for event in ("start", action):
+        earliest = router.utc_text(time.time())
+        assert capacity.target_event(state, rec, event, **({"spent": "2"} if event == "settle" else {}))
+        latest = router.utc_text(time.time())
+        rows = [json.loads(line) for line in (state / "routes.jsonl").read_text().splitlines()]
+        row, = [r for r in rows if r.get("claim_id") == rec["claim_id"] and r.get("event") == event]
+        assert earliest <= str(row.get("time")) <= latest, (event, row.get("time"), earliest)
+
+
+def write_oversized(side):
+    mix = {"input": 3, "output": 1, side: 10 ** 400}
+    (Path.home() / ".config/noodlebot/inference.json").write_text(json.dumps(dict(base, token_mix=mix)))
+
+
+def oversized_report(snap, side):
+    write_oversized(side)
+    result = subprocess.run([sys.executable, "-IB", str(src / "token_mix.py"), "--json"], capture_output=True,
+                            text=True, timeout=5)
+    assert result.returncode == 0 and "Traceback" not in result.stderr, result.stderr.strip()[-120:]
+    data = json.loads(result.stdout)
+    assert data["configured"] is None and data["default"] is False, data["configured"] is None
+    assert [data[k] for k in ("runs", "uncached_input", "cache_writes", "cache_reads", "output")] == [0] * 5
+
+
+def oversized_load(snap, side):
+    write_oversized(side)
+    try:
+        targets.load(Path.home() / ".config/noodlebot/inference.json")
+    except targets.Invalid as e:
+        assert any("token_mix." + side in line for line in e.problems), e.problems
+    else:
+        raise AssertionError("targets.load accepted a token_mix value too large for a finite number")
+
+
 check("AC-1/AC-3 F1 decimal settlement", decimal_charge)
 check("AC-1/AC-3 F2 live foreground pickup", pickup)
 check("AC-1 F3 dispatch adapter restrictions", registry)
@@ -367,5 +442,14 @@ check("AC-2 reviewer failure moves only the reviewer ladder", reviewer_failure)
 for name in ("slice_reviewer", "final_reviewer"):
     check(f"AC-2 {name} difficult keeps the work and is not repeated", difficult_review, name)
 check("AC-2 waiting and refusal in review keep the position", review_holds)
+for command in ("start", "pick"):
+    check(f"AC-1 router.py {command} does not load capacity.py on import", legacy_wrapper, command)
+for case in ("duplicate", "cooldown", "provider cap"):
+    check(f"AC-1 {case} refusal reserves nothing", admission_refusal, case)
+for action in ("release", "settle"):
+    check(f"AC-3 start and {action} rows carry their own event time", event_times, action)
+for side in ("input", "output"):
+    check(f"AC-4 oversized token_mix {side} is unavailable in the report", oversized_report, side)
+    check(f"AC-1 oversized token_mix {side} is rejected by targets.load", oversized_load, side)
 sys.exit(bool(context["fails"]))
 PY
