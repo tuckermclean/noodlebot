@@ -709,6 +709,21 @@ def quota_facts(c):
             "resetsAt": reset, "utilization": used, "window": name, "error": error}
 
 
+def window_states(wins, now):
+    """What the capacity output says of each Codex window without a reading ahead of its reset (T12): expired, with its
+    read age and no percentage, or not reported. With no window at all the reading is missing, which select says."""
+    out = []
+    for key, label in (("five_hour", "five-hour"), ("seven_day", "seven-day")) if wins else ():
+        w = wins.get(key)
+        if w is None:
+            out.append("%s window not reported" % label)
+        elif (number(w.get("resetsAt")) or 0) <= now:
+            observed = number(w.get("observed"))
+            age = "" if observed is None else ", read %ds ago" % max(0, int(now - observed))
+            out.append("%s window expired (reset passed%s)" % (label, age))
+    return out
+
+
 def cooldown_text(until):
     """The refusal of a profile in its cooldown (view's text; pools matches a refusal to its end by it)."""
     return "cooldown until %d" % until
@@ -897,6 +912,8 @@ def select(a, c, writable, state):
             detail = "" if quota["error"] is None else "; refresh %s" % quota["error"]
             unavailable = "; unavailable, it holds nothing" if quota["status"] == "missing" else ""
             say("capacity: %s: Codex quota reading %s%s%s%s" % (name, quota["status"], age, detail, unavailable))
+        for text in window_states(fields["windows"], c.now) if codex else ():
+            say("capacity: %s: %s" % (name, text))
         lacks = lacks_roles(name) if a.kind in ROLE_KINDS else None   # S28: a role-dispatching kind needs roles
         if lacks:
             say("capacity: %s: harness %s lacks roles" % (name, lacks))
@@ -1073,7 +1090,6 @@ def run(a, now, state, fixed_now=None):
     quota_gate = os.environ.get("SCHED_THROTTLE", "1") == "1"
     quota = None
     quota_fd = None
-    quota_locked = False
     if codex_profiles and usage is not None:
         if a.command == "select":
             try:
@@ -1087,7 +1103,6 @@ def run(a, now, state, fixed_now=None):
     if a.command == "select" and codex_profiles and quota_gate and usage is not None:
         try:
             quota_fd = usage.codex_quota_lock(state)
-            quota_locked = True
         except Exception:
             say("capacity: Codex quota lock failed; the committed reading is used")
     fd = lock(state)
@@ -1112,7 +1127,7 @@ def run(a, now, state, fixed_now=None):
             margin7=float(os.environ.get("USAGE_7D_MARGIN", "0.10")),
             pace7=os.environ.get("USAGE_7D_PACE") == "1", budget=bud, budget_err=bud_err,
             quota=quota, quota_gate=quota_gate,
-            quota_context=quota_context, quota_locked=quota_locked, fixed_now=fixed_now,
+            quota_context=quota_context, fixed_now=fixed_now,
             ledger_fd=fd)
         if a.command == "select":
             return select(a, c, writable, state), 0
@@ -1146,8 +1161,7 @@ def ends_of(c, fields):
 
 def reopens_of(c, fields, why):
     """When a refused pool reopens (W08 Contract): the latest end among its refusals, or None when it has none, or when
-    one of them has no end (a balance hold, a budget, the session cap, the credential or the settings, a quota with no
-    reading)."""
+    one of them has no end (a balance hold, a budget, the session cap, the credential or the settings)."""
     ends = ends_of(c, fields)
     if not why or any(r not in ends for r in why):
         return None

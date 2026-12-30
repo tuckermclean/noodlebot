@@ -322,7 +322,9 @@ last until that reset however old its read is; a read older than 120 seconds is 
 holds through its reset. The last normalized reading is shared across selectors and profile aliases: it is reused for 60
 seconds, and refresh attempts are at least 60 seconds apart. Priority passes the existing soft projection and weekly-pace
 holds but cannot pass the five-hour reserve or S27's provider rejection. Other eligible profiles remain available for
-failover. `SCHED_THROTTLE=0` turns off the quota reserve and the soft holds; S27's provider rejection still applies.
+failover. `SCHED_THROTTLE=0` turns off the quota reserve, and the loop's own profile selections then pass the soft
+holds as priority starts do; a routed start without priority, or `capacity.py select` without `--priority`, is still held
+by them. S27's provider rejection still applies.
 
 Usage is kept per profile in `usage.json` (`profiles` entries), so one profile's windows and holds never hold
 another's sessions; the throttle, the pickup run and the daily log read the selected profile's view.
