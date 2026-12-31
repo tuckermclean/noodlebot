@@ -30,8 +30,10 @@ ledger is changed under an exclusive lock (<ledger>.lock). Exit 0 when the fill 
 when it cannot be (the session or the dispatches cannot be read: nothing is changed then). Standard library only.
 
 C07 also records routed role sessions. `launch` persists a unique request launch before route.json is reused; `finish`
-closes that launch with its status and duration. `fill` expands judged requests into one line per launch and includes
-waiting requests and launches that have no judgment. These records use the same locked repository ledger and replay keys.
+closes that launch with its status and duration, and `close` closes only launches still "started" after their session
+(a finish that failed, a runner that was killed); `fill` does so again for a request that is over. `fill` expands judged
+requests into one line per launch and includes waiting requests and launches that have no judgment. These records use the
+same locked repository ledger and replay keys.
 A worktree line belongs to a request of the state folder by the producing launch, unit, node or PR it names (bound); any
 other line stays as it is. A judgment that no launch can take is kept as one line of its own, "status": "unlinked".
 """
@@ -54,6 +56,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROLES = ("tester", "implementer", "reviewer")
 FIGURES = ("model", "models", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd",
            "started", "wall_s")
+STATUSES = ("ended", "failed", "refused", "limit", "error", "cancelled", "violation")   # how a launch can end
 REPO = re.compile(r"[^/\s]+/[^/\s]+")
 
 
@@ -307,6 +310,79 @@ def observed(q):
     return out
 
 
+def record_end(q, row, status, at, logged=True):
+    """Close one launch row: its status, its end at AT (None: not known, the end and duration stay null) and, when the request's
+    log is this launch's (logged), the models and usage the log shows."""
+    if at is not None and row.get("ended") is None:
+        row["ended"] = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    started = row.pop("_started_epoch", None)
+    if at is not None and known(started) and row.get("wall_s") is None:
+        row["wall_s"] = max(0, round(at - started, 3))
+    row["status"] = status
+    usage = {}
+    if logged:
+        row.update(observed(q))
+        usage = usage_evidence(q, row.get("harness"))
+    # the provider's amount is evidence only: it sets no basis and no cost_usd
+    amount = usage.pop("provider_usd", None)
+    if row.get("billing") is None or isinstance(row["billing"], dict):
+        row["billing"] = dict(row.get("billing") or {}, provider_usd=amount)
+    row.update(usage)
+
+
+def close_launches(q, status=None):
+    """Close the launches of a request that are still "started" although their session is over; a closed one is never touched.
+    The launch route.json names gets STATUS, else the outcome routes.json has for it, and stays open with neither (it may
+    still run). Any other one was restarted from: it gets its outcome of routes.json, else "failed", never "ended" by
+    default. The log and session.rc are those of the current route, or of the last one once route.json is gone: another
+    launch keeps its end and usage null."""
+    q = os.path.abspath(q)
+    path = os.path.join(q, "launches.jsonl")
+
+    def still_open(lines):
+        return [e["obj"] for e in lines if e["obj"] and e["obj"].get("status") == "started"]
+
+    if not still_open(read_file(path)[1]):
+        return
+    lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data, lines = read_file(path)
+        try:
+            with open(os.path.join(q, "routes.json"), encoding="utf-8") as f:
+                routes = json.load(f)
+        except (OSError, ValueError, RecursionError):
+            routes = []
+        routes = [r for r in routes if isinstance(r, dict)] if isinstance(routes, list) else []
+        outcomes = {r["launch_id"]: "cancelled" if r.get("outcome") == "stopped" else r.get("outcome")
+                    for r in routes if r.get("launch_id")}
+        named = request_doc(os.path.join(q, "route.json")).get("launch_id")
+        routed = os.path.exists(os.path.join(q, "route.json"))
+        current = named if routed or not routes else routes[-1].get("launch_id")
+        for row in still_open(lines):
+            launch_id = row.get("launch_id")
+            end = outcomes.get(launch_id)
+            if launch_id == named:
+                end = status or end
+                if end is None:
+                    continue
+            at = None
+            if launch_id == current:
+                at = time.time()
+                try:   # the runner's own end, when it wrote one for this launch
+                    wrote = os.stat(os.path.join(q, "session.rc")).st_mtime
+                    if known(row.get("_started_epoch")) and wrote >= row["_started_epoch"]:
+                        at = wrote
+                except OSError:
+                    pass
+            record_end(q, row, end if end in STATUSES else "failed", at, launch_id == current)
+        out = render(lines)
+        if out != data:
+            replace(path, out)
+    finally:
+        os.close(lock)
+
+
 def finish_launch(q, status):
     """Close the latest actual launch once; missing usage stays null and never gets estimated here."""
     path = os.path.join(os.path.abspath(q), "launches.jsonl")
@@ -330,20 +406,7 @@ def finish_launch(q, status):
                     break
         if found is None:
             return
-        now = time.time()
-        if found.get("ended") is None:
-            found["ended"] = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        started = found.pop("_started_epoch", None)
-        if isinstance(started, (int, float)) and not isinstance(started, bool) and found.get("wall_s") is None:
-            found["wall_s"] = max(0, round(now - started, 3))
-        found["status"] = status
-        found.update(observed(q))
-        usage = usage_evidence(q, found.get("harness"))
-        # the provider's amount is evidence only: it sets no basis and no cost_usd
-        amount = usage.pop("provider_usd", None)
-        if found.get("billing") is None or isinstance(found["billing"], dict):
-            found["billing"] = dict(found.get("billing") or {}, provider_usd=amount)
-        found.update(usage)
+        record_end(q, found, status, time.time())
         out = render(lines)
         if out != data:
             replace(path, out)
@@ -481,6 +544,13 @@ def fill_role_evidence(worktree, state_dir, repo):
     if session is None:
         return
     unit_kind, unit_key = os.path.abspath(state_dir).split(os.sep)[-2:]
+    for q in sorted(glob.glob(os.path.join(glob.escape(state_dir), "roles", "*"))):
+        # a request that is over, or waits for its next route, has no session: a launch left open is closed from its records
+        if os.path.exists(os.path.join(q, "result.json")) or not os.path.exists(os.path.join(q, "route.json")):
+            try:
+                close_launches(q)
+            except OSError as e:
+                sys.stderr.write("role_runs.py: %s: its open launch is left as it is: %s\n" % (q, e))
     launches = launch_rows(state_dir)
     requests = role_requests(state_dir)
     for request, status, result in requests:
@@ -883,8 +953,10 @@ def main(argv):
     lp.add_argument("--unit-key", default="")
     ep = sub.add_parser("finish", help="finish a routed role request launch")
     ep.add_argument("request_dir")
-    ep.add_argument("--status", choices=("ended", "failed", "refused", "limit", "error", "cancelled", "violation"),
-                     default="ended")
+    ep.add_argument("--status", choices=STATUSES, default="ended")
+    cp = sub.add_parser("close", help="close a role request's launches that are still open after their session")
+    cp.add_argument("request_dir")
+    cp.add_argument("--status", choices=STATUSES, help="how the launch that route.json names ended")
     a = ap.parse_args(argv)
     if a.op == "fill" and not REPO.fullmatch(a.repo):
         ap.error("--repo takes owner/name")
@@ -893,6 +965,8 @@ def main(argv):
             fill(a.worktree, a.state_dir, a.repo)
         elif a.op == "launch":
             launch_request(a.request_dir, a.repo, a.unit_kind, a.unit_key)
+        elif a.op == "close":
+            close_launches(a.request_dir, a.status)
         else:
             finish_launch(a.request_dir, a.status)
     except Fail as e:

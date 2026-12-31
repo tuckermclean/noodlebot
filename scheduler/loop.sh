@@ -2553,7 +2553,7 @@ for k, h in (v.items() if isinstance(v, dict) else []):
 # not pick"), so a check that does not finish (a timeout, a crash) launches nothing from it either.
 # Returns 0 when the session started.
 role_serve() {
-	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 ck=0 ckt name pool model effort l text
+	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 ck=0 ckt name pool model effort l text billed
 	local -a pa=() ex=() rl=()
 	IFS=$'\t' read -r n role rung guard <<<"$(python3 -I -c 'import json, sys
 r = json.load(open(sys.argv[1]))
@@ -2599,7 +2599,15 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 		role_wait "$q" "$(task_name "$d")" "$n" "pool $pool refuses the claim: ${cap_why:-no profile}"
 		return 1
 	fi
-	if ! { printf '%s\n' "$rt_out" >"$q/route.json.tmp" && mv -f "$q/route.json.tmp" "$q/route.json" && printf '%s\n' "$pool" >"$q/profile"; } 2>/dev/null; then
+	role_close "$q"   # before the next route and its fresh log replace what an earlier launch left
+	# C07: the picked catalog entry's own words are the launch's billing basis: "subscription" is recorded, anything else (a price, an entry that is
+	# not found or cannot be read) leaves the basis unknown. It is evidence only: no price, claim or limit reads it.
+	billed=$(timeout 10 python3 -I -c 'import json, sys
+r = json.loads(sys.argv[1])
+found = [m for m in json.load(open(sys.argv[2], encoding="utf-8"))["models"] if m["name"] == r["name"]]
+if len(found) == 1 and all(found[0][k] == r[k] for k in ("pool", "model")) and found[0]["cost"] == "subscription":
+    print(json.dumps(dict(r, billing={"basis": "subscription"})))' "$rt_out" "$HOME/.config/noodlebot/catalog.json" 2>/dev/null) || billed=''
+	if ! { printf '%s\n' "${billed:-$rt_out}" >"$q/route.json.tmp" && mv -f "$q/route.json.tmp" "$q/route.json" && printf '%s\n' "$pool" >"$q/profile"; } 2>/dev/null; then
 		rm -f "$q/route.json.tmp" "$q/route.json"; cap_release "$q" "$pool"
 		role_wait "$q" "$(task_name "$d")" "$n" "the route cannot be recorded in its folder"
 		return 1
@@ -2725,11 +2733,19 @@ role_publish_notes() {
 	python3 -I "$here/role_check.py" publish-notes --worktree "$2" --dir "$1" ||
 		{ say "${saw:+$saw; }$(task_name "${1%/roles/*}"): role request ${1##*/}: orchestrator notes could not be published"; return 1; }
 }
+# role_close <request dir> [<status>]: C07: a launch still recorded as started although its session is over (its finish failed, or the runner was killed or
+# refused to start) is closed: the one route.json names with the status, an earlier one with its outcome of routes.json. A launch that has an end is never
+# touched. A failure is one status line; the fill tries again once the request is over.
+role_close() {
+	grep -q '"status":"started"' "$1/launches.jsonl" 2>/dev/null || return 0
+	python3 -I "$here/role_runs.py" close "$1" ${2:+--status "$2"} >/dev/null 2>&1 ||
+		say "${saw:+$saw; }$(task_name "${1%/roles/*}"): role request ${1##*/}: its open launch could not be closed"
+}
 # role_handoff <request dir> <worktree> [<outcome> <route outcome> <reason>]: publish, then write the terminal result.
 # Keep the checked outcome before the first write. A failed publication or result write retries from the sealed
 # notes at the next tick, without judging a partial publication as role output.
 role_handoff() {
-	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g
+	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g st
 	local -a pending
 	if [ -n "$outcome" ]; then
 		role_pending[$q]=$outcome$'\n'$ro$'\n'$why
@@ -2737,6 +2753,9 @@ role_handoff() {
 		mapfile -t pending <<<"${role_pending[$q]}"
 		outcome=${pending[0]} ro=${pending[1]} why=${pending[2]}
 	fi
+	st=$ro
+	if [ "$ro" = stopped ]; then st=cancelled; elif [ -n "$ro" ] && [ -n "$why" ]; then st=violation; fi
+	role_close "$q" "$st"
 	role_publish_notes "$q" "$wt" || return 1
 	if ! role_finish "$q" "$outcome" "$ro" "$why"; then
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is tried again at the next tick"
