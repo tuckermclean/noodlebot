@@ -149,12 +149,21 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
     `${g.kind === 'changed' ? `changes ${Object.keys(g.fields || {}).map(e).join(', ')}` : 'removes it'} ` +
     `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
 
+  // the details panel of the selected node (a finished one with the history off: its links marked), or of a spec PR's
+  // added node named by ?node=. Drawn with or without the diagram, so a selection keeps its panel whatever the filters do.
+  const ghostPanel = (g) => `<aside data-panel="${e(g.id)}"><h2>${e(g.id)} ${e(g.name)}</h2>` +
+    `<p data-field="summary">${e(g.summary)}</p><p data-field="track">${e(g.track)}</p>` +
+    `<p data-ghost-note="added">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ${e('adds it')}</p></aside>`;
+  const fin = unfinished ? (id) => finished.has(id) : null;
+  const det = sel ? panel(repo, r, by.get(sel), view, tagsOf.get(sel) || [], fin) : (ghostSel ? ghostPanel(ghostSel) : '');
+
   // nothing to draw (no ghost box either): no node at all, or every node finished with the history off
   const allFinished = nodes.length > 0 && nodes.every((n) => finished.has(n.id));
   if (page && !visible.length && !added.length && (!nodes.length || (unfinished && allFinished))) {
     const msg = nodes.length ? `<p class="note" data-note="all-finished">No work remains in ${e(repo)}: every node is finished.</p>`
       : `<p class="note" data-note="no-nodes">${e(repo)} has no nodes yet.</p>`;
-    return note + root(head(`${historyLine}${msg}${changesList}`));
+    const filterLinks = nodes.length ? filters(repo, nodes, view) : ''; // a repository with no nodes has nothing to filter
+    return note + root(`${head(`${historyLine}${filterLinks}${msg}${changesList}`)}${det}`);
   }
 
   // the layout: with the history off, the unfinished nodes alone, and their deps on finished ones dropped (no edge, no column)
@@ -244,10 +253,5 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
 
   const bands = L.bands.map((b) => `<text class="band-label" x="2" y="${b.y + 10}">${e(b.track)}</text>`).join('');
   const svg = `<div class="explorer-scroll"><svg viewBox="0 0 ${W} ${Math.max(drawnH, 1)}" width="${W}" height="${Math.max(drawnH, 1)}" role="img" aria-label="node graph">${bands}${edges.join('')}${boxes.join('')}</svg></div>`;
-  const ghostPanel = (g) => `<aside data-panel="${e(g.id)}"><h2>${e(g.id)} ${e(g.name)}</h2>` +
-    `<p data-field="summary">${e(g.summary)}</p><p data-field="track">${e(g.track)}</p>` +
-    `<p data-ghost-note="added">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ${e('adds it')}</p></aside>`;
-  const fin = unfinished ? (id) => finished.has(id) : null;
-  const det = sel ? panel(repo, r, by.get(sel), view, tagsOf.get(sel) || [], fin) : (ghostSel ? ghostPanel(ghostSel) : '');
   return note + root(`${head(`${historyLine}${filters(repo, nodes, view)}${legend(nodes)}${changesList}`)}${svg}${det}`);
 }
