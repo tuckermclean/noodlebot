@@ -614,7 +614,7 @@ which files of `roles/<n>/` show it.
 | Running | `running` | `status`, `route.json`, `session.pid` |
 | Ended with no route (never launched) | the result: `outcome` `stopped`, its `routes` empty or only `refused`, `limit` or `error` | `result.json` |
 | A startup failure | the result: `outcome` `failed`, its route `failed` too | `session.stderr` holds the shell's error (`Argument list too long`, issue #506); `session.jsonl` has no harness output |
-| Launched with no verdict | the result: `outcome` `ended`, or `failed` when the session's exit code is not 0; its route; an empty `report` | `session.jsonl` holds the harness's output; no report in `result.json` |
+| Launched with no verdict | the result: `outcome` `ended`, or `failed` when the session's exit code is not 0, or `stopped` when the unit's session ends while the review runs; its route; an empty `report` | `session.jsonl` holds the harness's output; no report in `result.json` |
 | Not established | the result, with its route | `route.json`; no report, and neither the startup failure's error nor the harness's output |
 
 Other waits the loop gives (an unreadable `request.json`, a pick it cannot read, a pool that refuses the claim, a route

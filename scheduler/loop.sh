@@ -298,7 +298,7 @@
 # route.json and profile are the pick and run-session.sh starts the role session in the unit's worktree as SCHED_PROFILE only: no start, no
 # queue turn, no SCHED_MAX slot. The status says running; one status line names the unit, the request, the model and the pool. No model can
 # take it (router.py exit 1): the status says "waiting: no model can take it: <reasons>" and one status line per change of the reasons.
-# S61: before the pick, the request's rung is checked against the ladder of the policy the pick reads (the unit's copy, else the owner's file). A rung
+# S61: before the pick, the request's rung is checked against the ladder of the policy the pick reads (the unit's models.json entry, else the owner's file). A rung
 # that does not exist (roles.py check exit 3) waits with "waiting: <role> rung <k> does not exist: its ladder has <n> rungs, so this request can never
 # start"; an unavailable policy (exit 4) with "waiting: the policy is unavailable: <reason>"; each is one status line per change. Such a request gets no
 # pick, claim or route, and the loop neither ends, edits nor moves it. Another router failure keeps "waiting: the router could not pick (exit <n>)".
@@ -2542,11 +2542,15 @@ for k, h in (v.items() if isinstance(v, dict) else []):
 # under its --unit, the unit's ID, which is no folder: that claim is released and the pool is claimed again under the request folder, the role
 # session's own key (capacity.py counts it while its session.pid runs). A pick is route.json and profile (its pool), and run-session.sh starts the
 # role session in the unit's worktree with SCHED_PROFILE only: no SCHED_MODEL_ROLE, so no policy copy (the backend takes the model from route.json
-# and the agent from request.json). The pick reads the unit's policy copy when it has one, and excludes the models the request was refused on at its
-# rung (its refused file, "<rung> <name>" lines, which router.py refused writes at a sideways restart) and the models held by a refusal (held_models).
+# and the agent from request.json). The pick reads the unit's policy copy when the unit has an entry of that name, and excludes the models the request was
+# refused on at its rung (its refused file, "<rung> <name>" lines, which router.py refused writes at a sideways restart) and the models held by a refusal
+# (held_models).
 # S61: before the pick, the request's rung is checked against the ladder of that same policy (roles.py check, one python run): exit 3 (no such rung) and
 # exit 4 (the policy is unavailable) wait with the check's line and nothing else (no pick, claim or route; the request folder is left as written); any
-# other exit goes on to the pick.
+# other exit goes on to the pick. The unit's entry is the policy whatever its kind: a folder, a FIFO or a dangling symlink is unavailable (exit 4), and the
+# owner's policy is read only when the unit has no entry. Neither the check nor the pick blocks on such an entry: the check stats a file before it opens
+# it, and the pick refuses a FIFO or device before it opens it and cannot open a folder or a dangling link (models.read_policy: exit 2, "the router could
+# not pick"), so a check that does not finish (a timeout, a crash) launches nothing from it either.
 # Returns 0 when the session started.
 role_serve() {
 	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 ck=0 ckt name pool model effort l text
@@ -2556,9 +2560,12 @@ r = json.load(open(sys.argv[1]))
 print("\t".join(str(r[k]) for k in ("id", "role", "rung", "guard")))' "$q/request.json" 2>/dev/null)"
 	[ -n "$role" ] && [[ $rung =~ ^[0-9]+$ ]] && [ "$rung" -ge 1 ] && [[ $guard =~ ^(tester|implementer|reviewer)$ ]] ||
 		{ role_wait "$q" "$(task_name "$d")" "${n:-${q##*/}}" "its request.json is unreadable or has no valid role, rung and guard role"; return 1; }
-	pol=$d/models.json; [ -f "$pol" ] || pol=$HOME/.config/noodlebot/models.json
+	# S61: the unit's entry is the policy when there is one, of any kind: -e, or -L for a dangling symlink (-e follows a link). A folder, a FIFO or a
+	# dangling symlink there is unavailable (the check exits 4); the owner's policy is read only when the unit has no entry at all.
+	pol=$d/models.json; [ -e "$pol" ] || [ -L "$pol" ] || pol=$HOME/.config/noodlebot/models.json
 	# S61: the rung against the ladder of that policy: roles.py check exits 0 when the rung exists, 3 when it does not, 4 when the policy is unavailable.
-	# 3 and 4 wait with the check's line; any other exit (also a check that does not run) goes on to the pick, whose failure keeps its own reason.
+	# 3 and 4 wait with the check's line; any other exit (also a check that does not run) goes on to the pick, which refuses a FIFO or device before it opens
+	# it and cannot open a folder or a dangling link, so such an entry blocks nothing and launches nothing (the pick exits 2: the router's reason waits).
 	ck=0; ckt=$(timeout 10 python3 -I "$here/roles.py" check --role "$role" --rung "$rung" --policy "$pol" 2>/dev/null) || ck=$?
 	case $ck in 3 | 4) role_wait "$q" "$(task_name "$d")" "$n" "$ckt"; return 1 ;; esac
 	[ -z "$cap_order" ] || [ "$implicit_codex" = 1 ] || pa=(--pools "$cap_order")
