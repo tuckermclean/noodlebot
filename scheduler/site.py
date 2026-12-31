@@ -4,7 +4,9 @@
   site.py build --data-root DIR --repos FILE --out DIR [--throttle LINE] [--now EPOCH]
 
 Writes to --out (replacing its contents), as sorted-key JSON without spaces:
-  repo.<owner>.<name>.json  one per listed repository whose state/<name>/visibility holds "public"
+  repo.<owner>.<name>.json  one per listed repository whose state/<name>/visibility holds "public": each node has issue
+                            (its recorded home issue, else the first #N on its spec's Resolves line, else null) and the
+                            file has groups (the graph's groups block, W15: names filtered and cut, published IDs only)
   throttle.json             the plan's windows, the throttle line, the five-hour history
   activity.json             the last 100 status-log events, the triage issues, the deploy record
   stats.json                the public repositories' role-run counters per local day, the last 90 days (W07); only
@@ -253,13 +255,19 @@ def git_show(clone, spec):
     return r.stdout if r.returncode == 0 else None
 
 
-def graph_nodes(src):
+def graph_doc(src):
+    """The graph's mapping, parsed from src; {} when it is unreadable or no mapping (a bad graph is an empty one)."""
     try:
-        nodes = yaml.safe_load(src)["nodes"]
+        g = yaml.safe_load(src)
     except Exception:  # noqa: BLE001 - a bad graph is an empty one
-        return []
+        return {}
+    return g if isinstance(g, dict) else {}
+
+
+def graph_nodes(g):
+    """The nodes of a graph mapping (graph_doc): those with an ID and a name that are strings."""
     out = []
-    for n in nodes or []:
+    for n in g.get("nodes") or []:
         if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("name"), str):
             deps = n.get("deps") or []
             out.append({"id": n["id"], "name": n["name"], "track": str(n.get("track", "")),
@@ -280,7 +288,8 @@ def rows(path):
 
 
 def spec_of(clone, n):
-    """(size, criteria) of the node's spec on origin/main, or None when it has none."""
+    """(size, criteria, issue) of the node's spec on origin/main, or None when it has none. issue is the number of the
+    first #N on its first **Resolves:** line (scope.py's home issue), or None."""
     src = git_show(clone, "origin/main:nodes/%s-%s.md" % (n["id"], n["name"]))
     if src is None:
         return None
@@ -297,7 +306,13 @@ def spec_of(clone, n):
         m = pat.match(l)
         if m:
             crit.append({"id": text(m.group(1)), "text": cut(text(m.group(2).strip()), 600)})
-    return size, crit
+    issue = None
+    for l in lines:
+        if l.startswith("**Resolves:**"):
+            m = re.search(r"#([0-9]+)", l)
+            issue = issue_number(m.group(1)) if m else None
+            break
+    return size, crit, issue
 
 
 def ready_ids(state, nodes, merged_ids, open_ids):
@@ -380,11 +395,73 @@ def merge_state(state, num, head, mergeable, rec, node=None):
     return False, cut(text("; ".join(why)), 300)
 
 
+def issue_number(s):
+    """s as an issue number when it is ASCII digits, at most 18 of them (so int() cannot fail); else None."""
+    return int(s) if re.fullmatch(r"[0-9]{1,18}", s) else None
+
+
+def recorded_issue(d):
+    """The home issue recorded in a node folder d (state/<name>/node/<ID>): the first token of its issue file as an issue
+    number, else None (no folder, no readable file, no number). The question's url reads it the same way."""
+    if not d:
+        return None
+    tok = (read(os.path.join(d, "issue"), 200) or "").split()
+    return issue_number(tok[0]) if tok else None
+
+
+def group_name(v):
+    """A group's or subsystem's name as published: text(), then cut to 80. None when v is not a non-blank string, or is
+    blank once filtered."""
+    if not isinstance(v, str) or not v.strip():
+        return None
+    s = cut(text(v), 80)
+    return s if s.strip() else None
+
+
+def published_groups(g, ids):
+    """The groups block of the graph mapping g as the repository file publishes it (W15, change 3): the systems in order,
+    each with its subsystems in order, names through group_name, and nodes as text(ID) for the IDs in ids (the published
+    nodes), each ID in its first subsystem only. Left out: an entry that is not a mapping or has no name; a system whose
+    name repeats an earlier entry's (as check-regime counts them); a subsystem whose name repeats an earlier one of its
+    system; a system whose subsystems, or a subsystem whose nodes, is not a list; an ID that is not a string, not in ids
+    or already placed. A left-out entry places no ID. [] without a list."""
+    block = g.get("groups")
+    out, placed, systems = [], set(), set()
+    for sy in block if isinstance(block, list) else []:
+        raw = sy.get("system") if isinstance(sy, dict) else None
+        name = group_name(raw)
+        if name is None or raw in systems:
+            continue
+        systems.add(raw)
+        subs = sy.get("subsystems")
+        if not isinstance(subs, list):
+            continue
+        pub, names = [], set()
+        for sb in subs:
+            braw = sb.get("name") if isinstance(sb, dict) else None
+            sub_name = group_name(braw)
+            if sub_name is None or braw in names:
+                continue
+            names.add(braw)
+            nodes = sb.get("nodes")
+            if not isinstance(nodes, list):
+                continue
+            keep = []
+            for i in nodes:
+                if isinstance(i, str) and i in ids and i not in placed:
+                    placed.add(i)
+                    keep.append(text(i))
+            pub.append({"name": sub_name, "nodes": keep})
+        out.append({"system": name, "subsystems": pub})
+    return out
+
+
 def repo_file(root, repo, running, hold, home):
     owner, name = repo.split("/")
     state = os.path.join(root, "state", name)
     clone = os.path.join(root, "repos", name)
-    nodes = graph_nodes(read(os.path.join(state, "graph.yaml")) or "")
+    graph = graph_doc(read(os.path.join(state, "graph.yaml")) or "")
+    nodes = graph_nodes(graph)
     merged_rows = [(r[0], r[1]) for r in rows(os.path.join(state, "merged-prs.tsv")) if len(r) >= 2 and r[0].isdigit()]
     open_rows = [r for r in rows(os.path.join(state, "open-prs.tsv")) if len(r) >= 5 and r[0].isdigit()]
     subjects = (read(os.path.join(state, "subjects.txt")) or "").splitlines()
@@ -417,11 +494,14 @@ def repo_file(root, repo, running, hold, home):
         o = {"id": text(i), "name": text(n["name"]), "track": text(n["track"]), "deps": [text(x) for x in n["deps"]],
              "unlocks": [text(m["id"]) for m in nodes if i in m["deps"]], "summary": cut(text(n["summary"]), 300),
              "size": None, "has_spec": False, "criteria": [], "starts": 0, "state": "waiting", "pr": None,
-             "started": None, "text": None, "url": None, "mergeable": None, "merge_ready": None, "merge_why": None,
-             "waiting_for": []}
+             "issue": None, "started": None, "text": None, "url": None, "mergeable": None, "merge_ready": None,
+             "merge_why": None, "waiting_for": []}
         sp = spec_of(clone, n) if SAFE.match(i) else None
         if sp is not None:
-            o["has_spec"], (o["size"], o["criteria"]) = True, sp
+            o["has_spec"], (o["size"], o["criteria"], o["issue"]) = True, sp
+        record = recorded_issue(d)
+        if record is not None:   # the recorded home issue comes before the spec's Resolves number
+            o["issue"] = record
         s = read(os.path.join(d, "starts"), 32) if d else None
         if s and s.strip().isdigit():
             o["starts"] = int(s.strip())
@@ -448,8 +528,9 @@ def repo_file(root, repo, running, hold, home):
             o["state"], o["text"] = "failed", first_line(os.path.join(d, "FAILED"))
         elif has("QUESTION.md") and not has("ANSWER.md"):
             o["state"], o["text"] = "question", first_line(os.path.join(d, "QUESTION.md"))
-            home_issue = (read(os.path.join(d, "issue"), 200) or "").split()
-            num = int(home_issue[0]) if home_issue and home_issue[0].isdigit() else status_issue
+            num = recorded_issue(d)
+            if num is None:
+                num = status_issue
             if num is not None:
                 o["url"] = forge.web_url(repo, "issue", num)
         elif has("QUESTION.md"):
@@ -471,7 +552,8 @@ def repo_file(root, repo, running, hold, home):
     open_prs = [{"number": int(r[0]), "branch": cut(text(r[1]), 300), "mergeable": cut(text(r[4]), 60), "bot": r[3] == "true"}
                 for r in open_rows]
     spec_prs = []
-    base = {n["id"]: n for n in graph_nodes(git_show(clone, "origin/main:docs/graph.yaml") or "")} or {n["id"]: n for n in nodes}
+    main_doc = graph_doc(git_show(clone, "origin/main:docs/graph.yaml") or "")
+    base = {n["id"]: n for n in graph_nodes(main_doc)} or {n["id"]: n for n in nodes}
     for r in open_rows:
         if not r[1].startswith("spec/"):
             continue
@@ -479,7 +561,7 @@ def repo_file(root, repo, running, hold, home):
         if raw is None:
             spec_prs.append({"number": int(r[0]), "branch": cut(text(r[1]), 300), "added": [], "changed": [], "removed": []})
             continue
-        new = graph_nodes(raw)
+        new = graph_nodes(graph_doc(raw))
         ids = {n["id"] for n in new}
         added = [entry(n) for n in new if n["id"] not in base]
         changed = []
@@ -494,8 +576,9 @@ def repo_file(root, repo, running, hold, home):
         spec_prs.append({"number": int(r[0]), "branch": cut(text(r[1]), 300), "added": added, "changed": changed,
                          "removed": [text(i) for i in base if i not in ids]})
     stop = os.path.exists(os.path.join(home, "STOP")) or os.path.exists(os.path.join(home, "STOP-" + name))
+    groups = published_groups(graph, {n["id"] for n in nodes})
     return {"repo": repo, "name": name, "running": running, "stop": stop, "nodes": out_nodes,
-            "open_prs": open_prs, "spec_prs": spec_prs}
+            "open_prs": open_prs, "spec_prs": spec_prs, "groups": groups}
 
 
 # ---- the throttle file
