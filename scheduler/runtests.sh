@@ -25,11 +25,23 @@
 # (p - 1) mod n = k - 1, and prints "SHARD k/n: <m> of <N> files" first; CI runs the shards as separate jobs.
 # The value is read as decimal (1/010 is 1/10) and removed from the environment of the files. A
 # malformed value is one line on stderr and exit 2, with no file run. Unset or empty: every file.
+# SCHED_TEST_SLOT=<path> (D40-AC-1 to D40-AC-5): a run of at least SCHED_TEST_SLOT_FILES files (default 50, also when that
+# is not a positive whole number; counted after TEST_SHARD) holds an exclusive flock on the file from before its first
+# file until the run ends, so that the large runs of every session on the machine take turns. The file is opened for
+# reading and created only when it is missing; nothing is read from or written into it. A run that finds it held prints
+# "SLOT waiting <path>", waits in the same process and then prints "SLOT taken after <s>s"; TOTAL and the budgets leave
+# the wait out. A path that cannot be opened or created, or is not a regular file (a FIFO would block the open), prints
+# "SLOT unavailable <path>" and the run goes on without it. Both settings are removed from the files' environment, and
+# the lock is the kernel's: it ends with the run, however the run ends.
 set -u
 jobs=${TEST_JOBS:-$(expr 2 \* "$(nproc 2>/dev/null || echo 1)")}
 fbudget=${TEST_FILE_BUDGET:-30}
 tbudget=${TEST_BUDGET:-180}
 enforce=${TEST_BUDGET_ENFORCE:-0}
+slot=${SCHED_TEST_SLOT-}
+slotn=${SCHED_TEST_SLOT_FILES-}
+case $slotn in '' | *[!0-9]*) slotn=50 ;; esac # not a whole number: 50 (D40-AC-1)
+unset SCHED_TEST_SLOT SCHED_TEST_SLOT_FILES
 [ "$jobs" -ge 1 ] 2>/dev/null || jobs=1
 shard_bad() { echo "runtests.sh: TEST_SHARD '$TEST_SHARD' is not k/n with 1 <= k <= n" >&2; exit 2; }
 if [ -n "${TEST_SHARD:-}" ]; then
@@ -115,9 +127,32 @@ now() { date +%s.%N; }
 # over <seconds> <budget>: true when seconds > budget
 over() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
 elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'; }
+# large <count>: true when a run of <count> files takes the slot (D40-AC-1): at least SCHED_TEST_SLOT_FILES files
+large() { awk -v n="$1" -v t="$slotn" 'BEGIN { if (t + 0 < 1) t = 50; exit !(n + 0 >= t + 0) }'; }
+# take_slot: opens the slot on fd 9 and takes its lock; true when the run holds it (D40-AC-2, -3 and -5). A slot that is
+# not a regular file is never opened, since a FIFO would block the open. A held slot is waited for by a flock in the
+# background, so that the traps run while the run waits; that flock carries a mark, so that the watcher stops it when the
+# runner is killed.
+take_slot() {
+	[ ! -e "$slot" ] || [ -f "$slot" ] || return 1
+	[ -e "$slot" ] || { command : >>"$slot"; } 2>/dev/null || return 1
+	{ command exec 9<"$slot"; } 2>/dev/null || return 1
+	flock -n -x 9 && return 0
+	echo "SLOT waiting $slot"
+	w0=$(now)
+	env "NBRT_$$=slot" flock -x 9 &
+	fp=$!
+	if wait "$fp"; then
+		echo "SLOT taken after $(elapsed "$w0" "$(now)")s"
+		return 0
+	fi
+	exec 9>&-
+	return 1
+}
 
 # One worker per file; it records its output, status and times, and last of all the .done marker.
 work() {
+	exec 9>&- # the slot's lock stays with the runner (D40-AC-3): no test file, nor anything it starts, inherits it
 	case $(basename "$2") in loop.test.sh) sh=bash ;; *) sh=sh ;; esac
 	s=$(now)
 	env -u NB_TEST_SHELL "NBRT_$$=$1" setsid -w sh -c 'echo $$ >"$0"; exec "$@"' "$tmp/$1.pg" "$sh" "$2" >"$tmp/$1.out" 2>&1 </dev/null
@@ -147,7 +182,7 @@ work() {
 			[ -z "$p" ] || kill -s KILL $p 2>/dev/null
 		fi
 		case $t in /?*) [ ! -d "$t" ] || rm -rf "$t" ;; esac
-	' watch "$$" "$tmp" </dev/null >/dev/null 2>&1 &
+	' watch "$$" "$tmp" 9>&- </dev/null >/dev/null 2>&1 &
 )
 
 # The top-folder check (D36-AC-1): $watched lists, one per line, .git and the files Git tracks directly in the top folder
@@ -179,6 +214,10 @@ EOF
 }
 
 n=$#
+# A large run takes the slot before its first file (D40-AC-2): TOTAL and the budgets start after the wait for it.
+if [ -n "$slot" ] && large "$n"; then
+	take_slot || echo "SLOT unavailable $slot"
+fi
 start=$(now)
 failed=0
 slow=0
@@ -216,6 +255,7 @@ while [ "$shown" -lt "$n" ]; do
 	[ "$progressed" = 1 ] || sleep 0.1
 done
 wait
+exec 9>&- # the slot, if this run held it, ends with its files (D40-AC-3)
 total=$(elapsed "$start" "$(now)")
 if over "$total" "$tbudget"; then echo "SLOW: total took ${total}s, budget ${tbudget}s"; slow=1; fi
 echo "TOTAL $total"
