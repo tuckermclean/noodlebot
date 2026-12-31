@@ -17,6 +17,13 @@ s23new se
 s32pools se
 s32catalog se
 s32policy se
+s23profile se poolgamma AUTH=oauth
+python3 -B -I -c 'import json, sys
+p, c = (json.load(open(f)) for f in sys.argv[1:])
+p["final_reviewer"] = {"ladder": [{"tiers": [2, 2], "effort": "high"}]}
+c["models"].append({"name": "cat-gamma", "pool": "poolgamma", "model": "fake-id-gamma", "efforts": ["high"], "tier": 2, "cost": "subscription"})
+for f, v in zip(sys.argv[1:], (p, c)):
+    json.dump(v, open(f, "w"))' "$S23/se/home/.config/noodlebot/models.json" "$S23/se/home/.config/noodlebot/catalog.json"
 s33todo se "tester 1 noodlebot-tester"
 s23loop se SCHED_PROFILES=poolalpha,poolbeta SCHED_MAX=1
 pid=$s23pid
@@ -34,7 +41,7 @@ if [[ $wt == "$tmp"/* ]]; then
     mkdir -p "$folder"
     echo '{"kind":"run","node":"A01","slice":1,"attempt":1,"role":"tester","request_id":1,"outcome":"red_ok"}' > "$folder/role-runs.jsonl"
 fi
-s33todo se "implementer 1 noodlebot-implementer" "tester 2 noodlebot-tester"
+s33todo se "implementer 1 noodlebot-implementer" "final_reviewer 1 noodlebot-reviewer"
 s23okw se "C07-AC-3 running before cancellation" 20 s23called se 4
 s23okw se "C07-AC-3 waiting before shutdown" 10 grep -q '^waiting:' "$unit/roles/3/status"
 s33end_node se

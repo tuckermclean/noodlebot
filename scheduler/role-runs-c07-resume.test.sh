@@ -302,6 +302,7 @@ def failed_start(tag, mode):
         (here/"run-session.sh").chmod(mode)
     unit = Unit("serve-" + tag.replace(" ", "-"))
     number, q = unit.request()
+    (unit.state/"models.json").write_text('{"version":2,"slice_reviewer":{"ladder":[{}]}}')
     (q/"route.json").unlink()
     script = """
 here='%s' repo='%s' cap_order='' implicit_codex=0 units='' version=t saw=''

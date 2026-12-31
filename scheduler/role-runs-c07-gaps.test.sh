@@ -164,6 +164,7 @@ for entry in src.iterdir():
 def serve(size):
     unit = Unit("serve-%d" % size)
     number, q = unit.request()
+    (unit.state/"models.json").write_text('{"version":2,"slice_reviewer":{"ladder":[{}]}}')
     (q/"route.json").unlink()
     (q/"prompt.md").write_text("a" * size)
     script = """

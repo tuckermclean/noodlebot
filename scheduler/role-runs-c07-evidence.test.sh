@@ -231,6 +231,7 @@ for entry in src.iterdir():
 def serve(fresh_rc):
     unit = Unit("serve-%d" % fresh_rc)
     number, q = unit.request()
+    (unit.state/"models.json").write_text('{"version":2,"slice_reviewer":{"ladder":[{}]}}')
     (q/"route.json").unlink()
     script = """
 here='%s' repo='%s' cap_order='' implicit_codex=0 units='' version=t saw=''
