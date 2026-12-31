@@ -3,7 +3,7 @@
 // repository name and numbers, never taken from the data as they are.
 import { escapeHtml } from '../views.js';
 import { layout } from './layout.js';
-import { upstream, downstream, readyNext, longestChain, ghosts } from './graph.js';
+import { upstream, downstream, readyNext, longestChain, ghosts, DONE } from './graph.js';
 
 const e = escapeHtml;
 const BOX_W = 160;
@@ -20,12 +20,13 @@ const colour = stateVar;
 const ghUrl = (repo, kind, n) => `https://github.com/${repo}/${kind}/${n}`;
 const num = (n) => Number(n) || 0;
 
-// ---- the URL state: #/repo/<owner>/<name>?node=<ID>&track=<list>&state=<list>
+// ---- the URL state: #/repo/<owner>/<name>?node=<ID>&track=<list>&state=<list>&done=1 (done=1: the finished nodes shown)
 export function buildHash(repo, view = {}) {
   const q = [];
   if (view.node) q.push(`node=${encodeURIComponent(view.node)}`);
   if (view.tracks) q.push(`track=${view.tracks.map(encodeURIComponent).join(',')}`);
   if (view.states) q.push(`state=${view.states.map(encodeURIComponent).join(',')}`);
+  if (view.done) q.push('done=1');
   return `#/repo/${repo}${q.length ? `?${q.join('&')}` : ''}`;
 }
 
@@ -44,6 +45,7 @@ export function parseViewState(hash) {
     if (k === 'node') out.node = v === '' ? null : decode(v);
     else if (k === 'track') out.tracks = list();
     else if (k === 'state') out.states = list();
+    else if (k === 'done' && v === '1') out.done = true;
   }
   return out;
 }
@@ -74,8 +76,12 @@ function filters(repo, nodes, view) {
   return `<p class="filters">${toggles('track', tracks, 'tracks', view.tracks)} ${toggles('state', states, 'states', view.states)}</p>`;
 }
 
-function panel(repo, r, n, view, tags = []) {
-  const sel = (id) => `<a href="${e(buildHash(repo, { ...view, node: id }))}">${e(id)}</a>`;
+// fin (the history off only): the ids that are finished; their links are marked, as "(finished)" after the link
+function panel(repo, r, n, view, tags = [], fin = null) {
+  const sel = (id) => {
+    const done = !!fin && fin(id);
+    return `<a${done ? ' data-finished="true"' : ''} href="${e(buildHash(repo, { ...view, node: id }))}">${e(id)}</a>${done ? ' (finished)' : ''}`;
+  };
   const det = [];
   if (n.text) det.push(e(n.text));
   if ((n.waiting_for || []).length) det.push(`waiting for ${n.waiting_for.map(e).join(', ')}`);
@@ -96,23 +102,70 @@ function panel(repo, r, n, view, tags = []) {
     '</aside>';
 }
 
+// a node passes the filters: its track is listed and, when it has a state (a spec PR's ghost has none), its state is
+const passes = (view, track, state) => (!view.tracks || view.tracks.includes(track)) &&
+  (state === null || !view.states || view.states.includes(state));
+
+// The graph nodes the diagram and the table both draw (one set, so that they agree): the track and state filters and,
+// with the history off (view.unfinished), the unfinished nodes and the selected node when it is finished.
+export function shownIds(r, view = {}) {
+  const sel = view.node || null;
+  return new Set((r.nodes || []).filter((n) => passes(view, n.track, n.state) &&
+    (view.unfinished !== true || !DONE.includes(n.state) || n.id === sel)).map((n) => n.id));
+}
+
+// view.unfinished: undefined draws every node with no history control (the explorer alone); true (the page's default)
+// draws the unfinished nodes and, when done, every node with the control.
 export function renderExplorer(r, view = {}, changed = new Set()) {
   const repo = r.repo;
   const nodes = r.nodes || [];
+  const page = view.unfinished !== undefined; // the history control, its counts and the shown line
+  const unfinished = view.unfinished === true; // the history off: the finished nodes are left out
   const root = (inner) => `<section data-explorer="${e(repo)}">${inner}</section>`;
-  const L = layout(nodes);
-  if (L.error) return root(`<p data-error="true">${e(L.error)}</p>`);
-
+  const head = (inner) => `<div class="explorer-head">${inner}</div>`;
   const by = new Map(nodes.map((n) => [n.id, n]));
-  const shown = (track, state) => (!view.tracks || view.tracks.includes(track)) && (state === null || !view.states || view.states.includes(state));
-  const visible = nodes.filter((n) => shown(n.track, n.state));
-  const vis = new Set(visible.map((n) => n.id));
+  const finished = new Set(nodes.filter((n) => DONE.includes(n.state)).map((n) => n.id));
+  const shown = shownIds(r, view);
+  const visible = nodes.filter((n) => shown.has(n.id));
 
-  const ghostSel = view.node && !by.has(view.node) ? (ghosts(r.spec_prs || []).find((g) => g.kind === 'added' && g.id === view.node) || null) : null;
+  const gs = ghosts(r.spec_prs || []);
+  const tagsOf = new Map(); // id -> the changed and removed ghosts of a node
+  for (const g of gs) if (g.kind !== 'added' && by.has(g.id)) tagsOf.set(g.id, [...(tagsOf.get(g.id) || []), g]);
+  const added = gs.filter((g) => g.kind === 'added' && !by.has(g.id) && passes(view, g.track, null));
+
   const sel = view.node && by.has(view.node) ? view.node : null;
+  const ghostSel = view.node && !by.has(view.node) ? (gs.find((g) => g.kind === 'added' && g.id === view.node) || null) : null;
   const note = view.node && !sel && !ghostSel ? `<p data-note="no-node">No node ${e(view.node)} in ${e(repo)}'s published graph yet</p>` : '';
+
+  const historyLine = !page ? '' :
+    `<p class="history">history: <a data-history="${unfinished ? 'off' : 'on'}" href="${e(buildHash(repo, { ...view, done: unfinished }))}">` +
+    `${unfinished ? '[ ]' : '[x]'} finished work</a> <span data-count="unfinished">${nodes.length - finished.size} unfinished</span> ` +
+    `<span data-count="finished">${finished.size} finished</span></p>` +
+    `<p data-shown="${shown.size}">${shown.size} of ${nodes.length} nodes shown</p>`;
+  // the changes to finished nodes, listed beside the diagram while the history is off
+  const changes = unfinished ? gs.filter((g) => g.kind !== 'added' && finished.has(g.id)) : [];
+  const changesList = !changes.length ? '' : `<ul data-finished-changes>${changes.map((g) =>
+    `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ` +
+    `${g.kind === 'changed' ? `changes ${Object.keys(g.fields || {}).map(e).join(', ')}` : 'removes it'} ` +
+    `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
+
+  // nothing to draw (no ghost box either): no node at all, or every node finished with the history off
+  const allFinished = nodes.length > 0 && nodes.every((n) => finished.has(n.id));
+  if (page && !visible.length && !added.length && (!nodes.length || (unfinished && allFinished))) {
+    const msg = nodes.length ? `<p class="note" data-note="all-finished">No work remains in ${e(repo)}: every node is finished.</p>`
+      : `<p class="note" data-note="no-nodes">${e(repo)} has no nodes yet.</p>`;
+    return note + root(head(`${historyLine}${msg}${changesList}`));
+  }
+
+  // the layout: with the history off, the unfinished nodes alone, and their deps on finished ones dropped (no edge, no column)
+  const laid = unfinished ? nodes.filter((n) => !finished.has(n.id)).map((n) => ({ ...n, deps: n.deps.filter((d) => !finished.has(d)) })) : nodes;
+  const L = layout(laid);
+  if (L.error) return root(head(`${historyLine}<p data-error="true">${e(L.error)}</p>`));
+
+  const pos = L.positions;
+  const apart = unfinished && sel && shown.has(sel) && !pos[sel] ? by.get(sel) : null; // a finished node asked for by name
   let lit = null;
-  if (sel) lit = new Set([sel, ...upstream(nodes, sel), ...downstream(nodes, sel)]);
+  if (sel) lit = new Set([sel, ...upstream(nodes, sel), ...downstream(nodes, sel)]); // on the whole graph
   const inLit = (id) => (lit ? lit.has(id) : false);
   const hl = (on) => (sel ? ` data-highlight="${on}"` : '');
 
@@ -121,13 +174,6 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const chainEdge = new Set(chain.slice(1).map((id, i) => `${chain[i]}>${id}`));
   const ready = new Set(readyNext(nodes));
 
-  // ghosts
-  const gs = ghosts(r.spec_prs || []);
-  const tagsOf = new Map(); // id -> ghosts on a real node
-  for (const g of gs) if (g.kind !== 'added' && by.has(g.id)) tagsOf.set(g.id, [...(tagsOf.get(g.id) || []), g]);
-  const added = gs.filter((g) => g.kind === 'added' && !by.has(g.id) && shown(g.track, null));
-
-  const pos = L.positions;
   const bottom = L.bands.length ? L.bands[L.bands.length - 1].y + L.bands[L.bands.length - 1].height : 0;
   const ghostPos = new Map();
   added.forEach((g, i) => {
@@ -137,6 +183,9 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const ncol = Math.max(0, ...Object.values(pos).map((p) => p.col + 1), ...[...ghostPos.values()].map((p) => p.x / COL_W + 1));
   const W = Math.max(1, ncol) * COL_W;
   const H = bottom + (added.length ? PAD + added.length * ROW_H : 0);
+  const apartY = H + PAD; // the apart node goes below the bands and the ghost boxes, so no other node moves
+  const at = (id) => (apart && id === apart.id ? { x: 0, y: apartY } : pos[id]);
+  const drawnH = apart ? apartY + ROW_H : H;
 
   const prTag = (repoName, g, i) => {
     const what = g.kind === 'changed' ? `: ${Object.keys(g.fields || {}).map(e).join(', ')}` : '';
@@ -145,8 +194,9 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
 
   const edges = [];
   for (const n of visible) {
+    if (!pos[n.id]) continue; // the apart node has no edges
     for (const d of n.deps) {
-      if (!vis.has(d)) continue;
+      if (!shown.has(d) || !pos[d]) continue;
       const a = pos[d], b = pos[n.id];
       const x1 = a.x + BOX_W, y1 = a.y + BOX_H / 2, x2 = b.x, y2 = b.y + BOX_H / 2, mx = (x1 + x2) / 2;
       const id = `${d}>${n.id}`;
@@ -157,7 +207,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   for (const g of added) {
     const b = ghostPos.get(g);
     for (const d of g.deps || []) {
-      if (!vis.has(d)) continue;
+      if (!shown.has(d) || !pos[d]) continue;
       const a = pos[d];
       const x1 = a.x + BOX_W, y1 = a.y + BOX_H / 2, x2 = b.x, y2 = b.y + BOX_H / 2, mx = (x1 + x2) / 2;
       edges.push(`<path class="edge" data-edge="${e(`${d}>${g.id}`)}" data-ghost="added" data-pr="${num(g.pr)}"${hl(false)} fill="none" stroke-width="1.5" stroke-dasharray="6 4" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}"/>`);
@@ -165,7 +215,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   }
 
   const boxes = visible.map((n) => {
-    const p = pos[n.id];
+    const p = at(n.id);
     const tags = tagsOf.get(n.id) || [];
     const first = tags[0];
     const attrs = first ? ` data-ghost="${first.kind}" data-pr="${num(first.pr)}"` +
@@ -179,9 +229,10 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
     const mark = ready.has(n.id) ? `<circle class="ready-dot" data-mark="ready-next" cx="${BOX_W - 10}" cy="10" r="5" stroke-width="2"/>` : '';
     const label = `<a data-select="${e(n.id)}" href="${e(href)}">${rect}<text x="6" y="18"${struck ? ' text-decoration="line-through"' : ''}>${e(n.id)} ${e(n.name)}</text>${mark}</a>`;
     const tagText = tags.map((t, i) => prTag(repo, t, i)).join('');
-    return `<g data-node="${e(n.id)}" data-state="${e(n.state)}" data-x="${p.x}" data-y="${p.y}" data-selected="${n.id === sel}"` +
+    const isApart = apart !== null && n.id === apart.id;
+    return `<g data-node="${e(n.id)}" data-state="${e(n.state)}"${isApart ? ' data-finished="true"' : ''} data-x="${p.x}" data-y="${p.y}" data-selected="${n.id === sel}"` +
       `${changed.has(n.id) ? ' data-new="true"' : ''}${heavy ? ' data-chain="true"' : ''}${attrs}${hl(inLit(n.id))} transform="translate(${p.x},${p.y})">` +
-      `${label}${tagText}</g>`;
+      `${label}${tagText}${isApart ? `<text class="finished-note" x="6" y="${BOX_H + 13}">finished</text>` : ''}</g>`;
   });
   for (const g of added) {
     const p = ghostPos.get(g);
@@ -192,10 +243,11 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   }
 
   const bands = L.bands.map((b) => `<text class="band-label" x="2" y="${b.y + 10}">${e(b.track)}</text>`).join('');
-  const svg = `<div class="explorer-scroll"><svg viewBox="0 0 ${W} ${Math.max(H, 1)}" width="${W}" height="${Math.max(H, 1)}" role="img" aria-label="node graph">${bands}${edges.join('')}${boxes.join('')}</svg></div>`;
+  const svg = `<div class="explorer-scroll"><svg viewBox="0 0 ${W} ${Math.max(drawnH, 1)}" width="${W}" height="${Math.max(drawnH, 1)}" role="img" aria-label="node graph">${bands}${edges.join('')}${boxes.join('')}</svg></div>`;
   const ghostPanel = (g) => `<aside data-panel="${e(g.id)}"><h2>${e(g.id)} ${e(g.name)}</h2>` +
     `<p data-field="summary">${e(g.summary)}</p><p data-field="track">${e(g.track)}</p>` +
     `<p data-ghost-note="added">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ${e('adds it')}</p></aside>`;
-  const det = sel ? panel(repo, r, by.get(sel), view, tagsOf.get(sel) || []) : (ghostSel ? ghostPanel(ghostSel) : '');
-  return note + root(`${filters(repo, nodes, view)}${legend(nodes)}${svg}${det}`);
+  const fin = unfinished ? (id) => finished.has(id) : null;
+  const det = sel ? panel(repo, r, by.get(sel), view, tagsOf.get(sel) || [], fin) : (ghostSel ? ghostPanel(ghostSel) : '');
+  return note + root(`${head(`${historyLine}${filters(repo, nodes, view)}${legend(nodes)}${changesList}`)}${svg}${det}`);
 }

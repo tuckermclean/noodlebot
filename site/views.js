@@ -1,7 +1,8 @@
 // The status site's views (W03): pure functions from the gist's data to an HTML string. No DOM, no clock of its own.
 // Every text from the data goes through escapeHtml; links are built from the repository name and numbers, never
 // taken from the data as they are.
-import { renderExplorer, buildHash, stateVar } from './explorer/view.js';
+import { renderExplorer, buildHash, stateVar, shownIds } from './explorer/view.js';
+import { DONE } from './explorer/graph.js';
 const MIN = 60 * 1000;
 const STALE_SEEN = 20 * MIN; // the manifest's `seen` older than this: stale
 const STALE_SUCCESS = 5 * MIN; // the last successful request older than this: stale
@@ -279,8 +280,10 @@ export function renderRepo(data, ctx) {
   }
   const issueNo = (n) => { const m = /\/issues\/(\d+)$/.exec(n.url || ''); return m ? m[1] : null; };
   const view = ctx.view || {};
+  const explorerView = { ...view, unfinished: !view.done }; // the page's default: the unfinished nodes (done=1: all)
+  const shown = shownIds(r, explorerView); // the table lists the nodes the diagram draws
   const changed = changedNodes(r, ctx);
-  const rows = nodes.map((n) => {
+  const rows = nodes.filter((n) => shown.has(n.id)).map((n) => {
     const det = [];
     if (n.text) det.push(e(n.text));
     if (n.pr) det.push(`PR ${prLink(r.repo, n.pr)}`);
@@ -289,7 +292,7 @@ export function renderRepo(data, ctx) {
     if (n.state === 'pr-open' && n.merge_ready === true) det.push(`ready to merge${n.merge_why ? `: ${e(n.merge_why)}` : ''}`);
     else if (n.state === 'pr-open' && n.merge_ready === false) det.push(`still being worked on${n.merge_why ? `: ${e(n.merge_why)}` : ''}`);
     if ((n.waiting_for || []).length) det.push(`waiting for ${n.waiting_for.map(e).join(', ')}`);
-    return `<tr data-node="${e(n.id)}" data-selected="${n.id === view.node}"${changed.has(n.id) ? NEW : ''}><td>${link(`https://github.com/${r.repo}/blob/main/nodes/${n.id}-${n.name}.md`, n.id)}</td>` +
+    return `<tr data-node="${e(n.id)}" data-selected="${n.id === view.node}"${explorerView.unfinished && DONE.includes(n.state) ? ' data-finished="true"' : ''}${changed.has(n.id) ? NEW : ''}><td>${link(`https://github.com/${r.repo}/blob/main/nodes/${n.id}-${n.name}.md`, n.id)}</td>` +
       `<td><a data-select="${e(n.id)}" href="${e(buildHash(r.repo, { ...view, node: n.id }))}">${e(n.name)}</a></td><td>${e(n.track)}</td><td>${stateBadge(n.state)}${det.length ? ` (${det.join('; ')})` : ''}</td>` +
       `<td>${(n.deps || []).map(e).join(', ')}</td><td>${e(n.starts)}</td></tr>`;
   }).join('');
@@ -298,7 +301,7 @@ export function renderRepo(data, ctx) {
   const loop = `<p class="loop" data-loop="${r.running ? 'running' : 'idle'}">loop: ${badge(r.running ? 'running' : 'idle')}</p>` +
     `<p class="stop" data-stop="${r.stop ? 'true' : 'false'}">STOP: ${r.stop ? badge('STOP requested', 'requested') : badge('STOP not set', 'not set')}</p>`;
   const body = `${title}<div class="loop-state">${loop}</div><section class="panel" data-section="prs"><h2>Open PRs</h2><ul>${prs}</ul></section>` +
-    `${renderExplorer(r, view, changed)}` +
+    `${renderExplorer(r, explorerView, changed)}` +
     table(`<tr>${head}</tr>${rows}`, ' data-table="nodes"');
   return page('repo', data, ctx, body);
 }
