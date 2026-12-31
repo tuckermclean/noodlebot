@@ -2604,7 +2604,7 @@ role_serve() {
 	local -a pa=() ex=() rl=()
 	if role_lock_held "$q" "$wt"; then
 		case ${role_said[$q]:-} in
-		'another role request owns its worktree' | 'no model can take it'*) ;;   # a reason of the request's own stands while the tree is taken
+		'another role request owns its worktree' | 'no model can take it'* | *'can never start' | 'the policy is unavailable'*) ;;   # a reason of the request's own stands while the tree is taken
 		*) role_wait "$q" "$(task_name "$d")" "${q##*/}" 'another role request owns its worktree' ;;
 		esac
 		return 1
@@ -2746,9 +2746,11 @@ except OSError:
 # restore; a failed restore is appended to the reason). The caller waits until the role session's own group is gone. If the runner
 # recorded a violation but left no session.rc, repeat restoration before publishing notes: it may have stopped during restoration.
 # A leftover process that left the session's process group is outside both checks.
+# S60: a complete snapshot with route.json or profile shows that the session ran: one that lost its route.json is checked too.
 role_recheck() {
 	local q=$1 wt=$2 guard chk='' chkrc=1 reason previous=''
-	[ -d "$wt" ] && [ -e "$q/route.json" ] && [ -e "$q/snapshot/complete" ] && [ ! -e "$q/session.rc" ] || return 0
+	[ -d "$wt" ] && [ -e "$q/snapshot/complete" ] && [ ! -e "$q/session.rc" ] || return 0
+	[ -e "$q/route.json" ] || [ -e "$q/profile" ] || return 0
 	if [ -s "$q/violation" ]; then
 		previous=$(head -n 1 "$q/violation")
 		reason=${previous%'; the worktree could not be restored'}

@@ -9,7 +9,7 @@ The first form (sections 1 to 6) is the first-PR mode. The other four modes are 
 time, in the checkout their prompt names: "--area <name>" (section 7), "--plan" (section 8),
 "--update <N>" and "--feedback <N>" (section 9).
 
-Before dispatching any role, finish the gates, logs and edits and stop or join every background writer in its worktree. After `start`, wait through both `running` and `waiting` until `result.json` has the terminal handoff before any other same-worktree role or review, gate, edit, commit or direct write, including logs under `out/`. While waiting, use `roles.py note --id <n> --path <path under out/>` to stage notes; roles on independent worktrees may continue. Keep every review fresh and independent. On a guard rejection, stop without accepting the work or granting another attempt.
+Before dispatching any role, finish the gates, logs and edits and stop or join every background writer in its worktree. After `start`, wait through both `running` and `waiting` until `result.json` has the terminal handoff before any other same-worktree role or review, gate, edit, commit or direct write, including logs under `out/`. While waiting, use `roles.py note --id <n> --path out/node/<ID>/<name>` to stage notes; the command takes only paths of that form, so any other write under `out/` waits for the result. Roles on independent worktrees may continue. Keep every review fresh and independent. On a guard rejection, stop without accepting the work or granting another attempt.
 
 You take the first step of turning an existing repository into a **plan the scheduler can build from**: you
 set up the graph regime (`SPEC.md`, an `AGENTS.md` "Building a node" section, and `docs/graph.yaml` with the
