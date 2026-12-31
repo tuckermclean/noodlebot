@@ -384,14 +384,10 @@ def parent_session(state):
 
 
 def unit_identity(state):
-    """The unit kind/key named by the state folder, without using a repository-specific path."""
-    parts = os.path.abspath(state).split(os.sep)
-    for kind in ("node", "pr", "issue", "adopt"):
-        if kind in parts:
-            i = len(parts) - 1 - parts[::-1].index(kind)
-            if i + 1 < len(parts):
-                return kind, parts[i + 1]
-    return None, None
+    """The unit kind/key of the state folder: its last two parts, <kind>/<key>. The runtime root or the repository above
+    them can be named like a kind."""
+    kind, key = os.path.abspath(state).split(os.sep)[-2:]
+    return (kind, key) if kind in ("node", "pr", "issue", "adopt") else (None, None)
 
 
 def request_identity(state, a):
