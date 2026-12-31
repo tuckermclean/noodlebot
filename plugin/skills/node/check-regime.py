@@ -118,16 +118,16 @@ def top_fields(g, by, p):
 
 
 def groups_fields(g, by, p):
-    # the optional groups block: a list of {system, subsystems: [{name, nodes: [ID, ...]}]}. An entry of
-    # another shape, or with a blank or repeated name, is reported and left out with the IDs it lists;
-    # an ID is listed once, and only if it is a node of the graph
+    # the optional groups block: a list of {system, subsystems: [{name, nodes: [ID, ...]}]}. Each entry's shape
+    # and names are checked; an entry of another shape, or with a blank or repeated name, is reported and left
+    # out. The IDs listed anywhere in the block, a faulty entry's included, must each be a node and listed once
     if "groups" not in g:
         return
     groups = g["groups"]
     if not isinstance(groups, list):
         p("groups: not a list")
         return
-    systems, placed = set(), set()
+    systems = set()
     for k, s in enumerate(groups):
         if not (isinstance(s, dict) and set(s) == {"system", "subsystems"}):
             p("groups: system entry %d is not a mapping with exactly system and subsystems" % (k + 1))
@@ -156,11 +156,17 @@ def groups_fields(g, by, p):
                 p("groups: system %r: subsystem %r is repeated" % (nm, sn))
                 continue
             names.add(sn)
-            where = "system %r, subsystem %r" % (nm, sn)
             if not isinstance(sub["nodes"], list):
-                p("groups: %s: nodes is not a list" % where)
+                p("groups: system %r, subsystem %r: nodes is not a list" % (nm, sn))
+    placed = set()
+    for s in groups:
+        subs = s.get("subsystems") if isinstance(s, dict) else None
+        for sub in (subs if isinstance(subs, list) else []):
+            ids = sub.get("nodes") if isinstance(sub, dict) else None
+            if not isinstance(ids, list):
                 continue
-            for x in sub["nodes"]:
+            where = "system %r, subsystem %r" % (s.get("system"), sub.get("name"))
+            for x in ids:
                 if not isinstance(x, str):
                     p("groups: %s: node %r is not an ID string" % (where, x))
                 elif x not in by:
