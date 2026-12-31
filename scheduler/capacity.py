@@ -328,6 +328,10 @@ def values(en):
         if not isinstance(cl, dict) or number(cl.get("time")) is None or number(cl.get("reserve")) is None \
                 or cl["reserve"] < 0:
             raise ValueError("claim")
+        if "metered" in cl and not isinstance(cl["metered"], bool):
+            raise ValueError("claim metered")
+        if "unknown_usd" in cl and (number(cl["unknown_usd"]) is None or cl["unknown_usd"] < 0):
+            raise ValueError("claim unknown_usd")
         h = cl.get("holder")
         if h is not None and not (isinstance(h, dict) and isinstance(h.get("pid"), int) and isinstance(h.get("start"), int)):
             raise ValueError("holder")
@@ -436,6 +440,81 @@ def monthly(led, now, key=None):
         reserved += sum(cl["reserve"] for k, cl in v["claims"].items() if k != key)
         reserved += sum(e["reserve"] for e in v["ended"] if month_of(e["time"]) == month)
     return month, settled, unknown, reserved, settled + unknown + reserved
+
+
+def target_event(state, route, event, **details):
+    """Apply one target route lifecycle event to its matching claim, once.
+
+    A late event for an older claim cannot release a newer claim for the same role folder. Lifecycle evidence is also
+    appended to routes.jsonl with the event's own UTC time; a failure to write that evidence is logged and does not
+    change admission state.
+    """
+    def evidence():
+        # The form of claim_target's rows (router.utc_text), over any time the route carries.
+        row = dict(route, event=event, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time())))
+        # Only observed model and effort can supersede fields on the admitted route.
+        row.update((k, v) for k, v in details.items() if k not in row or k in ("model", "effort"))
+        try:
+            with open(os.path.join(state, "routes.lock"), "a", encoding="utf-8") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                with open(os.path.join(state, "routes.jsonl"), "a", encoding="utf-8") as out:
+                    out.write(json.dumps(row, sort_keys=True) + "\n")
+        except (OSError, TypeError, ValueError) as e:
+            sys.stderr.write("capacity.py: route event was not recorded (%s)\n" % type(e).__name__)
+
+    if event not in ("start", "release", "cancel", "settle"):
+        sys.stderr.write("capacity.py: unknown target event %s\n" % event)
+        return False
+    key, pool, ident = route.get("key"), route.get("pool"), route.get("claim_id")
+    if not all(isinstance(x, str) and x for x in (key, pool, ident)):
+        sys.stderr.write("capacity.py: target event has no claim identity\n")
+        return False
+    try:
+        os.makedirs(state, exist_ok=True)
+        fd = lock(state)
+        if fd is None:
+            raise OSError("capacity ledger cannot be locked")
+        try:
+            ledger, status = load(state)
+            if status not in ("ok", "new"):
+                raise ValueError("capacity ledger %s" % status)
+            entry = ledger["profiles"].get(pool)
+            claims = entry.get("claims", {}) if isinstance(entry, dict) else {}
+            claim = claims.get(key) if isinstance(claims, dict) else None
+            if not isinstance(claim, dict) or claim.get("claim_id") != ident:
+                return False
+            if event == "start":
+                if "holder" in details:
+                    holder = details["holder"]
+                    if not isinstance(holder, dict) or set(holder) != {"pid", "start"} \
+                            or any(type(v) is not int for v in holder.values()) or not held(details) \
+                            or claim.get("holder", holder) != holder:
+                        raise ValueError("invalid or conflicting target holder")
+                    claim["holder"] = holder
+                    write(state, ledger)
+                evidence()
+                return True
+            del claims[key]
+            if event == "settle" and claim.get("metered", claim["reserve"] > 0):
+                spent = finite(details.get("spent"))   # target billing returns plain decimal strings
+                now = time.time()
+                field = "settled_usd"
+                if spent is None or spent < 0:
+                    # As in settle_target, retain the reservation as well as the unknown charge.
+                    entry.setdefault("ended", []).append({"claim": key, "time": now, "reserve": claim["reserve"]})
+                    field = "unknown_usd"
+                    spent = claim.get("unknown_usd", 1.0)
+                month = entry.setdefault("months", {}).setdefault(month_of(now), {"settled_usd": 0.0, "unknown_usd": 0.0})
+                entry[field] = values(entry)[field] + spent
+                month[field] += spent
+            write(state, ledger)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        sys.stderr.write("capacity.py: target event was not applied (%s)\n" % e)
+        return False
+    evidence()
+    return True
 
 
 def observation(led, pool, now):

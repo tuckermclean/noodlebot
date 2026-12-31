@@ -44,6 +44,7 @@ ladder, or a policy copy that cannot be read or has no ladder for the role. A fi
 with a line on stderr. Standard library only.
 """
 import argparse
+import copy
 import json
 import math
 import os
@@ -56,10 +57,113 @@ ROLE_GUARD = {"tester": "tester", "implementer": "implementer", "slice_reviewer"
               "final_reviewer": "reviewer"}   # the guard role of each policy role; difficult takes it from --as
 ROLES = tuple(ROLE_GUARD) + ("difficult",)
 GUARDS = ("tester", "implementer", "reviewer")
+REVIEWERS = ("slice_reviewer", "final_reviewer")   # the roles whose verdict on the implementation is a review
 WAIT_DEFAULT = 300   # seconds
 WAIT_MAX = 540       # seconds: a larger --timeout is clamped to this
 POLL_DEFAULT = 1.0   # seconds between two looks at a request's result
 NOT_SERVED = "waiting: not served yet"
+
+
+def _expiry(until):
+    """A hold's expiry as a float for comparison: a value that is not a number is -inf, so a refusal replaces it."""
+    try:
+        return float(until)
+    except (TypeError, ValueError, OverflowError):
+        return -math.inf
+
+
+def _implementation(request):
+    """The implementation that findings act on, as {role, rung, attempts, guard}: the work a review carries, else the
+    request itself when it is the implementer's or the implementer's difficult. A bare reviewer request carries no
+    work, so it is the implementer at rung 1 with no attempts."""
+    work = request.get("work")
+    if isinstance(work, dict):
+        return {k: work.get(k) for k in ("role", "rung", "attempts", "guard")}
+    role, guard = request.get("role"), request.get("guard")
+    if role == "implementer" or (role == "difficult" and guard == "implementer"):
+        return {"role": role, "rung": request.get("rung", 1), "attempts": request.get("attempts", 0),
+                "guard": "implementer"}
+    return {"role": "implementer", "rung": 1, "attempts": 0, "guard": "implementer"}
+
+
+def _difficult(snapshot, out, role, guard):
+    """The role's one difficult request, guarded by guard, once its attempts are used. A role whose difficult was made
+    before, or a policy with no difficult binding, stops the request instead."""
+    spent = list(out.get("difficult_spent", []))
+    out.update(role="difficult", rung=1, attempts=0, guard=guard)
+    if role in spent or snapshot.roles.get("difficult") is None:
+        out["status"] = "stopped"
+    else:
+        out["difficult_spent"] = spent + [role]
+    return out
+
+
+def _findings(snapshot, out, request):
+    """Findings advance the implementation's rung and attempts as a failure does, and once those are used make the
+    implementer's one difficult request. A difficult implementation has no further request: it stops."""
+    position = _implementation(request)
+    if position["role"] == "difficult":
+        out["status"] = "stopped"
+        return out
+    out.pop("work", None)   # the request is the implementation again
+    binding = snapshot.roles.get("implementer")
+    if binding is not None and binding.target is None and position["rung"] < binding.attempts:
+        out.update(role="implementer", rung=position["rung"] + 1, attempts=position["attempts"] + 1,
+                   guard="implementer")
+        return out
+    return _difficult(snapshot, out, "implementer", "implementer")
+
+
+def transition(snapshot, request, event, scope=None, target=None, until=None, reviewer=None):
+    """Return the next durable role request state after one refusal, wait, review or work verdict.
+
+    Refusals and waits preserve the same role attempt. A review makes a reviewer request that carries the implementation
+    as work. Only a terminal work failure consumes its role's next attempt, and a reviewer's failure moves only its own
+    ladder. Findings advance the implementation like a failure. A role whose attempts are used makes one guarded
+    difficult request; exhausting that role again, or findings on a difficult implementation, stops the request. A
+    stopped request comes back unchanged.
+    """
+    if request.get("status") == "stopped":
+        return copy.deepcopy(request)
+    out = dict(request)
+    out["history"] = list(request.get("history", []))
+    out["blocked"] = dict(request.get("blocked", {}))
+    if event == "refused":
+        if scope not in ("target", "pool") or target not in snapshot.targets:
+            return out
+        selected = snapshot.targets[target]
+        if until is None:
+            until = time.time() + snapshot.pools[selected.pool].settings.get("cooldown_seconds", 300)
+        reason = "%s refusal for %s" % (scope, target)
+        # A pool hold is keyed "pool:<pool>" and a target hold by its name (no target name has a colon), so the two
+        # stay independent. A repeated refusal keeps the later expiry: a replayed earlier one does not release it early.
+        key = "pool:%s" % selected.pool if scope == "pool" else target
+        prior = out["blocked"].get(key)
+        if isinstance(prior, dict) and _expiry(prior.get("until")) > _expiry(until):
+            return out
+        out["blocked"][key] = {"scope": scope, "pool": selected.pool, "until": until, "reason": reason}
+        return out
+    if event == "waiting":
+        return out
+    if event == "review":
+        if reviewer in REVIEWERS:
+            out.update(role=reviewer, rung=1, attempts=0, guard="reviewer", work=_implementation(request))
+        return out
+    if event == "request_changes":
+        return _findings(snapshot, out, request)
+    if event != "failed":
+        return out
+    if request.get("role") == "difficult":
+        out["status"] = "stopped"
+        return out
+    role = request.get("role")
+    binding = snapshot.roles.get(role)
+    if binding is not None and binding.target is None and request.get("rung", 1) < binding.attempts:
+        out["rung"] = request.get("rung", 1) + 1
+        out["attempts"] = request.get("attempts", 0) + 1
+        return out
+    guard = request.get("guard") or ROLE_GUARD.get(role, "implementer")
+    return _difficult(snapshot, out, role, guard)
 
 
 class Refused(Exception):
