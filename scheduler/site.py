@@ -410,9 +410,13 @@ def recorded_issue(d):
 
 
 def group_name(v):
-    """A group's or subsystem's name as published: text(), then cut to 80. None when v is not a non-blank string, or is
-    blank once filtered."""
+    """A group's or subsystem's name as published: text(), then cut to 80. None when v is not a non-blank string, is
+    blank once filtered, or cannot be written as UTF-8 (an unpaired surrogate)."""
     if not isinstance(v, str) or not v.strip():
+        return None
+    try:
+        v.encode("utf-8")  # jdump would fail on the repository's whole file
+    except UnicodeEncodeError:
         return None
     s = cut(text(v), 80)
     return s if s.strip() else None
@@ -421,10 +425,11 @@ def group_name(v):
 def published_groups(g, ids):
     """The groups block of the graph mapping g as the repository file publishes it (W15, change 3): the systems in order,
     each with its subsystems in order, names through group_name, and nodes as text(ID) for the IDs in ids (the published
-    nodes), each ID in its first subsystem only. Left out: an entry that is not a mapping or has no name; a system whose
-    name repeats an earlier entry's (as check-regime counts them); a subsystem whose name repeats an earlier one of its
-    system; a system whose subsystems, or a subsystem whose nodes, is not a list; an ID that is not a string, not in ids
-    or already placed. A left-out entry places no ID. [] without a list."""
+    nodes), each ID in its first subsystem only. Left out: an entry that is not a mapping or whose name group_name gives
+    None; a system whose name, as given, repeats that of an earlier entry group_name accepted (published or not); a
+    subsystem whose name group_name gives None or, as given, repeats that of an earlier subsystem of its system that
+    group_name accepted (published or not); a system whose subsystems, or a subsystem whose nodes, is not a list; an ID
+    that is not a string, not in ids or already placed. A left-out entry places no ID. [] without a list."""
     block = g.get("groups")
     out, placed, systems = [], set(), set()
     for sy in block if isinstance(block, list) else []:
