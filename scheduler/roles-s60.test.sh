@@ -21,6 +21,12 @@ export HOME=$tmp/home S60_COMMON=$src/testdata/lib/common.sh
 S60_PY=$(command -v python3) || exit 1
 export S60_PY
 mkdir -p "$HOME" "$tmp/bin"
+# S61 holds a role request without a policy: a version 2 one with one rung for each role.
+mkdir -p "$HOME/.config/noodlebot"
+s60_rung='{"tiers": [2, 2], "effort": "high"}'
+s60_one="{\"ladder\": [$s60_rung]}"
+printf '{"version": 2, "tester": %s, "implementer": %s, "slice_reviewer": %s, "final_reviewer": %s, "difficult": %s}\n' \
+	"$s60_one" "$s60_one" "$s60_one" "$s60_one" "$s60_one" >"$HOME/.config/noodlebot/models.json"
 # Load the role section without starting the loop. Every invocation of tick
 # reconstructs the loop from disk. A count repeats ticks in the SAME shell.
 sed -nE '

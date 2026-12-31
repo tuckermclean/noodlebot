@@ -210,4 +210,111 @@ else
 fi
 upgrade || fail "S60-AC-2 the contender did not get its turn after the unmarked owner"
 
+# Two reviewers change the tracked app after their snapshots and are stopped, with no session.rc. One of them has lost its
+# route.json: its profile and complete snapshot still show that it ran. A third request never ran, in a tree that someone
+# else changed. A contender for each reviewer's tree comes later in the scan and names it by a symlink.
+# route_lost <scenario> <the reviewer that loses its route: a or b>
+route_lost() {
+	s=$1 lost=$2
+	fresh "$s" && mkdir -p "$root/state" || return 1
+	sep=
+	printf '{"profiles": {' >"$tmp/ledger"
+	for k in a b c; do
+		d=$unit/node/$s-$k
+		mkdir -p "$d" && git -C "$tmp/repo" worktree add -q -b "$s-$k" "$root/trees/$s-$k" || return 1
+		echo "$parent" >"$d/session.pid"
+		echo 1 >"$d/starts"
+		[ "$k" != c ] || continue
+		queue "$d/roles/1" slice_reviewer || return 1
+		printf '%s"%s": {"claims": {"%s": {"time": %s, "reserve": 1}}}' "$sep" "$s-$k" "$d/roles/1" "$(date +%s)" >>"$tmp/ledger"
+		sep=', '
+	done
+	echo '}}' >>"$tmp/ledger"
+	cp "$tmp/ledger" "$root/state/capacities.json"
+	turn || return 1
+	for k in a b; do
+		q=$unit/node/$s-$k/roles/1
+		ran "$q" "$s-$k" || return 1
+		check 2 "$s: reviewer $k has a complete snapshot, a route and a profile" \
+			test -e "$q/snapshot/complete" -a -e "$q/route.json" -a -e "$q/profile"
+		cp "$tmp/bad" "$root/trees/$s-$k/app" || return 1
+		d=$unit/node/$s-z$k
+		mkdir -p "$d" && ln -s "$s-$k" "$root/trees/$s-z$k" || return 1
+		echo "$parent" >"$d/session.pid"
+		echo 1 >"$d/starts"
+		queue "$d/roles/1" final_reviewer || return 1
+		echo "$q" >"$d/roles/1/test.after"
+	done
+	never=$unit/node/$s-c/roles/1
+	queue "$never" slice_reviewer && cp "$tmp/bad" "$root/trees/$s-c/app" || return 1
+	rm "$unit/node/$s-a/session.pid" "$unit/node/$s-b/session.pid" "$unit/node/$s-c/session.pid"
+	rm "$unit/node/$s-$lost/roles/1/route.json"
+	turn 3 || return 1
+	for k in a b; do
+		q=$unit/node/$s-$k/roles/1
+		next=$unit/node/$s-z$k/roles/1
+		what="$s: reviewer $k with its route"
+		[ "$k" != "$lost" ] || what="$s: reviewer $k without its route.json"
+		ran "$next" "$s-z$k" || { fail "S60-AC-2 $what: the next request of its tree never ran"; continue; }
+		check 2 "$what: the result check runs" grep -qx check "$q/operations"
+		check 2 "$what: the app is restored before its tree is reused" cmp -s "$tmp/original" "$root/trees/$s-$k/app"
+		check 2 "$what: the next request snapshots the original app" snapshot_is_clean "$next" "$root/trees/$s-$k"
+		check 2 "$what: the next request snapshots after its result" test ! -e "$next/early-snapshot"
+		check 2 "$what: the result is stopped and reports the violation" grep -q 'role violation: ' "$q/result.json"
+		check 2 "$what: it had no session.rc" test ! -e "$q/session.rc"
+		acct=$(account "$s-$k")
+		check 2 "$what: its claim is settled exactly once (claims, settled and unknown USD: $acct)" test "$acct" = "0 2.0 0.0"
+	done
+	check 2 "$s: the never-launched request is stopped" grep -q '"outcome": *"stopped"' "$never/result.json"
+	check 2 "$s: the never-launched request has no check and no restore" never_checked "$never"
+	check 2 "$s: the never-launched request leaves its tree as it is" cmp -s "$tmp/bad" "$root/trees/$s-c/app"
+	check 2 "$s: the never-launched request has no settlement" never_settled "$never" "$s-c"
+	check 2 "$s: the never-launched request has no violation" never_blamed "$never"
+}
+# The snapshot's tree is the one of HEAD: nothing that was changed in the working files went into it.
+snapshot_is_clean() {
+	python3 -I -c 'import json, subprocess, sys
+rec = json.load(open(sys.argv[1] + "/snapshot/record.json"))
+tree = subprocess.check_output(["git", "-C", sys.argv[2], "rev-parse", "HEAD^{tree}"]).decode().strip()
+sys.exit(0 if rec["tree"] == tree else 1)' "$1" "$2" 2>/dev/null
+}
+never_checked() { ! grep -qsE '^(check|restore)$' "$1/operations"; }
+never_settled() { [ ! -e "$1/charges" ] && ! grep -qF "\"$2\"" "$root/state/capacities.json"; }
+never_blamed() { [ ! -e "$1/violation" ] && ! grep -q 'role violation' "$1/result.json"; }
+
+# A request that waits because it can never start, or because its policy is unavailable, keeps that reason while another
+# request owns its tree. All three ticks are one shell's, which remembers the reason it said last.
+own_reason() {
+	fresh reason && mkdir -p "$root/state" || return 1
+	for k in r1 r2 r3; do
+		d=$unit/node/$k
+		mkdir -p "$d" || return 1
+		echo "$parent" >"$d/session.pid"
+		echo 1 >"$d/starts"
+	done
+	git -C "$tmp/repo" worktree add -q -b reason-r3 "$root/trees/r3" &&
+		ln -s r3 "$root/trees/r1" && ln -s r3 "$root/trees/r2" || return 1
+	for k in r1 r2 r3; do queue "$unit/node/$k/roles/1" slice_reviewer || return 1; done
+	# r1: a rung past its ladder; r2: a folder where its unit's policy would be
+	python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+r["rung"] = 2
+json.dump(r, open(sys.argv[1], "w"))' "$unit/node/r1/roles/1/request.json" && mkdir "$unit/node/r2/models.json" || return 1
+	turn 3 || return 1
+	ran "$unit/node/r3/roles/1" r3 || return 1
+	check 1 "another request owns the tree of the two waiting ones" active "$unit/node/r3/roles/1" r3
+	for k in r1:'can never start' r2:'the policy is unavailable'; do
+		q=$unit/node/${k%%:*}/roles/1
+		why=${k#*:}
+		check 1 "\"$why\": the request keeps this reason while its tree is taken (status: $(cat "$q/status"))" \
+			grep -q "^waiting: .*$why" "$q/status"
+		check 1 "\"$why\": no new status line while its tree is taken" \
+			test "$(grep -c "${k%%:*}[^0-9].*role request 1: not started" "$root/log")" = 1
+	done
+}
+
+route_lost first a || fail "S60-AC-2 the stop with the first reviewer's route lost did not finish"
+route_lost second b || fail "S60-AC-2 the stop with the second reviewer's route lost did not finish"
+own_reason || fail "S60-AC-1 the waiting reasons were not reached"
+
 [ "$fails" = 0 ]
