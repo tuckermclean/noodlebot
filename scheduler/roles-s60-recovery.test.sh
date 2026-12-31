@@ -317,4 +317,140 @@ route_lost first a || fail "S60-AC-2 the stop with the first reviewer's route lo
 route_lost second b || fail "S60-AC-2 the stop with the second reviewer's route lost did not finish"
 own_reason || fail "S60-AC-1 the waiting reasons were not reached"
 
+# The scenarios below use the ticks of roles-s60.test.sh itself, without the cuts and the ledger above.
+grep -v '/overrides"$' "$tmp/tick" >"$tmp/tick.new" && mv "$tmp/tick.new" "$tmp/tick" ||
+	{ fail "S60-AC-2 setup of the plain tick"; exit 1; }
+brief_is() { cmp -s "$1" "$wt/out/node/Z01/brief.md"; }
+no_violation() { [ ! -e "$1/violation" ] && ! grep -qs 'role violation' "$1/result.json"; }
+stopped_once() { [ ! -e "$1/starts.seen" ] && result "$1" stopped; }
+
+# A stopped request that waits, with a staged note, publishes nothing into the tree another request owns: the request of
+# another unit of the same tree.
+stop_other() {
+	fresh other-unit && queue "$owner" slice_reviewer && tick && ran "$owner" red || return 1
+	queue "$alias_req" final_reviewer && stage "$alias_req" && rm "$next/session.pid" && tick 2 || return 1
+	check 1 "another unit's stopped request: the owner still runs" active "$owner" red
+	check 1 "another unit's stopped request: the note file is unchanged while the owner runs" brief_is "$tmp/original"
+	check 1 "another unit's stopped request: its stop stays pending" test ! -e "$alias_req/result.json"
+	end_run "$owner" red ended && tick 2 && tick || return 1
+	check 1 "another unit's stopped request: the owner gets no violation" no_violation "$owner"
+	check 1 "another unit's stopped request: the owner ends" result "$owner" ended ended
+	check 1 "another unit's stopped request: its note is published once, with no loss" brief_is "$tmp/expected"
+	check 1 "another unit's stopped request: it ends stopped" stopped_once "$alias_req"
+}
+
+# Requests 9 and 10 of one unit, whose session ends: the scan reaches 10, which waits, before 9, which runs.
+stop_order() {
+	fresh nine-ten && mkdir -p "$first"/roles/1 "$first"/roles/2 "$first"/roles/3 "$first"/roles/4 \
+		"$first"/roles/5 "$first"/roles/6 "$first"/roles/7 "$first"/roles/8 || return 1
+	nine=$first/roles/9 ten=$first/roles/10
+	queue "$nine" slice_reviewer && tick && ran "$nine" red && queue "$ten" final_reviewer && stage "$ten" || return 1
+	rm "$first/session.pid"
+	tick && tick 2 || return 1
+	check 1 "requests 9 and 10: request 9 gets no violation" no_violation "$nine"
+	check 1 "requests 9 and 10: request 9 ends stopped" result "$nine" stopped stopped
+	check 1 "requests 9 and 10: the note of 10 is published once, with no loss" brief_is "$tmp/expected"
+	check 1 "requests 9 and 10: request 10 ends stopped" stopped_once "$ten"
+}
+
+# The stopped request's publication fails once, with the tree free. Another role is queued for the same tick, and the
+# publication works again at a later one.
+stop_retry() {
+	fresh retry && queue "$alias_req" final_reviewer && stage "$alias_req" || return 1
+	rm "$next/session.pid"
+	touch "$alias_req/hold.publish-notes"
+	queue "$owner" slice_reviewer && tick || return 1
+	check 1 "failed publication: it was tried" grep -qx publish-notes "$alias_req/operations"
+	check 1 "failed publication: the stop stays pending" test ! -e "$alias_req/result.json"
+	# The other role may have started in that tick, or may wait until the publication is done.
+	early=0
+	if [ -e "$owner/session.pid" ]; then early=1; ran "$owner" red || return 1; fi
+	rm "$alias_req/hold.publish-notes"
+	tick || return 1
+	[ "$early" = 0 ] ||
+		check 1 "failed publication: the retry leaves the note file of the running role unchanged" brief_is "$tmp/original"
+	tick && ran "$owner" red && end_run "$owner" red ended && tick 2 && tick || return 1
+	check 1 "failed publication: the other role gets no violation" no_violation "$owner"
+	check 1 "failed publication: the other role ends" result "$owner" ended ended
+	check 1 "failed publication: the note is published once, with no loss" brief_is "$tmp/expected"
+	check 1 "failed publication: the stopped request ends" stopped_once "$alias_req"
+}
+
+# A stop cut after its TERM: the loop dies once the runner is gone, and a writer of its process group that ignores TERM
+# lives on. The writer is this test's own: it names the request folder, and ends by itself after 30 s.
+cat >"$tmp/stubborn.sh" <<'SH'
+trap '' TERM
+i=0
+while [ -d "$1" ] && [ "$i" -lt 600 ]; do
+	printf 'late write\n' >"$2/out/node/Z01/evidence.md"
+	i=$((i + 1))
+	sleep 0.05
+done
+SH
+mkdir -p "$tmp/bin2" || exit 1
+cat >"$tmp/bin2/python3" <<SH
+#!/bin/sh
+w=\$(cat "$tmp/stubborn.pid" 2>/dev/null)
+# living: the writer is there and is no zombie
+living() { [ -n "\$w" ] && grep -qs '^State:[[:space:]]*[RSD]' "/proc/\$w/status"; }
+case \${2:-}:\${3:-}:\${4:-} in
+*/harness.py:exec-start:*)
+	if [ -e "\$6/stubborn" ]; then
+		sh "$tmp/stubborn.sh" "\$6" "\$PWD" </dev/null >/dev/null 2>&1 &
+		echo "\$!" >"$tmp/stubborn.pid"
+	elif living; then : >"$tmp/started-beside-writer"; fi ;;
+esac
+exec "$tmp/bin/python3" "\$@"
+SH
+chmod +x "$tmp/bin2/python3"
+# In place of stop_group: send its TERM, wait for the runner to go, and kill this tick's shell.
+cat >"$tmp/cutstop" <<'BASH'
+. "$S60_KILL_OWN"
+stop_group() {
+	local i
+	kill_own_ok "${root%/*}" "$1" || return 1
+	: >"$root/term-sent"
+	kill -s TERM -- "-$1"
+	for ((i = 0; i < 100; i++)); do
+		grep -qs '^State:[[:space:]]*[RSDT]' "/proc/$1/status" || break
+		sleep 0.05
+	done
+	kill -s KILL "$$"
+}
+BASH
+sed '/^for ((i=0;/i . "$root/../cutstop"' "$tmp/tick" >"$tmp/tick.cutstop" && grep -q '/cutstop"$' "$tmp/tick.cutstop" ||
+	{ fail "S60-AC-2 setup of the cut stop"; exit 1; }
+writer_gone() { ! grep -qs '^State:[[:space:]]*[RSDT]' "/proc/$(cat "$tmp/stubborn.pid")/status"; }
+
+stop_cut() {
+	fresh cut-stop && queue "$owner" tester || return 1
+	touch "$owner/stubborn"
+	PATH=$tmp/bin2:$PATH tick && ran "$owner" blue && wait_file 8 "$tmp/stubborn.pid" &&
+		wait_line 8 'late write' "$wt/out/node/Z01/evidence.md" && queue "$alias_req" final_reviewer || return 1
+	runner=$(cat "$owner/session.pid")
+	rm "$first/session.pid"
+	{ (PATH=$tmp/bin2:$PATH S60_KILL_OWN=$src/testdata/lib/kill-own.sh \
+		timeout -k 1 12 bash "$tmp/tick.cutstop" "$src" "$root" 0 1); rc=$?; } 2>/dev/null
+	check 2 "cut stop: the loop dies after its TERM" test "$rc" = 137 -a -e "$root/term-sent"
+	check 2 "cut stop: the runner is gone" wait_until 3 gone "$runner"
+	check 2 "cut stop: the writer that ignores TERM is still alive" kill -0 "$(cat "$tmp/stubborn.pid")"
+	check 2 "cut stop: no result yet" test ! -e "$owner/result.json"
+	PATH=$tmp/bin2:$PATH tick || return 1
+	[ ! -e "$owner/result.json" ] || check 2 "cut stop: the writer is drained before the result says stopped" writer_gone
+	PATH=$tmp/bin2:$PATH tick 2 && ran "$alias_req" blue || return 1
+	check 2 "cut stop: the next loop drains the surviving writer" writer_gone
+	check 2 "cut stop: no role starts beside the writer" test ! -e "$tmp/started-beside-writer"
+	check 2 "cut stop: the request ends stopped" result "$owner" stopped stopped
+	check 2 "cut stop: the forbidden write is restored" cmp -s "$tmp/original" "$wt/out/node/Z01/evidence.md"
+	end_run "$alias_req" blue ended && tick 2 || return 1
+	check 2 "cut stop: the next role gets no violation" no_violation "$alias_req"
+	check 2 "cut stop: the next role ends" result "$alias_req" ended ended
+}
+
+stop_other || fail "S60-AC-1 the stop of another unit's waiting request did not finish"
+stop_order || fail "S60-AC-1 the stop of requests 9 and 10 did not finish"
+stop_retry || fail "S60-AC-1 the retried publication did not finish"
+stop_cut || fail "S60-AC-2 the cut stop did not finish"
+kill_own "$tmp" "$tmp/stubborn.pid"
+
 [ "$fails" = 0 ]
