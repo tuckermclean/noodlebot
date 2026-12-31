@@ -830,7 +830,7 @@ def convert(opts):
         raise Needs(needs_lines(asks))
     if "token_mix" in parsed and any(isinstance(t["billing"], dict) for t in targets.values()):
         notes.append("note: the catalog's token_mix, which weighs input and output prices, is not carried over: "
-                     "inference.json has no field for it")
+                     "add token_mix to the inference.json candidate by hand")
     # a rates choice is for a whole pool: say where it takes the place of a price the catalog gives
     for pool in used:
         rates = plans[pool]["rates"]
