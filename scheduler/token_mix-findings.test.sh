@@ -451,5 +451,80 @@ for action in ("release", "settle"):
 for side in ("input", "output"):
     check(f"AC-4 oversized token_mix {side} is unavailable in the report", oversized_report, side)
     check(f"AC-1 oversized token_mix {side} is rejected by targets.load", oversized_load, side)
+
+def denied(snap, reason, **options):
+    before = (state / "capacities.json").read_bytes()
+    result = route(snap, **options)
+    assert not result["target"] and not result["claim_id"], result
+    assert result["rejected"] == {name: reason for name in ("cheap-output", "meter-x")}, result["rejected"]
+    assert (state / "capacities.json").read_bytes() == before, (state / "capacities.json").read_bytes()
+
+
+def admits(snap, **options):
+    # The control: with the one refusing input gone, the same request is admitted.
+    result = route(snap, **options)
+    assert result["target"] and result["claim_id"], result
+
+
+def corrupt_ledger(snap):
+    (state / "capacities.json").write_text("{corrupt")
+    denied(snap, "capacities.json is unreadable or corrupt")
+    context["seed"]()
+    admits(snap)
+
+
+def unusable_budget(snap):
+    context["seed"]()
+    budget.write_text("MONTHLY_USD=unusable\n")
+    denied(snap, "MONTHLY_USD in the monthly budget file %s must be a finite number, zero or more" % budget)
+    budget.unlink()
+    admits(snap)
+
+
+def pool_refusal(snap, entry, passing, reason):
+    context["seed"](meter=entry)
+    denied(snap, reason)
+    context["seed"](meter=passing)
+    admits(snap)
+
+
+def unsupported(snap, request, option):
+    context["seed"]()
+    denied(snap, "unsupported session kind or guard", **request, **option)
+    admits(snap, **request)
+
+
+def unknown_settlement(snap):
+    now = time.time()
+    month = capacity.month_of(now)
+    context["seed"](meter={"unknown_usd": 3, "months": {month: {"settled_usd": 0, "unknown_usd": 4}}})
+    with patch("time.time", return_value=now):
+        rec = route(snap)
+        assert rec["target"] and (rec["reserve"], rec["unknown_usd"]) == (1.5, 2), rec
+        assert capacity.target_event(state, rec, "settle")
+        entry = profiles()["meter"]
+        assert rec["key"] not in entry["claims"], entry
+        assert entry.get("ended") == [{"claim": rec["key"], "time": now, "reserve": 1.5}], entry
+        assert (entry["unknown_usd"], entry.get("settled_usd", 0)) == (5, 0), entry
+        assert entry["months"] == {month: {"settled_usd": 0, "unknown_usd": 6}}, entry["months"]
+        before = (state / "capacities.json").read_bytes()
+        assert capacity.target_event(state, rec, "settle") is False
+        assert (state / "capacities.json").read_bytes() == before, profiles()
+
+
+check("AC-1 corrupt ledger admits nothing", corrupt_ledger)
+check("AC-1 unusable monthly budget admits nothing", unusable_budget)
+# The cap is 25 and the reserve 1.50: an exposure of 23.50 just fits.
+for name, field, amount in (("unknown charges", "unknown_usd", lambda usd: usd),
+                            ("ended reservations", "ended", lambda usd: [{"reserve": usd, "time": 0}])):
+    check(f"AC-1 pool exposure counts {name}", pool_refusal, {field: amount(24)}, {field: amount(23.5)},
+          "pool spend cap 25.00 would be exceeded")
+check("AC-1 balance hold admits nothing", pool_refusal, {"balance_hold": True}, {"balance_hold": False},
+      "balance hold")
+check("AC-1 balance below the cap admits nothing", pool_refusal, {"balance_usd": 24}, {"balance_usd": 25},
+      "balance below admission budget")
+check("AC-1 unsupported session kind admits nothing", unsupported, {}, {"kind": "unsupported"})
+check("AC-1 unsupported guard admits nothing", unsupported, {"role": "triage"}, {"guard": "unsupported"})
+check("AC-3 unknown charge retains the reservation once", unknown_settlement)
 sys.exit(bool(context["fails"]))
 PY
