@@ -41,7 +41,7 @@ Build a node with `/noodlebot:node <ID>`. This section is this repository's part
 - **Tests:** the quick gate is the change's red targets plus the test files of each file it touches (for
   `scheduler/<name>.sh` or `.py`, `scheduler/<name>.test.sh` and `scheduler/<name>-*.test.sh`; for another file, the
   test files that name it), run through `TEST_JOBS=2 make test TESTS="<files>"`, so that a change to
-  `scheduler/loop.sh`, whose quick gate is about a hundred test files, runs two at a time. The whole `make test` runs
+  `scheduler/loop.sh`, whose quick gate is about a hundred test files, runs two at a time. With `SCHED_TEST_SLOT` set (the Tuning table of the README), a large gate (at least `SCHED_TEST_SLOT_FILES` test files, 50 by default) is started once, as the harness's background run with a time limit that covers the wait and the run, and is not started again while it says `SLOT waiting`. The whole `make test` runs
   in CI on the PR (`.github/workflows/test.yml`); a session does not run it locally. A script that repeats the tests (a mutation sweep) applies each mutant in a scratch copy of the tree, never in the node's own worktree, and runs one test file at a time. Tests are the `*.test.sh` files
   and `scheduler/testdata/` (the frozen paths). A red target has the form
   `sh scheduler/<name>.test.sh` (or `bash` for `loop.test.sh`). A new script gets its own
