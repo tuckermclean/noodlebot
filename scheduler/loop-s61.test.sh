@@ -123,6 +123,43 @@ s23ok se "S61-AC-3: with the unit's policy copy unusable a request waits saying 
 s23ok se "S61-AC-3: ... a reason that is neither a missing rung nor the router's" reason_lacks 8 'never start' 'no model can take it'
 s23ok se "S61-AC-3: ... with no route, session, claim or result, and request.json unchanged" never_started 8
 
+# S61-AC-3, the review's finding: a unit copy that is there but is no regular file is unavailable, never replaced by the owner's policy. Each
+# request is at rung 1, which the owner's policy has, so a fallback would launch it (the role calls end at once: s33release). A request that
+# was checked leaves roles/ before the copy changes again, so a usable copy launches nothing. A FIFO is never opened by this test.
+served() { [ -e "$(s33rdir se "$1")/route.json" ] || reason_has "$1"; }
+set_aside() { mv -T "$(s33rdir se "$1")" "$S23/se/done.$1"; }
+unit_copy() {   # <command>...: the unit's policy copy is removed, then made by the command, whose last word is its path
+	local f=$(s33unit se)/models.json
+	rm -rf -- "$f" && { [ $# = 0 ] || "$@" "$f"; }
+}
+not_regular() {   # <id> <what>
+	plant "$1" tester 1 || exit 1
+	s23okw se "S61-AC-3: with the unit's policy copy $2 the request is served" 15 served "$1"
+	s23ticks 1 se
+	s23ok se "S61-AC-3: with the unit's policy copy $2 the request waits saying the policy is unavailable" reason_has "$1" 'policy is unavailable'
+	s23ok se "S61-AC-3: ... ($2) with no route, session, claim or result, and request.json unchanged" never_started "$1"
+	set_aside "$1" || exit 1
+}
+set_aside 8 || exit 1
+s33release se
+unit_copy mkdir || exit 1
+not_regular 9 "a folder"
+unit_copy mkfifo || exit 1
+not_regular 10 "a FIFO"
+unit_copy ln -s "$S23/se/no-such-policy" || exit 1
+not_regular 11 "a dangling symlink"
+
+# the copy that is used shows in request 7's reason: the owner's policy gives tester 1 rung, the linked copy 2
+python3 -I -c 'import json, sys
+p = json.load(open(sys.argv[1]))
+p["tester"] = {"ladder": p["tester"]["ladder"] * 2}
+json.dump(p, open(sys.argv[2], "w"))' "$S23/se/home/.config/noodlebot/models.json" "$S23/se/two-rungs.json" || exit 1
+unit_copy ln -s "$S23/se/two-rungs.json" || exit 1
+s23okw se "S61-AC-3: a unit copy that is a symlink to a regular file is the policy used" 15 reason_has 7 'has 2 rungs' 'never start'
+unit_copy || exit 1
+s23okw se "S61-AC-3: with no unit copy the owner's policy is used" 15 reason_has 7 'has 1 rung,' 'never start'
+s23ok se "S61-AC-3: ... and request 7 still has no route, session, claim or result" never_started 7
+
 echo "== S61-AC-7: an eligible review stopped before launch"
 s23ok se "S61-AC-7: the eligible review still waits, with no route and no result" sh -c '[ ! -e "$1/route.json" ] && [ ! -e "$1/result.json" ]' sh "$(s33rdir se 2)"
 s33end_node se
