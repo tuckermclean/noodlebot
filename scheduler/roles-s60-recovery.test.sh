@@ -453,4 +453,68 @@ stop_retry || fail "S60-AC-1 the retried publication did not finish"
 stop_cut || fail "S60-AC-2 the cut stop did not finish"
 kill_own "$tmp" "$tmp/stubborn.pid"
 
+# The loop dies during a pick: the tree's marker names a request that never started. Another unit's request for the same
+# tree, with a staged note, is then stopped in a tick whose start hold stands, so that the dead pick is not served again.
+cat >"$tmp/cutpick" <<'BASH'
+router_call() { : >"$root/pick-cut"; kill -s KILL "$$"; }
+BASH
+sed '/^for ((i=0;/i . "$root/../cutpick"' "$tmp/tick" >"$tmp/tick.cutpick" && grep -q '/cutpick"$' "$tmp/tick.cutpick" ||
+	{ fail "S60-AC-2 setup of the cut pick"; exit 1; }
+pick_cut() {
+	fresh cut-pick && queue "$owner" slice_reviewer || return 1
+	{ (timeout -k 1 12 bash "$tmp/tick.cutpick" "$src" "$root" 0 1); rc=$?; } 2>/dev/null
+	check 2 "cut pick: the loop dies in the pick" test "$rc" = 137 -a -e "$root/pick-cut"
+	check 2 "cut pick: the tree has a marker of a request that never started" \
+		test "$(readlink "$root"/state/repo/role-worktrees/*)" = "$owner" -a ! -e "$owner/route.json" -a ! -e "$owner/snapshot"
+	queue "$alias_req" final_reviewer && stage "$alias_req" && rm "$next/session.pid" || return 1
+	tick 1 1 && tick && tick || return 1
+	check 2 "cut pick: the stopped request of the same tree gets its result" stopped_once "$alias_req"
+	check 2 "cut pick: its note is published once, with no loss" brief_is "$tmp/expected"
+	check 2 "cut pick: the request of the dead pick starts" ran "$owner" red
+	[ -e "$owner/ran.red" ] || return 0
+	end_run "$owner" red ended && tick 2 || return 1
+	check 2 "cut pick: the request of the dead pick ends" result "$owner" ended ended
+	check 2 "cut pick: it gets no violation" no_violation "$owner"
+}
+
+# A request being stopped has a stale session.pid that names another's process group: its leader is gone and one member
+# lives. The group is this test's own: the member names the scratch folder, neither the request's folder nor its tree,
+# and ends by itself after 30 s.
+cat >"$tmp/member.sh" <<'SH'
+i=0
+while [ -d "$1" ] && [ "$i" -lt 600 ]; do
+	sleep 0.05
+	i=$((i + 1))
+done
+SH
+cat >"$tmp/leader.sh" <<'SH'
+cd / || exit 1
+echo "$$" >"$1/foreign.group"
+sh "$1/member.sh" "$1" </dev/null >/dev/null 2>&1 &
+echo "$!" >"$1/foreign.member"
+SH
+alive_member() { grep -qs '^State:[[:space:]]*[RSD]' "/proc/$member/status"; }
+in_group() {
+	local st
+	st=$(cat "/proc/$member/stat") || return 1
+	set -- ${st##*) }
+	[ "$3" = "$group" ]
+}
+stale_group() {
+	fresh foreign && queue "$owner" slice_reviewer || return 1
+	setsid -w sh "$tmp/leader.sh" "$tmp" || return 1
+	group=$(cat "$tmp/foreign.group") member=$(cat "$tmp/foreign.member")
+	check 2 "foreign group: the member is this test's own" wait_until 3 kill_own_ok "$tmp" "$member"
+	check 2 "foreign group: its leader is gone and the member is in it" eval '[ ! -e "/proc/$group" ] && in_group'
+	echo "$group" >"$owner/session.pid"
+	echo "its unit's session has ended" >"$owner/stopping"
+	tick || return 1
+	check 2 "foreign group: the request ends stopped" result "$owner" stopped
+	check 2 "foreign group: the stop leaves its live member alone" alive_member
+}
+
+pick_cut || fail "S60-AC-2 the stop after a cut pick did not finish"
+stale_group || fail "S60-AC-2 the stop with a foreign group did not finish"
+kill_own "$tmp" "$tmp/foreign.member"
+
 [ "$fails" = 0 ]
