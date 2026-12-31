@@ -311,7 +311,7 @@ Read the owner's answers to the first PR's questions (the replies on the adoptio
   the dispatch's `model` and `effort` parameters, overriding the agent definition's frontmatter. With no role request command and without the file, the
   resolution review passes neither parameter and the agent definition's frontmatter is used. Under the role request command the run names, the resolution review is a role request at rung 1, waited on until it has a result, and a run of it that ends with no verdict is run again one rung up; after its last rung fails, one `difficult` request with the same agent and everything the earlier attempts were given, then the node skill's step 7 stop (here, the rule for a rejected re-review below). Nothing is pushed until it approves; on
   `request_changes` fix the findings as new commits and run one more new reviewer. A second rejection pushes nothing:
-  comment the findings on the PR, `git reset --hard origin/<branch>` and end. Then push the branch and comment on the PR with what was merged.
+  comment the findings on the PR, `git reset --hard origin/<branch>` and end. Then push the branch and comment on the PR with what was merged. Each role's rungs are counted by its own ladder. A rejected step is not repeated. The node skill's rules for refused, unlaunched and startup-failed requests apply.
 - **`--feedback <N>`**: first, `git fetch origin` and merge `origin/<default branch>` into the branch as `--update` does
   (a merge commit, never a rebase or a force push). Keep both sides where a conflict needs no judgment, and leave no
   conflict markers. After the merge, renumber a clashing node ID as `--update` does, and run `--update`'s checks until

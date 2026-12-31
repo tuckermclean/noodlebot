@@ -595,6 +595,40 @@ model, tier, effort and rung. The file `profile` beside it in that folder holds 
 session gets no `NOODLEBOT_MODELS`: S24's dispatch rules use the agents' frontmatter until S34 routes the dispatches.
 A version 1 file, or no file, is unchanged, and its sessions have no `route.json`.
 
+### Role requests
+
+A unit's session asks for its role sessions with `roles.py start`, then follows each one with `roles.py wait --id <n>`.
+A request is the folder `roles/<n>/` of the unit's state folder (for a node, `$NOODLEBOT_DATA/state/<name>/node/<ID>/`).
+`wait` prints the request's status while it has no result and exits 3 when its timeout passes first; once there is a
+result, it prints the result's JSON on one line and exits 0. The table gives, for each state, what `wait` prints and
+which files of `roles/<n>/` show it.
+
+| State | `wait` prints | Files of `roles/<n>/` |
+|---|---|---|
+| Refused at `start` | nothing: `start` exits 2 and says why on stderr | no `roles/<n>/` folder: nothing is written |
+| Not served yet | `waiting: not served yet` | `request.json`, no `status` |
+| A rung that does not exist | `waiting: <role> rung <k> does not exist: its ladder has <n> rungs, so this request can never start` | `status` |
+| An unavailable policy | `waiting: the policy is unavailable: <reason>` | `status` |
+| A router failure | `waiting: the router could not pick (exit <n>)` | `status` |
+| No model can take it (a quota or capacity hold) | `waiting: no model can take it: role <role>, rung <k>: <reasons>` | `status` |
+| Running | `running` | `status`, `route.json`, `session.pid` |
+| Ended with no route (never launched) | the result: `outcome` `stopped`, its `routes` empty or only `refused`, `limit` or `error` | `result.json` |
+| A startup failure | the result: `outcome` `failed`, its route `failed` too | `session.stderr` holds the shell's error (`Argument list too long`, issue #506); `session.jsonl` has no harness output |
+| Launched with no verdict | the result: `outcome` `ended`, or `failed` when the session's exit code is not 0, or `stopped` when the unit's session ends while the review runs; its route; an empty `report` | `session.jsonl` holds the harness's output; no report in `result.json` |
+| Not established | the result, with its route | `route.json`; no report, and neither the startup failure's error nor the harness's output |
+
+Other waits the loop gives (an unreadable `request.json`, a pick it cannot read, a pool that refuses the claim, a route
+it cannot record) show their own `waiting: <reason>` in `status`. A request whose model refused it, or whose session
+ended on a usage limit or a provider error, shows `waiting: restarting after` and the cause until the next tick starts
+it on another model of its rung. While routed starts are off (no valid version 2 policy with a catalog) or a start is
+held (the throttle or the disk hold), the loop checks and serves no request, so its status does not change (`waiting: not
+served yet` if it was never served) while its unit's session runs.
+
+To find the requests already stranded, look for no `result.json`, no `route.json`, and a `rung` in `request.json` above
+the role's ladder in the unit's `models.json` (the owner's `~/.config/noodlebot/models.json` when the unit has none). A
+stranded request stays: noodlebot does not edit or reassign it. Ending the unit's session stops such a request with no
+route.
+
 ## Model catalog
 
 The owner lists the models the machine may run in one file, `~/.config/noodlebot/catalog.json`: for each model its pool,

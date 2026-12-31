@@ -25,9 +25,11 @@ the graph regime: the unit adopt/@UNIT@. No human is watching.
 - Role requests: the role request command the run names is "$NOODLEBOT_ROLES", the session's validated role
   request command, when that variable is set. Under it, every role dispatch is a role request: start it with its
   role, rung, agent and prompt file, then wait --id until it has a result, and a waiting or running answer is
-  never a failure. The rungs and the budget are the implementer ladder's, the number "ladder --role implementer"
+  never a failure. The implementer's rungs and the budget are the implementer ladder's, the number "ladder --role implementer"
   prints; after a role's last rung fails, one difficult request with the same agent and everything the earlier
   attempts were given, then the node skill's step 7 stop (here, the skill's own stop for a rejected re-review).
+  Each role's rungs are counted by its own ladder. A rejected step is not repeated. The node skill's rules for
+  refused, unlaunched and startup-failed requests apply.
 - Forge: every forge operation (a PR, an issue, a comment, a label, a CI run, a push) goes through the forge CLI,
   "$NOODLEBOT_FORGE" <family> <op> --opt value, which fetches credentials itself and prints JSON (a failed call
   exits non-zero). Examples: "$NOODLEBOT_FORGE" pr create --head @BRANCH@ --base main --title T --body-file F;
