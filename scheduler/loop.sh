@@ -2551,6 +2551,12 @@ role_lock_held() {
 	[ -d "$2" ] && role_lock_path "$2" && [ -L "$role_lock" ] || return 1
 	owner=$(readlink "$role_lock" 2>/dev/null) && [ "$owner" != "$1" ] && [ -e "$owner/request.json" ] && [ ! -e "$owner/result.json" ]
 }
+# role_in_turn <request dir>: 0 once the request started, or has an outcome to hand off. Only such a request keeps its tree's marker
+# from one tick to the next.
+role_in_turn() { [ -e "$1/route.json" ] || [ -e "$1/session.pid" ] || [ -e "$1/snapshot" ] || [ -e "$1/handoff.json" ]; }
+# role_lock_acquire <request dir> <canonical worktree>: 0 when the request owns the tree, 1 when another one does, 2 when the tree or its
+# marker cannot be reached. The marker of a request that is gone, done or not in its turn (a loop that died during its pick) is taken over:
+# a pending handoff holds back every request that is not in its turn, so waiting for that one would never end.
 role_lock_acquire() {
 	local q=$1 lock owner
 	[ -d "$2" ] && role_lock_path "$2" || return 2
@@ -2559,7 +2565,7 @@ role_lock_acquire() {
 	if ln -sT "$q" "$lock" 2>/dev/null; then return 0; fi
 	owner=$(readlink "$lock" 2>/dev/null) || return 1
 	[ "$owner" = "$q" ] && return 0
-	if [ ! -e "$owner/request.json" ] || [ -e "$owner/result.json" ]; then
+	if [ ! -e "$owner/request.json" ] || [ -e "$owner/result.json" ] || ! role_in_turn "$owner"; then
 		[ "$(readlink "$lock" 2>/dev/null)" = "$owner" ] && rm -f "$lock"
 		ln -sT "$q" "$lock" 2>/dev/null && return 0
 	fi
@@ -2802,6 +2808,8 @@ sys.exit(2 if claims is None else 0 if sys.argv[3] in claims else 3)' "$here" "$
 # role_handoff <request dir> <worktree> [<outcome> <route outcome> <reason>]: publish, write the terminal result, release the
 # worktree and settle the claim. A failed step is tried again at the next tick from the recorded outcome (role_pending, and
 # handoff.json after a loop restart). With a result.json already written only the release and the settlement are left.
+# The request owns its worktree from before the publication until its result is written: while another request owns it, the handoff
+# stays pending (a stopped request that waited has no marker of its own). A worktree that is gone has no owner to wait for.
 role_handoff() {
 	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g published=0
 	local -a pending=()
@@ -2821,6 +2829,10 @@ role_handoff() {
 	else
 		if [ ! -e "$q/handoff.json" ] && ! role_pending_store "$q" "$outcome" "$ro" "$why"; then
 			say "${saw:+$saw; }$(task_name "$d"): role request $n: its checked handoff cannot be recorded, it is tried again at the next tick"
+			return 1
+		fi
+		if [ -d "$wt" ] && ! role_lock_acquire "$q" "$wt"; then
+			note "${saw:+$saw; }$(task_name "$d"): role request $n: its handoff waits, its worktree is not free"
 			return 1
 		fi
 		role_publish_notes "$q" "$wt" || return 1
@@ -2969,7 +2981,8 @@ sys.exit(0 if ok else 1)' "$1" "$2" 2>/dev/null
 # role_stop <request dir> <worktree>: S33-AC-5: the unit's session has ended, so the request is stopped. Its stopping file goes first: role_tick stops a request with
 # one at each tick until its result is written, so a stop that did not finish (its kill, or its result) is finished at the next tick, never taken for a
 # role session's end. A running role session (session.pid names a live run-session.sh) is stopped as a unit's session is (stop_group: its process group,
-# TERM and then KILL), and the route it runs on (route.json) is recorded with outcome stopped. A request that waits has no route of its own; its
+# TERM and then KILL). When its runner is gone (a loop that died during the stop), what is left of its own group is ended the same way, as role_end
+# does (role_group_own). The route it runs on (route.json) is recorded with outcome stopped. A request that waits has no route of its own; its
 # routes.json (the refused routes) stays in its result. S36-AC-5: the stopped session's own check never ran (run-session.sh was ended with its group), so once
 # the group is gone its worktree is checked and, on a violation, put back (role_recheck); the result stays stopped, carries `role violation: <reason>` as its
 # reason and has no report, and the one status line says the violation. result.json says stopped (role_finish, written last of the files), then session.pid
@@ -2980,12 +2993,12 @@ role_stop() {
 	d=${1%/roles/*} n=${1##*/}
 	role_put "$q/stopping" "its unit's session has ended" || { say "${saw:+$saw; }$(task_name "$d"): role request $n: its stop cannot be written, it is tried again at the next tick"; return 1; }
 	p=$(cat "$q/session.pid" 2>/dev/null)
-	if [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && role_live "$q"; then
+	if [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && { role_live "$q" || { kill -0 -- "-$p" 2>/dev/null && role_group_own "$p" "$q" "$wt"; }; }; then
 		[ $(( $(date +%s) - ${role_survived[$q]:-0} )) -ge 30 ] || return 1
 		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session (pid $p) survived SIGKILL, it is stopped again at the next tick"; return 1; }
 	fi
 	{ [ -e "$q/route.json" ] || [ -e "$q/profile" ]; } && ro=stopped   # either one: the route may hold a claim (none before launch)
-	role_recheck "$q" "$wt"   # the group is gone (stop_group has returned, or no live session was found)
+	role_recheck "$q" "$wt"   # the group is gone (stop_group has returned, or nothing of it was found)
 	[ ! -s "$q/violation" ] || why="role violation: $(head -n 1 "$q/violation")"
 	role_handoff "$q" "$wt" stopped "$ro" "$why"
 }
@@ -3010,7 +3023,7 @@ role_tick() {
 		case ${d%/*} in */pr) wt=$wtroot/pr-$id ;; *) wt=$wtroot/$id ;; esac   # the unit's worktree, where its role sessions run
 		tree[$q]=$(role_worktree_path "$wt")
 		[ ! -e "$q/result.json" ] || continue
-		[ -e "$q/route.json" ] || [ -e "$q/session.pid" ] || [ -e "$q/snapshot" ] || [ -e "$q/handoff.json" ] || continue
+		role_in_turn "$q" || continue
 		role_lock_acquire "$q" "${tree[$q]}" || busy[${tree[$q]}]=1   # a second role already in that tree
 	done
 	for q in "${unfinished[@]}"; do
