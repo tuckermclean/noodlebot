@@ -60,7 +60,9 @@ way.
   must see the same `NOODLEBOT_DATA`; the root may not lie inside a Git working tree.
 - **The graph regime.** A repository under it has `docs/graph.yaml` (nodes with id, name, deps,
   track, summary), one spec per node `nodes/<ID>-<name>.md`, and an `AGENTS.md` "Building a node"
-  section. `check-regime.py` checks the first two.
+  section. `check-regime.py` checks the first two. A graph may also carry `groups:`, a list of systems, each with
+  subsystems that list node ids, giving a node one primary subsystem (nodes W15–W17); it changes no dependency, state
+  or scheduling decision.
 - **Adopted repositories** (nodes A02–A08). A repository brought into the regime by `/noodlebot:adopt` has its whole
   existing code in the graph, not only the work still to do. A node has a `status`: `planned` (work to build, the
   default), `imported` (code that already exists, described by its spec) or `pinned` (imported, with every criterion
