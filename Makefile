@@ -463,6 +463,10 @@ TESTS = \
 	scheduler/loop-t12.test.sh \
 	scheduler/readme-t12.test.sh \
 	scheduler/api-p05.test.sh \
+	scheduler/roles-s61.test.sh \
+	scheduler/loop-s61.test.sh \
+	plugin/skills/node/skill-s61.test.sh \
+	scheduler/readme-s61.test.sh \
 	scheduler/role-runs-c07-evidence.test.sh \
 	scheduler/role-runs-c07-gaps.test.sh \
 	scheduler/role-runs-c07.test.sh \
