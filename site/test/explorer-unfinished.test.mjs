@@ -286,3 +286,16 @@ test('W14-AC-6 a poll that changes only a node\'s text or running state moves no
   assert.deepEqual(positions(after), positions(before));
   assert.deepEqual(size(after), size(before));
 });
+
+test('W14-AC-3: in an all-finished repository a named node that the filters exclude keeps its details and the filter links', async () => {
+  const done = () => repoOf(history().filter((n) => ['F1', 'F2', 'F3', 'F4'].includes(n.id)));
+  for (const view of [{ node: 'F3', tracks: ['later'], states: null }, { node: 'F3', tracks: null, states: ['merged'] }]) {
+    const page = await repoPage(done(), view);
+    const label = JSON.stringify(view);
+    assert.equal(by(explorer(page), 'data-panel', 'F3').length, 1, `its details are open ${label}`);
+    assert.ok(by(explorer(page), 'data-filter').length > 0, `the filter links ${label}`);
+    assert.equal(control(page).attrs['data-history'], 'off', `the history control ${label}`);
+    assert.equal(note(page, 'all-finished').length, 1, `no work remains ${label}`);
+    assert.equal(svgOf(page), undefined, `no empty diagram ${label}`);
+  }
+});
