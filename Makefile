@@ -467,6 +467,8 @@ TESTS = \
 	scheduler/loop-s61.test.sh \
 	plugin/skills/node/skill-s61.test.sh \
 	scheduler/readme-s61.test.sh \
+	scheduler/token_mix.test.sh \
+	scheduler/token_mix-findings.test.sh \
 	scheduler/role-runs-c07-evidence.test.sh \
 	scheduler/role-runs-c07-gaps.test.sh \
 	scheduler/role-runs-c07.test.sh \
