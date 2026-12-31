@@ -10,8 +10,8 @@
 #             start naming the model's catalog name, the refused model held, no start used (starts 1). When that call ends well,
 #             roles/1/result.json is ended with its report and two routes in order (the refused one: outcome refused; the other: ended), and
 #             `roles.py wait` prints it (exit 0).
-#   the end   two more requests: an implementer (running on the model that is not held) and a tester at rung 2 (past the ladder's end:
-#             it waits, never started). The capacity ledger holds the running request's claim. The node's call ends (its question). The
+#   the end   two more requests: an implementer (running on the model that is not held) and a final reviewer whose one model is on a pool
+#             this loop is not given (no pool can take it: it waits, never started). The capacity ledger holds the running request's claim. The node's call ends (its question). The
 #             loop stops the running role session (its process is gone), roles/2/result.json says stopped with the one route it ran on, the
 #             waiting request 3 is stopped too with no route, `roles.py wait` prints each (exit 0), the first request's result stands, and
 #             the ledger holds no claim of request 2 any more.
@@ -77,6 +77,14 @@ s23new se
 s32pools se
 s32catalog se
 s32policy se
+# final_reviewer: one rung of tier 2, whose one model sits on a pool this loop is not given: its request is valid and waits
+s23profile se poolgamma AUTH=oauth
+python3 -I -c 'import json, sys
+p, c = (json.load(open(f)) for f in sys.argv[1:])
+p["final_reviewer"] = {"ladder": [{"tiers": [2, 2], "effort": "high"}]}
+c["models"].append({"name": "cat-gamma", "pool": "poolgamma", "model": "fake-id-gamma", "efforts": ["high"], "tier": 2, "cost": "subscription"})
+for f, v in zip(sys.argv[1:], (p, c)):
+    json.dump(v, open(f, "w"))' "$S23/se/home/.config/noodlebot/models.json" "$S23/se/home/.config/noodlebot/catalog.json"
 s33todo se "tester 1 noodlebot-tester"
 s23loop se SCHED_PROFILES=poolalpha,poolbeta SCHED_MAX=1
 lse=$s23pid
@@ -111,10 +119,10 @@ s23ok se "S33-AC-5: ... outcome ended, its report, and two routes in order: the 
 s23ok se "S33-AC-5: roles.py wait --id 1 prints it (refused and ended in it) and exits 0" wait_prints se 1 '"refused"' '"ended"' '"routes"'
 
 echo "== S33-AC-5: a unit's session that ends stops its running role sessions and marks their requests stopped"
-s33todo se "implementer 1 noodlebot-implementer" "tester 2 noodlebot-tester"
+s33todo se "implementer 1 noodlebot-implementer" "final_reviewer 1 noodlebot-reviewer"
 s23okw se "S33-AC-5: the second request (an implementer) is started as a role session" 25 call_found se "$S33_PROMPT implementer 1"
 c4=$(s33end_calls_with se "$S33_PROMPT implementer 1" | cut -d' ' -f1)
-s23okw se "S33-AC-5: the third request (a tester at rung 2, past the ladder) waits: status says 'waiting: ...'" 10 status_waits se 3
+s23okw se "S33-AC-5: the third request (a final reviewer no pool can take) waits: status says 'waiting: ...'" 10 status_waits se 3
 s23ok se "S33-AC-5: ... and holds no route" sh -c '[ -s "$1/status" ] && [ ! -e "$1/route.json" ]' sh "$(s33rdir se 3)"
 s23okw se "S33-AC-5: the running request 2 is running (status running, no result, a live process)" 10 status_is se 2 running
 s23ok se "S33-AC-5: ... its role call is a live process and has no result yet" live_nores se "$c4" 2
