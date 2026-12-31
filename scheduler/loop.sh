@@ -318,6 +318,8 @@
 # the guard role, the route and the reason. A role session that run-session.sh did not end by itself (run-session.sh was killed, or role_stop ended the
 # session's process group with its unit's session) leaves no session.rc, so the loop makes that check (role_recheck, from role_end and role_stop) once
 # the session is gone: role_end ends the request failed with the violation as above; role_stop keeps outcome stopped and says the violation in its line.
+# S60: a request with a violation ends only once its worktree is known to be restored (role_restore). Until then it waits with the reason in its status
+# and one status line, keeps its worktree, and no session of its unit starts there (role_unit_free); each tick tries the restore again.
 # Every forge call goes through forge.py (G04), which
 # runs the token script ~/.config/noodlebot/token (named by NOODLEBOT_FORGE_TOKEN_SCRIPT, exported below) once per process; the loop holds no token.
 set -u -o pipefail
@@ -2573,11 +2575,28 @@ role_lock_acquire() {
 }
 # role_wait <request dir> <unit name> <id> <reason>: the request waits for the reason: its status says "waiting: <reason>" and one status line
 # says "role request <id>: not started, <reason>" per change of the reason (role_said keeps the one said last; unset when the request starts).
+# A fifth argument replaces "not started". A status that could not be written is written at a later tick, with no second line.
 role_wait() {
+	local now=''
+	{ read -r now <"$1/status"; } 2>/dev/null
+	[ "$now" = "waiting: $4" ] || role_put "$1/status" "waiting: $4"
 	[ "${role_said[$1]:-}" = "$4" ] && return 0
 	role_said[$1]=$4
-	role_put "$1/status" "waiting: $4"
-	say "${saw:+$saw; }$2: role request $3: not started, $4"
+	say "${saw:+$saw; }$2: role request $3: ${5:-not started}, $4"
+}
+# role_unit_free <unit dir> <saw>: S60: 1, with one status line per request, while a request of the unit in its turn has no result. What is left
+# of it (a restore, a publication) still writes the unit's worktree and moves its branch, so no session of the unit starts there and free_branch
+# does not take the branch: a restore that succeeds later would undo their work.
+role_unit_free() {
+	local rf q
+	for rf in "$1"/roles/*/request.json; do
+		q=${rf%/request.json}
+		[ -e "$rf" ] && [ ! -e "$q/result.json" ] && role_in_turn "$q" || continue
+		[ "${role_said[$1]:-}" = "$q" ] || say "$2; $(task_name "$1"): its worktree is not free, role request ${q##*/} is not finished there"
+		role_said[$1]=$q
+		return 1
+	done
+	unset "role_said[$1]"
 }
 # held_models: the models router.py holds (state/model-holds.json: a hold that has not ended), one name a line. router.py pick does not exclude them
 # (router.py start does, for a unit's start): a role request's pick excludes them as well (role_serve).
@@ -2748,37 +2767,45 @@ except OSError:
 # session.rc, so a session that was killed with run-session.sh (role_end finds it gone) or stopped with its unit's session (role_stop ends its process group)
 # leaves no session.rc and no violation, and its worktree would never be checked or put back. The worktree is judged as run-session.sh judges it: from the
 # request's snapshot, by the guard role of request.json (role_check.py check, with the guard of this checkout's plugin). A change the rule forbids, or a
-# check that cannot run, is the one line in <request dir>/violation (renamed into place), and the worktree is put back to the snapshot (role_check.py
-# restore; a failed restore is appended to the reason). The caller waits until the role session's own group is gone. If the runner
-# recorded a violation but left no session.rc, repeat restoration before publishing notes: it may have stopped during restoration.
-# A leftover process that left the session's process group is outside both checks.
+# check that cannot run, is the one line in <request dir>/violation (renamed into place); role_handoff puts the worktree back (role_restore). A violation
+# that cannot be recorded returns 1: nothing is restored or handed off, and the next tick checks again. The caller waits until the role session's own
+# group is gone. A leftover process that left the session's process group is outside both checks.
 # S60: a complete snapshot with route.json or profile shows that the session ran: one that lost its route.json is checked too.
 role_recheck() {
-	local q=$1 wt=$2 guard chk='' chkrc=1 reason previous=''
-	[ -d "$wt" ] && [ -e "$q/snapshot/complete" ] && [ ! -e "$q/session.rc" ] || return 0
+	local q=$1 wt=$2 guard chk='' chkrc=1 reason
+	[ -d "$wt" ] && [ -e "$q/snapshot/complete" ] && [ ! -e "$q/session.rc" ] && [ ! -s "$q/violation" ] || return 0
 	[ -e "$q/route.json" ] || [ -e "$q/profile" ] || return 0
-	if [ -s "$q/violation" ]; then
-		previous=$(head -n 1 "$q/violation")
-		reason=${previous%'; the worktree could not be restored'}
-	else
-		guard=$(python3 -I -c 'import json, sys
+	guard=$(python3 -I -c 'import json, sys
 g = json.load(open(sys.argv[1])).get("guard")
 print(g if g in ("tester", "implementer", "reviewer") else "")' "$q/request.json" 2>/dev/null)
-		if [ -n "$guard" ]; then
-			chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$q/snapshot" --role "$guard" --guard "$here/../plugin/hooks/guard.py" 2>&1 >/dev/null)
-			chkrc=$?
-		fi
-		[ "$chkrc" != 0 ] || return 0
-		reason=$(printf '%s\n' "$chk" | head -n 1)
-		reason=${reason#"${reason%%[![:space:]]*}"} reason=${reason%"${reason##*[![:space:]]}"}
-		[ "$chkrc" = 2 ] && [ -n "$reason" ] || reason='the result check could not run'
-		role_put "$q/violation" "$reason" ||
-			say "${saw:+$saw; }$(task_name "${q%/roles/*}"): role request ${q##*/}: the violation of its role session cannot be recorded"
-		previous=$reason
+	if [ -n "$guard" ]; then
+		chk=$(python3 -I "$here/role_check.py" check --worktree "$wt" --dir "$q/snapshot" --role "$guard" --guard "$here/../plugin/hooks/guard.py" 2>&1 >/dev/null)
+		chkrc=$?
 	fi
-	python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$q/snapshot" >/dev/null ||
-		reason="$reason; the worktree could not be restored"
-	[ "$previous" = "$reason" ] || role_put "$q/violation" "$reason"
+	[ "$chkrc" != 0 ] || return 0
+	reason=$(printf '%s\n' "$chk" | head -n 1)
+	reason=${reason#"${reason%%[![:space:]]*}"} reason=${reason%"${reason##*[![:space:]]}"}
+	[ "$chkrc" = 2 ] && [ -n "$reason" ] || reason='the result check could not run'
+	role_put "$q/violation" "$reason" && return 0
+	role_wait "$q" "$(task_name "${q%/roles/*}")" "${q##*/}" 'the violation of its role session cannot be recorded, its result check is tried again at each tick' 'its handoff waits'
+	return 1
+}
+# role_violation <request dir>: the reason of the recorded violation. The runner's note of a failed restore is left out: role_restore decides.
+role_violation() { sed '1s/; the worktree could not be restored$//;1q' "$1/violation"; }
+# role_restore <request dir> <worktree>: S60: 0 once the worktree of a request with a violation is known to be back at its snapshot:
+# <request dir>/restored exists, written by run-session.sh or here after a restore that succeeded (a restore without it is made again, which changes
+# nothing in a restored worktree), or the worktree is gone. Else 1: the request waits with the reason, and the next tick tries again.
+role_restore() {
+	local q=$1 wt=$2 err
+	[ ! -e "$q/restored" ] && [ -d "$wt" ] || return 0
+	if err=$(python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$q/snapshot" 2>&1 >/dev/null); then
+		{ : >"$q/restored"; } 2>/dev/null && return 0
+		err='the restore succeeded, but that cannot be recorded'
+	fi
+	err=${err##*$'\n'}
+	role_wait "$q" "$(task_name "${q%/roles/*}")" "${q##*/}" 'its worktree could not be restored after a violation, the restore is tried again at each tick' \
+		"its handoff waits${err:+ ($err)}"
+	return 1
 }
 # Publish only for a terminal request, after the ordinary check or the fallback.
 # A write that acquires the store lock first is included; a later one is refused.
@@ -2809,7 +2836,9 @@ sys.exit(2 if claims is None else 0 if sys.argv[3] in claims else 3)' "$here" "$
 # worktree and settle the claim. A failed step is tried again at the next tick from the recorded outcome (role_pending, and
 # handoff.json after a loop restart). With a result.json already written only the release and the settlement are left.
 # The request owns its worktree from before the publication until its result is written: while another request owns it, the handoff
-# stays pending (a stopped request that waited has no marker of its own). A worktree that is gone has no owner to wait for.
+# stays pending (a stopped request that waited has no marker of its own). With a violation (the reason) nothing is published, written, released or
+# settled before the worktree is known to be restored (role_restore), and nothing is restored once it is. A worktree that is gone has no owner to
+# wait for, nothing to restore and no place for the notes (the request's note store keeps them).
 role_handoff() {
 	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g published=0
 	local -a pending=()
@@ -2835,7 +2864,8 @@ role_handoff() {
 			note "${saw:+$saw; }$(task_name "$d"): role request $n: its handoff waits, its worktree is not free"
 			return 1
 		fi
-		role_publish_notes "$q" "$wt" || return 1
+		[ -z "$why" ] || role_restore "$q" "$wt" || return 1
+		[ ! -d "$wt" ] || role_publish_notes "$q" "$wt" || return 1
 		if ! role_finish "$q" "$outcome" "$ro" "$why"; then
 			say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is tried again at the next tick"
 			return 1
@@ -2883,7 +2913,7 @@ print(json.load(open(sys.argv[1])).get("guard", ""))' "$q/request.json" 2>/dev/n
 }
 # role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
 # was not ended by run-session.sh: its process group is ended first when it is the request's own (stop_group, so a role call still alive writes nothing
-# after the check; the group a stale session.pid names is left alone: role_group_own), then its pid goes and its result is checked here (role_recheck). A violation (the violation
+# after the check; the group a stale session.pid names is left alone: role_group_own), then its result is checked here (role_recheck) and its pid goes. A violation (the violation
 # file: run-session.sh's result check found a change its guard role forbids, S36-AC-5) is the end whatever the rc: role_finish writes it failed, with
 # the reason `role violation: <the file's first line>` and no report; its claim is settled (cap_end); one status line names the unit, the request, the
 # guard role, the route and the reason. No refusal, limit or provider error restarts it. Otherwise a model refusal (rc not 0, and the last result says
@@ -2904,12 +2934,12 @@ role_end() {
 		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session's group (pid $p) survived SIGKILL, its end is tried again at the next tick"; return 1; }
 		unset "role_survived[$q]"
 	fi
+	role_recheck "$q" "$wt" || return 1   # session.pid stays: the next tick ends the request again, whatever became of its route.json
 	rm -f "$q/session.pid"
-	role_recheck "$q" "$wt"
 	outcome=failed; [ "$rc" = 0 ] && outcome=ended
 	if [ -s "$q/violation" ]; then   # S36-AC-5: the request ends failed, and no restart is taken (the branches below are skipped)
 		outcome=failed
-		why="role violation: $(head -n 1 "$q/violation")"
+		why="role violation: $(role_violation "$q")"
 	elif [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
 		if refusal_end "$q" && role_refused "$q"; then return 0; fi
 		if limit_exit "$q" && role_sideways "$q" limit; then return 0; fi
@@ -2984,7 +3014,7 @@ sys.exit(0 if ok else 1)' "$1" "$2" 2>/dev/null
 # TERM and then KILL). When its runner is gone (a loop that died during the stop), what is left of its own group is ended the same way, as role_end
 # does (role_group_own). The route it runs on (route.json) is recorded with outcome stopped. A request that waits has no route of its own; its
 # routes.json (the refused routes) stays in its result. S36-AC-5: the stopped session's own check never ran (run-session.sh was ended with its group), so once
-# the group is gone its worktree is checked and, on a violation, put back (role_recheck); the result stays stopped, carries `role violation: <reason>` as its
+# the group is gone its worktree is checked (role_recheck) and, on a violation, put back (role_handoff); the result stays stopped, carries `role violation: <reason>` as its
 # reason and has no report, and the one status line says the violation. result.json says stopped (role_finish, written last of the files), then session.pid
 # goes, the claim of the route is settled (cap_end, as role_end does), and the stopping file goes. A group that survives SIGKILL is tried again 30 s later,
 # and its line is said once per 10 minutes (note, as a unit's survivor's is).
@@ -2998,8 +3028,8 @@ role_stop() {
 		stop_group "$p" || { role_survived[$q]=$(date +%s); note "${saw:+$saw; }$(task_name "$d"): role request $n: its role session (pid $p) survived SIGKILL, it is stopped again at the next tick"; return 1; }
 	fi
 	{ [ -e "$q/route.json" ] || [ -e "$q/profile" ]; } && ro=stopped   # either one: the route may hold a claim (none before launch)
-	role_recheck "$q" "$wt"   # the group is gone (stop_group has returned, or nothing of it was found)
-	[ ! -s "$q/violation" ] || why="role violation: $(head -n 1 "$q/violation")"
+	role_recheck "$q" "$wt" || return 1   # the group is gone (stop_group has returned, or nothing of it was found)
+	[ ! -s "$q/violation" ] || why="role violation: $(role_violation "$q")"
 	role_handoff "$q" "$wt" stopped "$ro" "$why"
 }
 # role_tick: S33's pass of each tick. It is not held by the start hold for its stops and ends: a request whose role session runs while its unit's
@@ -3037,7 +3067,7 @@ role_tick() {
 			[ "$live" = 1 ] || role_stop "$q" "$wt"
 			continue
 		fi
-		if [ -s "$q/session.pid" ] || [ -e "$q/route.json" ]; then
+		if [ -s "$q/session.pid" ] || [ -e "$q/route.json" ] || [ -s "$q/violation" ]; then   # a violation is an end: never served again
 			role_end "$q" "$wt"
 			continue
 		fi
@@ -3257,6 +3287,7 @@ free_branch() {
 			if [ -e "$d/paused" ] || { [ -e "$d/session.pid" ] && alive "$(cat "$d/session.pid" 2>/dev/null)" "$k"; }; then
 				note "$saw; $br is checked out in $p, where a session runs"; return 1
 			fi
+			role_unit_free "$d" "$saw" || return 1
 			case $base in pr-*|issue-*) ;; *) echo "$br" >"$d/detached" || { note "$saw; cannot write $d/detached; $p keeps $br"; return 1; } ;; esac
 			case $base in pr-*) { git -C "$p" merge --abort; git -C "$p" reset -q --hard; } >/dev/null 2>&1 ;; esac
 			git -C "$p" checkout -q --detach 2>/dev/null || { note "$saw; detaching $p from $br failed"; return 1; }
@@ -3345,6 +3376,7 @@ start_update() {
 	# the adoption's own PR (spec/adopt, spec/adopt-<key>): the same template, run as /noodlebot:adopt --update
 	{ [ -n "$nid" ] || ! is_adopt_br "$br"; } || skill=adopt
 	[ -r "$here/$tmpl" ] || { note "$saw; no $tmpl; PR #$n not started"; return 1; }
+	role_unit_free "$d" "$saw" || return 1
 	mkdir -p "$d"
 	released=$(sh "$here/release-markers.sh" "$d") || { note "$saw; releasing PR #$n's markers failed"; return 1; }
 	if [ -n "$released" ]; then set_starts "$d" 0; say "$saw; PR #$n: $(echo "$released" | paste -sd';')"; fi
@@ -3403,6 +3435,7 @@ start_feedback() {
 	cmd=$(python3 -I -B "$here/harness.py" skill-command "$skill" "--feedback $n") || { fbsay "$name" "$saw; $name: the harness gave no skill command; feedback not started"; return 1; }
 	mkdir -p "$d"
 	fb_blocked "$d" "$n" && return 1
+	role_unit_free "$d" "$saw" || return 1
 	[ "$t" = node ] || [ -z "$triaging" ] || return 1
 	[ -r "$here/unattended-feedback.md" ] || { fbsay "$name" "$saw; $name: no unattended-feedback.md; feedback not started"; return 1; }
 	# a leftover update worktree (pr-<N>) may still have the node's branch: freed first (as start_node does), so a failure hands nothing over
@@ -3934,6 +3967,7 @@ save_leftover() {
 start_node() {
 	local id=$1 name=$2 saw=$3 kind=${4:-} d=$state/node/$1 wt=$wtroot/$1 released shipped skill=/noodlebot:node br=node/$1-$2 prompt=unattended.md fbr
 	scope_check "$id" "$id" "node|$id" || return 1
+	role_unit_free "$d" "$saw" || return 1
 	mkdir -p "$d"
 	# A follow-up with no marker yet and a worktree here: the merged node's leftover. Hold it before the
 	# answer is released (markers untouched), so cleanup_merged retries and a later tick starts it.

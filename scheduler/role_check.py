@@ -50,9 +50,9 @@ other git command, and put back by restore before any other git command. Every g
 
 Any other failure exits 1 with one line on stderr (a SNAP that is not complete, a git call that fails, a guard that
 cannot be loaded). A usage error exits 2 (argparse). A caller takes every exit but 0 as a failed check.
-Residuals (S36 F5 and what is not judged): a kill between the violation's write and the restore leaves the worktree
-unrestored, with the violation recorded (the file holds the reason; role_recheck skips a request that has one, so the loop
-does not put the worktree back, and the next request's snapshot starts from that state); <snap>/dotgit is writable by a
+A restore that fails, or that a kill cuts off after the violation's write, is made again by the loop at each tick until it
+succeeds (loop.sh role_restore): until then the request does not end and no other request takes the worktree (S60).
+Residuals (S36 F5 and what is not judged): <snap>/dotgit is writable by a
 Claude role and is not hash-verified; a .git
 directory that a role replaced cannot be rebuilt (restore puts back a .git file, never a directory); a worktree owned by
 another uid fails closed (no safe.directory is set for it). A nested .git is judged by its path and kind (a folder's mode, a

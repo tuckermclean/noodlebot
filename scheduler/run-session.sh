@@ -36,7 +36,7 @@
 # restore before any other git command. config and config.worktree are compared by their entries, without the branch.* ones (another unit's
 # worktree add writes those; restore keeps the ones the file holds now, and a file git cannot read is a change put back from the copy). A nested .git (a repository a session makes inside the worktree) is a changed
 # path <dir>/.git: refused for every role, and removed by restore. An unreadable folder, even an ignored one, fails the snapshot (exit 1). Residuals (S36 F3-F5, and the rest) are in scheduler/harnesses/README.md, Codex role
-# sessions: a config include the snapshot already named, a kill between the violation and the restore (the worktree stays unrestored, the violation stands), <snap>/dotgit writable by a Claude role, and
+# sessions: a config include the snapshot already named, <snap>/dotgit writable by a Claude role, and
 # an ignored build file that a test run rewrites. Not held either (scheduler/harnesses/README.md, Codex role sessions): a deliberate attack on the git store
 # (a forged loose object, a hook in the common git directory), two role sessions of one unit at once, a held index.lock (the snapshot
 # fails and no session starts; a check that cannot run is a violation, and its restore fails on the index step while the lock is held),
@@ -286,7 +286,9 @@ wait "$recpid"
 # (the guard is read from request.json). A change the rule forbids (check exit 2) or a check that cannot run is the violation: its reason (the check's
 # first line, trimmed; never empty) goes to <state-dir>/violation, renamed into place, and the worktree is put back to the snapshot (restore), a failed
 # restore being appended to the reason. rc stays the first stage's exit code. Only a session the snapshot was taken for is judged (judged is set):
-# a worktree that is not a git repository is not.
+# a worktree that is not a git repository is not. S60: restored is written after a restore that succeeded; without it the loop restores before its handoff
+# (loop.sh role_restore). A violation that cannot be recorded, under the loop, is left to the loop as a killed session's is: no restore and no session.rc.
+unrecorded=
 if [ -n "$judged" ]; then
 	guard=$(python3 -I -c 'import json, sys
 g = json.load(open(sys.argv[1])).get("guard")
@@ -300,10 +302,14 @@ print(g if g in ("tester", "implementer", "reviewer") else "")' "$dir/request.js
 		reason=$(printf '%s\n' "$chk" | head -n 1)
 		reason=${reason#"${reason%%[![:space:]]*}"} reason=${reason%"${reason##*[![:space:]]}"}
 		[ "$chkrc" = 2 ] && [ -n "$reason" ] || reason='the result check could not run'
-		printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation" ||
+		printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation" || {
 			echo "run-session.sh: the violation of this role session cannot be recorded in $dir" >&2
-		python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$dir/snapshot" >/dev/null ||
-			{ reason="$reason; the worktree could not be restored"; printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation"; }
+			unrecorded=$loop_handoff
+		}
+		if [ -n "$unrecorded" ]; then :
+		elif python3 -I "$here/role_check.py" restore --worktree "$wt" --dir "$dir/snapshot" >/dev/null; then : >"$dir/restored"
+		else reason="$reason; the worktree could not be restored"; printf '%s\n' "$reason" >"$dir/violation.tmp" && mv -f "$dir/violation.tmp" "$dir/violation"
+		fi
 	fi
 fi
 # The loop publishes only when it knows that the request will not restart.
@@ -332,5 +338,5 @@ if [ -n "$fq" ]; then
 fi
 rm -f "$pf" "$fifo"
 [ -z "$tmpmade" ] || [ "$tmpd" != "$dir/tmp" ] || rm -rf "$tmpd"
-echo "$rc" >"$dir/session.rc.tmp" && mv "$dir/session.rc.tmp" "$dir/session.rc"
+[ -n "$unrecorded" ] || { echo "$rc" >"$dir/session.rc.tmp" && mv "$dir/session.rc.tmp" "$dir/session.rc"; }
 exit "$rc"
