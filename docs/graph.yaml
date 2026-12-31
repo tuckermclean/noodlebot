@@ -2,6 +2,29 @@
 # Each node has a spec at nodes/<id>-<name>.md. `deps` are hard dependencies. `track`: now = next up;
 # later = after. Checked by plugin/skills/node/check-regime.py.
 template: {headings: [Purpose, Tests, Changes, Gate, Risks]}
+# The status site's project explorer (W15, W16): each node's one primary subsystem. Optional; a node listed
+# nowhere shows as unclassified. A new node is added to one subsystem.
+groups:
+  - system: Evidence
+    subsystems:
+      - {name: Run records, nodes: [C07, C08, C09]}
+      - {name: Measurement, nodes: [C05, C10]}
+  - system: Owner tools
+    subsystems:
+      - {name: Models & Attempts, nodes: [W12, W13]}
+      - {name: Operating status, nodes: [T11, S35, U09]}
+      - {name: Project explorer, nodes: [W14, W15, W16, W17]}
+  - system: Inference
+    subsystems:
+      - {name: Routing, nodes: [S52, S59]}
+      - {name: Quotas, nodes: [S46, T10, S56]}
+      - {name: Provider connections, nodes: [S53, S55]}
+  - system: Delivery
+    subsystems:
+      - {name: Session safety, nodes: [S60, S58]}
+      - {name: Merge controls, nodes: [G15]}
+      - {name: Test reliability, nodes: [D37, D38, D39]}
+      - {name: End-to-end trials, nodes: [S37, S43]}
 nodes:
   - {id: D01, track: now, name: self-deploy, deps: [], summary: "The scheduler deploys its own repository: when main moves, it runs make test on the new commit in a scratch worktree, and only if that passes fast-forwards the live checkout and re-execs its loops between ticks, keeping running sessions; a failing commit is not deployed and is reported; the previous commit is kept for a rollback"}
   - {id: D02, track: now, name: runtime-dir, deps: [], summary: "The scheduler keeps its runtime folders (clones, worktrees, state) outside any repository checkout, under $NOODLEBOT_DATA (default ~/.local/share/noodlebot), so no session loads noodlebot's own CLAUDE.md or AGENTS.md; a one-time move-runtime.sh moves an existing installation while nothing runs and repairs its worktrees"}
@@ -180,6 +203,10 @@ nodes:
   - {id: C09, track: now, name: ladder-counts, deps: [C07], summary: "Count logical attempts through the full ladder and fallback separately from route retries across models and pools, with dated coverage and explicit unknowns"}
   - {id: W12, track: now, name: public-ladder-data, deps: [C09, W07], summary: "Publish safe daily public ladder counts and coverage in stats.json for each repository, model, role and pool"}
   - {id: W13, track: now, name: models-coverage, deps: [W12], summary: "Render the full Models & attempts ladder, outcomes, totals and coverage for the selected repositories and dates and reconcile deployed figures"}
+  - {id: W14, track: now, name: explorer-unfinished, deps: [W04, W06], summary: "The repository page's diagram and table show only unfinished work by default, laid out without the finished nodes, with a control and a URL setting that bring the completed history back, direct links that still open a completed node, the same node set, counts, filters and selection in both, and clear all-finished and empty states"}
+  - {id: W15, track: now, name: explorer-groups-data, deps: [W01, W02], summary: "A graph may name each node's one primary system and subsystem in an optional groups block, which check-regime validates, the triage skill keeps up for new nodes and site.py publishes with each node's home issue number, under the existing visibility and text filters"}
+  - {id: W16, track: now, name: explorer-grouped, deps: [W14, W15], summary: "The repository page opens on system, subsystem and unfinished node in collapsible groups with counts and status, the diagram banded by system, cross-system dependencies marked, unclassified nodes easy to find, and each node's spec, home issue, PR, blockers, unlocks and remaining condition one step away, by keyboard and on a phone"}
+  - {id: W17, track: now, name: explorer-goals, deps: [W16], summary: "The explorer has views for all systems, work across systems, nodes with no open prerequisites and a selected goal with every outstanding prerequisite counted once, each in the URL, and the deployed page is checked against the public gist revision it shows"}
   - {id: S59, track: now, name: ordered-implementer, deps: [S52], summary: "An opt-in implementer ladder uses declared target priority within billing classes and allows one verified retry on a different frontier family before difficult, keeping least-used subscription selection by default"}
   - {id: C10, track: now, name: ladder-outcomes, deps: [C05, S59], summary: "Report conditional implementer outcomes, time to independently verified GREEN and usage across candidate routes and compare optional speculative starts with the Haiku baseline"}
   - {id: S61, track: now, name: role-rung-bounds, deps: [S34], summary: "A role request for a rung the role's saved ladder does not have is refused at start with what to do, leaving no request, launch, attempt, reservation or spend; orchestrators check each role's own ladder, testers and reviewers included, and count no attempt for a request that never launched; a waiting request says whether its rung does not exist, its policy is unavailable, the router failed or no model can take it now"}
