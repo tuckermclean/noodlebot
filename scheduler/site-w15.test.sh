@@ -291,6 +291,20 @@ check("W15-AC-5 after the loss of visibility that file, groups and issue numbers
                                  GOOD in json.loads(b2[0]["manifest.json"]["content"])["files"],
                                  "Alpha" in json.dumps(b2[0])), (0, 1, True, False, False)))
 
+# ---- W15-AC-3: a name that cannot be written as UTF-8 (the YAML escape of an unpaired surrogate) is a faulty entry.
+# acme/surrogate, built on its own: the good ID of each left-out entry comes again later, so it must not be placed by it.
+repo("surrogate", {"nodes": [node("U01", "u01"), node("U02", "u02")], "groups": [
+    {"system": "x\ud800", "subsystems": [sub("in-bad-system", "U01")]},
+    {"system": "Kept", "subsystems": [sub("y\ud800", "U02"), sub("Ok", "U01", "U02")]},
+]})
+put(tmp + "/repos-surrogate", "acme/surrogate\n")
+out = tmp + "/out-surrogate"
+site("build", "--data-root", root, "--repos", tmp + "/repos-surrogate", "--out", out, "--now", str(NOW))
+
+check("W15-AC-3 a system or subsystem name holding an unpaired surrogate is left out, places no ID, and the rest of the "
+      "file is published", lambda: eq((J("surrogate")["groups"], [n["id"] for n in J("surrogate")["nodes"]]),
+                                      ([{"system": "Kept", "subsystems": [sub("Ok", "U01", "U02")]}], ["U01", "U02"])))
+
 sys.exit(1 if fails else 0)
 PY
 python3 -I -B "$tmp/check.py" "$src" "$tmp"
