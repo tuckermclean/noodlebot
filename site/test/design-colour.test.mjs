@@ -212,7 +212,7 @@ test('W06-AC-1 for each state present in the fixture the explorer node fill, its
   for (const r of Object.values(fx.files).filter((f) => f && f.repo)) {
     for (const n of r.nodes) present.add(n.state);
     const expl = parse(renderExplorer(r, { node: null, tracks: null, states: null }));
-    const rows = parse(views.renderRepo(data, { ...ctx, repo: r.repo }));
+    const rows = parse(views.renderRepo(data, { ...ctx, repo: r.repo, view: { done: true } }));
     const card = by(cards, 'data-card', r.repo)[0];
     for (const s of new Set(r.nodes.map((n) => n.state))) {
       const want = `--state-${s}`;

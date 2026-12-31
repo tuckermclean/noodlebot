@@ -1,0 +1,288 @@
+// W14: the repository page shows unfinished work by default (site/explorer/view.js, renderRepo of site/views.js and,
+// for reloads and polls, site/app.js createApp).
+//   - finished = merged, imported or pinned. view.unfinished === true leaves them out; renderRepo passes
+//     unfinished: !view.done, renderExplorer without view.unfinished draws every node as before.
+//   - the URL: done=1 (last); <a data-history="on|off">, data-count="unfinished|finished", <p data-shown="n">.
+//   - a selected finished node: data-finished="true" on its <g> and row; panel links of finished nodes marked.
+//   - <ul data-finished-changes><li data-ref data-pr>; <p data-note="all-finished|no-nodes">; shownIds(r, view).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadFixture, clock, fakeFetch, gistBody } from './helper.mjs';
+import { parse, all, by } from './dom.mjs';
+
+const MIN = 60000;
+const REPO = 'acme/alpha';
+const HASH = '#/repo/acme/alpha';
+const FILE = 'repo.acme.alpha.json';
+const DONE = ['merged', 'imported', 'pinned'];
+const mod = () => import('../explorer/view.js');
+
+const mk = (id, track, deps, state) => ({
+  id, name: `${id.toLowerCase()}-name`, track, deps, unlocks: [], summary: `summary of ${id}`, size: null, has_spec: false,
+  criteria: [], starts: 0, state, pr: null, started: null, text: null, url: null, mergeable: null, waiting_for: [],
+  merge_ready: null, merge_why: null,
+});
+// a chain of finished nodes F1..F4 (all three finished states) before the unfinished ones; U1 is a prerequisite of U2
+// and U3; the finished Fm stands between U1 and U4
+function history() {
+  const nodes = [mk('F1', 'now', [], 'merged'), mk('F2', 'now', ['F1'], 'imported'), mk('F3', 'now', ['F2'], 'pinned'),
+    mk('F4', 'later', ['F3'], 'merged'), mk('U1', 'now', ['F4'], 'ready'), mk('U2', 'now', ['U1', 'F3'], 'waiting'),
+    mk('U3', 'later', ['U1'], 'waiting'), mk('Fm', 'now', ['U1'], 'merged'), mk('U4', 'later', ['Fm'], 'waiting')];
+  for (const n of nodes) n.unlocks = nodes.filter((x) => x.deps.includes(n.id)).map((x) => x.id);
+  return nodes;
+}
+const UNFINISHED = ['U1', 'U2', 'U3', 'U4'];
+const EVERY = history().map((n) => n.id).sort();
+const SPEC_PRS = () => [{
+  number: 9,
+  added: [{ id: 'N1', name: 'new-name', track: 'now', deps: ['U2', 'F4'], summary: 'added' }],
+  changed: [{ id: 'F2', name: null, track: null, deps: null, summary: 'new summary' }],
+  removed: ['F3'],
+}];
+const repoOf = (nodes, spec_prs = []) => ({ repo: REPO, name: 'alpha', running: false, stop: false, nodes, open_prs: [], spec_prs });
+const onlyUnfinished = () => history().filter((n) => !DONE.includes(n.state))
+  .map((n) => ({ ...n, deps: n.deps.filter((d) => UNFINISHED.includes(d)) }));
+const V = (x = {}) => ({ node: null, tracks: null, states: null, unfinished: true, ...x });
+
+const draw = async (r, view) => parse((await mod()).renderExplorer(r, view));
+// the repository page, as app.js draws it: view as parsed from the hash (none: the default)
+async function repoPage(r, view) {
+  const views = await import('../views.js');
+  const fx = loadFixture();
+  const data = { manifest: fx.manifest, files: { ...fx.files, [FILE]: r } };
+  const now = fx.manifest.seen * 1000 + MIN;
+  return parse(views.renderRepo(data, { now, lastSuccess: now, repo: REPO, ...(view ? { view } : {}) }));
+}
+const explorer = (root) => by(root, 'data-explorer')[0];
+const boxes = (root) => by(explorer(root), 'data-node').filter((g) => 'data-state' in g.attrs);
+const drawn = (root) => boxes(root).map((g) => g.attrs['data-node']).sort();
+const box = (root, id) => by(explorer(root), 'data-node', id)[0];
+const rows = (root) => all(by(root, 'data-table', 'nodes')[0], (e) => e.tag === 'tr' && 'data-node' in e.attrs);
+const listed = (root) => rows(root).map((r) => r.attrs['data-node']).sort();
+const positions = (root) => Object.fromEntries(by(explorer(root), 'data-node').map((g) => [g.attrs['data-node'], `${g.attrs['data-x']},${g.attrs['data-y']}`]));
+const svgOf = (root) => all(root, (e) => e.tag === 'svg')[0];
+const size = (root) => { const s = svgOf(root); return [s.attrs.width, s.attrs.height, s.attrs.viewBox]; };
+const edges = (root) => by(root, 'data-edge').map((e) => e.attrs['data-edge']).sort();
+const control = (root) => by(explorer(root), 'data-history')[0];
+const note = (root, kind) => by(root, 'data-note', kind);
+
+test('W14-AC-1 by default the diagram and table hold exactly the unfinished nodes, laid out as a graph of those alone', async () => {
+  const page = await repoPage(repoOf(history()));
+  assert.deepEqual(drawn(page), UNFINISHED, 'the diagram');
+  assert.deepEqual(listed(page), UNFINISHED, 'the table');
+  assert.deepEqual(edges(page), ['U1>U2', 'U1>U3'], 'a dep on a finished node draws no edge');
+  const got = await draw(repoOf(history()), V());
+  const alone = await draw(repoOf(onlyUnfinished()), { node: null, tracks: null, states: null });
+  assert.deepEqual(positions(got), positions(alone), 'no column or band for finished work');
+  assert.deepEqual(size(got), size(alone), 'the size is that of the unfinished graph');
+  const whole = await draw(repoOf(history()), { node: null, tracks: null, states: null });
+  assert.deepEqual(drawn(whole), EVERY, 'renderExplorer asked without it draws every node');
+  assert.equal(control(whole), undefined, 'and adds no history control');
+});
+
+test('W14-AC-2 done=1 is read from and written to the hash; a hash without it parses as before', async () => {
+  const { parseViewState, buildHash } = await mod();
+  assert.deepStrictEqual(parseViewState(HASH), { node: null, tracks: null, states: null });
+  assert.deepStrictEqual(parseViewState(`${HASH}?node=U1&done=0`), { node: 'U1', tracks: null, states: null });
+  assert.deepStrictEqual(parseViewState(`${HASH}?node=U1&done=1`), { node: 'U1', tracks: null, states: null, done: true });
+  assert.equal(buildHash(REPO, { node: 'U1', tracks: ['now'], states: ['ready'], done: true, unfinished: false }), `${HASH}?node=U1&track=now&state=ready&done=1`);
+  assert.equal(buildHash(REPO, { done: true }), `${HASH}?done=1`);
+  assert.equal(buildHash(REPO, { unfinished: true }), HASH, 'unfinished never goes into a hash');
+});
+
+test('W14-AC-2 the control switches between the two sets, keeping selection and filters, beside both counts', async () => {
+  const { buildHash } = await mod();
+  const view = { node: 'U1', tracks: ['now', 'later'], states: null };
+  for (const done of [false, true]) {
+    const page = await repoPage(repoOf(history()), done ? { ...view, done } : view);
+    const a = control(page);
+    assert.ok(a && a.tag === 'a', 'a link is the control');
+    assert.equal(a.attrs['data-history'], done ? 'on' : 'off');
+    assert.equal(a.attrs.href, buildHash(REPO, { ...view, done: !done }));
+    assert.match(by(explorer(page), 'data-count', 'unfinished')[0].text, /\b4\b/);
+    assert.match(by(explorer(page), 'data-count', 'finished')[0].text, /\b5\b/);
+    assert.deepEqual(drawn(page), done ? EVERY : UNFINISHED);
+    assert.deepEqual(listed(page), done ? EVERY : UNFINISHED);
+  }
+});
+
+async function app(hash, second) {
+  const { createApp } = await import('../app.js');
+  const fx = loadFixture();
+  const clk = clock(fx.manifest.seen * 1000 + MIN);
+  const f = fakeFetch((c, n) => {
+    if (!c.url.startsWith('https://api.github.com/gists/')) return { status: 404, body: '' };
+    return n === 1 || !second ? { status: 200, headers: { ETag: '"e1"' }, body: fx.gist }
+      : { status: 200, headers: { ETag: '"e2"' }, body: gistBody(fx, { mutate: second }) };
+  }, clk);
+  const location = { search: '?gist=g1', hash };
+  const a = createApp({ location, fetch: f, now: clk.now, hidden: clk.hidden });
+  await a.start();
+  const poll = async () => { clk.advance(MIN + 1000); assert.equal(await a.tick(), true, 'a second poll'); };
+  return { a, location, poll, fx, view: () => parse(a.render()) };
+}
+const setNode = (id, change) => (g) => {
+  const r = JSON.parse(g.files[FILE].content);
+  Object.assign(r.nodes.find((n) => n.id === id), change);
+  g.files[FILE].content = JSON.stringify(r);
+};
+const alphaIds = (fx) => fx.files[FILE].nodes.map((n) => n.id).sort();
+const alphaOpen = (fx) => fx.files[FILE].nodes.filter((n) => !DONE.includes(n.state)).map((n) => n.id).sort();
+
+test('W14-AC-2 the choice made with the control stays in the hash across a reload and a poll', async () => {
+  const s = await app(HASH, setNode('Y01', { text: 'changed' }));
+  assert.ok(alphaOpen(s.fx).length < alphaIds(s.fx).length, 'the fixture has finished nodes');
+  assert.deepEqual(drawn(s.view()), alphaOpen(s.fx), 'unfinished to begin with');
+  s.location.hash = control(s.view()).attrs.href;
+  assert.equal(s.location.hash, `${HASH}?done=1`);
+  assert.deepEqual(drawn(s.view()), alphaIds(s.fx));
+  await s.poll();
+  assert.equal(s.location.hash, `${HASH}?done=1`);
+  assert.deepEqual(drawn(s.view()), alphaIds(s.fx), 'after a poll');
+  assert.deepEqual(listed(s.view()), alphaIds(s.fx));
+  const reloaded = await app(s.location.hash);
+  assert.deepEqual(drawn(reloaded.view()), alphaIds(s.fx), 'after a reload');
+  assert.deepEqual(listed(reloaded.view()), alphaIds(s.fx));
+});
+
+test('W14-AC-3 a finished node named by ?node= is drawn and listed, marked finished, apart, and no other node moves', async () => {
+  const r = () => repoOf(history(), SPEC_PRS());
+  const base = await repoPage(r(), V());
+  const page = await repoPage(r(), { node: 'F2', tracks: null, states: null });
+  assert.deepEqual(drawn(page), ['F2', ...UNFINISHED]);
+  assert.deepEqual(listed(page), ['F2', ...UNFINISHED]);
+  assert.equal(by(explorer(page), 'data-panel', 'F2').length, 1, 'its details are open');
+  const g = box(page, 'F2');
+  assert.equal(g.attrs['data-finished'], 'true');
+  assert.equal(g.attrs['data-selected'], 'true');
+  assert.equal(g.attrs['data-state'], 'imported');
+  assert.match(g.text, /\bfinished\b/);
+  assert.equal(rows(page).find((x) => x.attrs['data-node'] === 'F2').attrs['data-finished'], 'true');
+  const others = positions(page);
+  delete others.F2;
+  assert.deepEqual(others, positions(base), 'no other node, ghost boxes included, moved');
+  const lowest = Math.max(...Object.values(others).map((p) => Number(p.split(',')[1])));
+  const y = Number(g.attrs['data-y']);
+  assert.ok(y >= lowest + 44, `below everything else (${y} against ${lowest})`);
+  assert.ok(Number(svgOf(page).attrs.height) >= y + 44, 'inside the drawing');
+  assert.ok(edges(page).every((id) => !id.split('>').includes('F2')), 'no edges');
+  const filtered = await repoPage(r(), { node: 'F2', tracks: ['later'], states: null });
+  assert.ok(!drawn(filtered).includes('F2') && !listed(filtered).includes('F2'), 'the filters apply to it too');
+});
+
+test('W14-AC-3 the details panel links every dep and unlock, the finished ones marked', async () => {
+  const { buildHash } = await mod();
+  const fieldOf = (page, name) => by(by(explorer(page), 'data-panel')[0], 'data-field', name)[0];
+  const linksOf = (page, name) => all(fieldOf(page, name), (e) => e.tag === 'a')
+    .map((a) => [a.text, a.attrs.href, a.attrs['data-finished'] === 'true']);
+  const view = { node: 'U1', tracks: null, states: null };
+  const page = await repoPage(repoOf(history()), view);
+  const to = (id) => buildHash(REPO, { ...view, node: id });
+  assert.deepEqual(linksOf(page, 'deps'), [['F4', to('F4'), true]]);
+  assert.deepEqual(linksOf(page, 'unlocks'), [['U2', to('U2'), false], ['U3', to('U3'), false], ['Fm', to('Fm'), true]]);
+  assert.match(fieldOf(page, 'deps').text, /F4 \(finished\)/);
+  assert.match(fieldOf(page, 'unlocks').text, /Fm \(finished\)/);
+  assert.equal(fieldOf(page, 'unlocks').text.match(/\(finished\)/g).length, 1, 'only the finished one');
+  const on = await repoPage(repoOf(history()), { ...view, done: true });
+  assert.doesNotMatch(fieldOf(on, 'deps').text, /finished/, 'with the history on, as before');
+});
+
+test('W14-AC-4 under every history setting, filter and selection the diagram, the table and the shown count agree', async () => {
+  const { shownIds } = await mod();
+  assert.equal(typeof shownIds, 'function', 'view.js exports shownIds');
+  const r = repoOf(history(), SPEC_PRS());
+  for (const done of [false, true]) {
+    for (const tracks of [null, ['now'], ['later']]) {
+      for (const states of [null, ['waiting'], ['ready', 'merged']]) {
+        for (const node of [null, 'U1', 'U4', 'F2']) {
+          const view = { node, tracks, states, ...(done ? { done } : {}) };
+          const want = r.nodes.filter((n) => (!tracks || tracks.includes(n.track)) && (!states || states.includes(n.state))
+            && (done || !DONE.includes(n.state) || n.id === node)).map((n) => n.id).sort();
+          const label = JSON.stringify(view);
+          const page = await repoPage(r, view);
+          assert.deepEqual(drawn(page), want, `diagram ${label}`);
+          assert.deepEqual(listed(page), want, `table ${label}`);
+          assert.deepEqual([...shownIds(r, { ...view, unfinished: !done })].sort(), want, `shownIds ${label}`);
+          const p = by(explorer(page), 'data-shown')[0];
+          assert.equal(p.attrs['data-shown'], String(want.length), `count ${label}`);
+          assert.ok(p.text.includes(`${want.length} of 9 nodes shown`), `count text ${label}: ${p.text}`);
+        }
+      }
+    }
+  }
+});
+
+test('W14-AC-4 the selection highlights the shown upstream and downstream nodes, through finished ones', async () => {
+  const lit = (page) => boxes(page).filter((g) => g.attrs['data-highlight'] === 'true').map((g) => g.attrs['data-node']).sort();
+  const up = await repoPage(repoOf(history()), { node: 'U4', tracks: null, states: null });
+  assert.deepEqual(drawn(up), UNFINISHED);
+  assert.deepEqual(lit(up), ['U1', 'U4'], 'U1 is upstream of U4 through the finished Fm');
+  const down = await repoPage(repoOf(history()), { node: 'U1', tracks: null, states: null });
+  assert.deepEqual(drawn(down), UNFINISHED);
+  assert.deepEqual(lit(down), UNFINISHED);
+});
+
+test('W14-AC-5 added nodes are drawn as before and changes to finished nodes are listed with the PR and the node', async () => {
+  const { buildHash } = await mod();
+  const page = await repoPage(repoOf(history(), SPEC_PRS()));
+  const added = box(page, 'N1');
+  assert.equal(added.attrs['data-ghost'], 'added');
+  assert.equal(added.attrs['data-x'], '400', 'its column counts only the drawn deps');
+  assert.ok(edges(page).includes('U2>N1') && !edges(page).includes('F4>N1'));
+  assert.ok(!listed(page).includes('N1'), 'as before, no table row');
+  const list = by(explorer(page), 'data-finished-changes')[0];
+  assert.ok(list, 'the changes to finished nodes are listed');
+  assert.deepEqual(by(list, 'data-ref').map((li) => [li.attrs['data-ref'], li.attrs['data-pr']]).sort(), [['F2', '9'], ['F3', '9']]);
+  for (const id of ['F2', 'F3']) {
+    const li = by(list, 'data-ref', id)[0];
+    assert.ok(all(li, (e) => e.tag === 'a').some((a) => a.attrs.href === 'https://github.com/acme/alpha/pull/9'), `${id}: the PR link`);
+    assert.equal(by(li, 'data-select', id)[0].attrs.href, buildHash(REPO, { node: id }), `${id}: the link that opens it`);
+  }
+  const on = await repoPage(repoOf(history(), SPEC_PRS()), { node: null, tracks: null, states: null, done: true });
+  assert.equal(by(on, 'data-finished-changes').length, 0, 'with the history on they are on the diagram');
+  assert.equal(box(on, 'F2').attrs['data-ghost'], 'changed');
+});
+
+test('W14-AC-6 a repository whose nodes are all finished says no work remains, offers the history and draws nothing', async () => {
+  const done = () => repoOf(history().filter((n) => ['F1', 'F2', 'F3', 'F4'].includes(n.id)));
+  const page = await repoPage(done());
+  assert.equal(note(page, 'all-finished').length, 1);
+  assert.match(note(page, 'all-finished')[0].text, /no work remains/i);
+  assert.equal(control(page).attrs['data-history'], 'off');
+  assert.equal(control(page).attrs.href, `${HASH}?done=1`);
+  assert.equal(svgOf(page), undefined, 'no empty diagram');
+  assert.deepEqual(listed(page), []);
+  const on = await repoPage(done(), { node: null, tracks: null, states: null, done: true });
+  assert.deepEqual(drawn(on), ['F1', 'F2', 'F3', 'F4']);
+  assert.equal(note(on, 'all-finished').length, 0);
+  const named = await repoPage(done(), { node: 'F3', tracks: null, states: null });
+  assert.deepEqual(drawn(named), ['F3'], 'a node asked for by name still opens');
+  assert.equal(note(named, 'all-finished').length, 0);
+});
+
+test('W14-AC-6 a repository with no nodes says so and draws no diagram', async () => {
+  for (const view of [undefined, { node: null, tracks: null, states: null, done: true }]) {
+    const page = await repoPage(repoOf([]), view);
+    assert.equal(note(page, 'no-nodes').length, 1);
+    assert.equal(note(page, 'all-finished').length, 0);
+    assert.equal(svgOf(page), undefined);
+  }
+});
+
+test('W14-AC-6 a payload without the newer keys renders the unfinished view', async () => {
+  const nodes = history().map(({ id, name, track, deps, summary, state, starts }) => ({ id, name, track, deps, summary, state, starts }));
+  const page = await repoPage({ repo: REPO, nodes }, { node: 'U1', tracks: null, states: null });
+  assert.deepEqual(drawn(page), UNFINISHED);
+  assert.deepEqual(listed(page), UNFINISHED);
+});
+
+test('W14-AC-6 a poll that changes only a node\'s text or running state moves no node', async () => {
+  const s = await app(HASH, setNode('Y01', { state: 'running', text: 'a session runs on it' }));
+  const before = s.view();
+  assert.deepEqual(drawn(before), alphaOpen(s.fx));
+  await s.poll();
+  const after = s.view();
+  assert.equal(box(after, 'Y01').attrs['data-state'], 'running', 'the new data is in');
+  assert.deepEqual(positions(after), positions(before));
+  assert.deepEqual(size(after), size(before));
+});
