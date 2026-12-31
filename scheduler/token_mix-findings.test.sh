@@ -526,5 +526,150 @@ check("AC-1 balance below the cap admits nothing", pool_refusal, {"balance_usd":
 check("AC-1 unsupported session kind admits nothing", unsupported, {}, {"kind": "unsupported"})
 check("AC-1 unsupported guard admits nothing", unsupported, {"role": "triage"}, {"guard": "unsupported"})
 check("AC-3 unknown charge retains the reservation once", unknown_settlement)
+def live_reservation(snap):
+    holder = dict(pid=os.getpid(), start=capacity.proc_start(os.getpid()))
+    def held(usd):
+        return {"claims": {"another": {"time": time.time(), "reserve": usd, "holder": holder}}}
+    # No session cap on the pool: only the reservation in the spend exposure can refuse.
+    pool = {k: v for k, v in base["pools"]["meter"].items() if k != "max_sessions"}
+    snap = snapshot(pools=dict(base["pools"], meter=pool))
+    assert "max_sessions" not in snap.pools["meter"].settings
+    pool_refusal(snap, held(24), held(23.5), "pool spend cap 25.00 would be exceeded")
+
+
+def failed_write(snap):
+    context["seed"]()
+
+    def unwritable(*args, **options):
+        raise OSError("disk full")
+
+    with patch.object(router.target_capacity, "write", unwritable):
+        denied(snap, "capacities.json cannot be written")
+    assert not any(entry.get("claims") for entry in profiles().values()), profiles()
+    admits(snap)
+
+
+def resumed_report(cut=False):
+    folder = state / "demo/node/A"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "harness").write_text("claude-code\n")
+
+    def result(uuid, inputs, outputs):
+        models = {"m": dict(inputTokens=inputs, outputTokens=outputs, cacheReadInputTokens=0,
+                            cacheCreationInputTokens=0)}
+        usage = dict(input_tokens=inputs, output_tokens=outputs, cache_read_input_tokens=0,
+                     cache_creation_input_tokens=0)
+        return json.dumps(dict(type="result", uuid=uuid, session_id="one", usage=usage, modelUsage=models)) + "\n"
+
+    first = result("a", 10, 5)
+    log = first + result("b", 14, 7)
+    if cut:
+        log += json.dumps(dict(type="assistant", message={"id": "msg2"})) + "\n"
+    (folder / "session.jsonl").write_text(log)
+    (folder / "target.attempts").write_text("".join(
+        json.dumps(dict(attempt=f"one:{i}", offset=pos)) + "\n" for i, pos in enumerate([0, len(first)], 1)))
+    output = subprocess.check_output([sys.executable, "-IB", str(src / "token_mix.py"),
+                                      "--repo", "org/demo", "--json"], timeout=5)
+    return json.loads(output)
+
+
+def cumulative_resume(snap):
+    report = resumed_report()
+    counts = tuple(report[k] for k in ("uncached_input", "output", "complete", "incomplete"))
+    assert counts == (14, 7, 2, 0), counts
+
+
+def cut_resume(snap):
+    report = resumed_report(cut=True)
+    counts = tuple(report[k] for k in ("uncached_input", "output", "complete", "incomplete"))
+    assert counts == (10, 5, 1, 1), counts
+    report = resumed_report()
+    assert (report["complete"], report["incomplete"]) == (2, 0), report
+
+
+def claimed_elsewhere(snap):
+    claim = {"time": time.time(), "reserve": 0, "claim_id": "old", "metered": False}
+    context["seed"](openai={"claims": {str(state / "demo/node/A"): claim}})
+    denied(snap, "session already claimed")
+    context["seed"](openai={"claims": {"another": claim}})
+    admits(snap)
+
+
+def subscription_settlement(snap):
+    rec = route(snap, "difficult", guard="reviewer")  # fixed to the subscription target gpt-medium
+    assert (rec["target"], rec["metered"]) == ("gpt-medium", False), rec
+    assert capacity.target_event(state, rec, "settle", spent="2")
+    entry = profiles()["openai"]
+    assert rec["key"] not in entry["claims"], entry
+    charged = entry.get("settled_usd", 0), entry.get("unknown_usd", 0), entry.get("months", {}), entry.get("ended", [])
+    assert charged == (0, 0, {}, []), charged
+    # The control: a metered claim settled with the same amount is charged.
+    metered = route(snap, key="B")
+    assert capacity.target_event(state, metered, "settle", spent="2")
+    assert profiles()["meter"]["settled_usd"] == 2, profiles()["meter"]
+
+
+def missing_operation(snap):
+    context["seed"]()
+    adapter = harness._targets()._target_module("codex")
+    with patch.object(adapter, "handoff", None):
+        denied(snap, "missing target operation")
+    admits(snap)
+
+
+def expired_rejection(snap):
+    def rejected(left):
+        context["seed"](openai={"windows": {"five_hour": {
+            "status": "rejected", "utilization": 0.1, "observed": time.time() - 600, "resetsAt": time.time() + left}}})
+
+    options = dict(role="difficult", guard="reviewer")
+    rejected(300)
+    before = (state / "capacities.json").read_bytes()
+    result = route(snap, **options)
+    assert not result["target"] and not result["claim_id"], result
+    assert result["rejected"] == {"gpt-medium": "five-hour window rejected"}, result["rejected"]
+    assert (state / "capacities.json").read_bytes() == before, profiles()
+    rejected(-1)
+    admits(snap, **options)
+
+
+def recorded_refusal(snap):
+    context["seed"](meter={"balance_hold": True})
+    denied(snap, "balance hold")
+    log = state / "routes.jsonl"
+    assert log.exists(), "no route record"
+    row, = [json.loads(line) for line in log.read_text().splitlines()]
+    assert (row["target"], row["claim_id"], row["reason"]) == (None, None, "balance hold"), row
+    assert row["rejected"] == {name: "balance hold" for name in ("cheap-output", "meter-x")}, row
+    context["seed"]()
+    admits(snap)
+    assert len(log.read_text().splitlines()) == 2
+
+
+def negative_spend(snap):
+    now = time.time()
+    month = capacity.month_of(now)
+    context["seed"]()
+    with patch("time.time", return_value=now):
+        rec = route(snap)
+        assert rec["target"] and (rec["reserve"], rec["unknown_usd"]) == (1.5, 2), rec
+        assert capacity.target_event(state, rec, "settle", spent="-1")
+    entry = profiles()["meter"]
+    assert rec["key"] not in entry["claims"], entry
+    assert entry.get("ended") == [{"claim": rec["key"], "time": now, "reserve": 1.5}], entry
+    assert (entry.get("unknown_usd", 0), entry.get("settled_usd", 0)) == (2, 0), entry
+    assert entry["months"] == {month: {"settled_usd": 0, "unknown_usd": 2}}, entry["months"]
+
+
+check("AC-1 pool exposure counts a live claim's reservation", live_reservation)
+check("AC-1 failed ledger write admits nothing", failed_write)
+check("AC-4 resumed cumulative usage counts each use once", cumulative_resume)
+check("AC-3 session claimed in another pool is refused", claimed_elsewhere)
+check("AC-3 settling a subscription claim charges no USD", subscription_settlement)
+check("AC-1 adapter missing an operation is refused", missing_operation)
+check("AC-1 rejected window past its reset no longer holds", expired_rejection)
+check("AC-3 a decision that admits nothing is recorded", recorded_refusal)
+check("AC-3 negative spend is unknown", negative_spend)
+check("AC-4 resumed attempt cut off after its result is incomplete", cut_resume)
 sys.exit(bool(context["fails"]))
 PY
