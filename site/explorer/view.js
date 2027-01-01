@@ -24,7 +24,7 @@ const PENDING = 'Pending spec changes';
 const systemKey = (name) => `system:${name}`;
 const subsystemKey = (system, name) => `subsystem:${JSON.stringify([system, name])}`;
 const pendingKey = 'pending-spec-changes';
-const OTHER_GROUP = { system: UNCLASSIFIED, subsystem: null, systemKey: systemKey(UNCLASSIFIED), subsystemKey: null };
+const OTHER_GROUP = { system: UNCLASSIFIED, subsystem: null, systemKey: 'unclassified', subsystemKey: null };
 export const focusKey = (...parts) => encodeURIComponent(JSON.stringify(parts));
 const focusAttr = (...parts) => `data-focus-key="${e(focusKey(...parts))}"`;
 
@@ -108,9 +108,6 @@ function groupIndex(r) {
       }
     }
   }
-  for (const n of nodes) if (!byId.has(n.id)) {
-    byId.set(n.id, { system: UNCLASSIFIED, subsystem: null, systemKey: systemKey(UNCLASSIFIED), subsystemKey: null });
-  }
   return { byId, systems, grouped };
 }
 
@@ -119,9 +116,9 @@ const groupFor = (index, id) => index.byId.get(id) || OTHER_GROUP;
 function systemOrder(index, ids) {
   const out = [];
   for (const system of index.systems) {
-    if (system.subsystems.some((sub) => sub.nodes.some((id) => ids.has(id)))) out.push(system.name);
+    if (system.subsystems.some((sub) => sub.nodes.some((id) => ids.has(id)))) out.push(system);
   }
-  if ([...ids].some((id) => groupFor(index, id).system === UNCLASSIFIED)) out.push(UNCLASSIFIED);
+  if ([...ids].some((id) => groupFor(index, id).systemKey === OTHER_GROUP.systemKey)) out.push({ key: OTHER_GROUP.systemKey, name: UNCLASSIFIED });
   return out;
 }
 
@@ -180,7 +177,7 @@ function panel(repo, r, n, view, tags = [], fin = null) {
     const done = !!fin && fin(id);
     const target = by.get(id);
     const here = groupFor(index, n.id), there = groupFor(index, id);
-    const where = target && here.system !== there.system ? ` <span class="group-context">(${e(there.system)}${there.subsystem ? ` / ${e(there.subsystem)}` : ''})</span>` : '';
+    const where = target && here.systemKey !== there.systemKey ? ` <span class="group-context">(${e(there.system)}${there.subsystem ? ` / ${e(there.subsystem)}` : ''})</span>` : '';
     return `<a ${focusAttr('details', fieldName, id)}${done ? ' data-finished="true"' : ''} href="${e(buildHash(repo, { ...view, node: id }))}">${e(id)}</a>${where}${done ? ' (finished)' : ''}`;
   };
   const det = [];
@@ -258,9 +255,9 @@ function outline(repo, r, view, baseShown, shown, baseAdded, ghostSel, index, no
     }).join('');
     sections.push(`<section data-system="${e(system.name)}"><h3>${toggle(system.key, system.name, ids, counts(ids))}</h3>${subHtml}</section>`);
   }
-  const other = [...baseShown].filter((id) => !groupedIds.has(id) && groupFor(index, id).system === UNCLASSIFIED);
+  const other = [...baseShown].filter((id) => !groupedIds.has(id) && groupFor(index, id).systemKey === OTHER_GROUP.systemKey);
   if (other.length) {
-    const key = systemKey(UNCLASSIFIED), isCollapsed = collapsed.has(key);
+    const key = OTHER_GROUP.systemKey, isCollapsed = collapsed.has(key);
     sections.push(`<section data-system="${UNCLASSIFIED}"><h3>${toggle(key, UNCLASSIFIED, other, counts(other))}</h3>${isCollapsed && !other.some((id) => shown.has(id)) ? '' : list(nodeLinks(other))}</section>`);
   }
   if (baseAdded.length) {
@@ -313,11 +310,11 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   // the changes to finished nodes, listed beside the diagram while the history is off
   const changes = unfinished ? gs.filter((g) => g.kind !== 'added' && finished.has(g.id)) : [];
   const changesList = !changes.length ? '' : `<ul data-finished-changes>${changes.map((g) =>
-    `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a ${focusAttr('changes-pr', g.pr)} href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ` +
+    `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a ${focusAttr('changes-pr', g.pr, g.id)} href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ` +
     `${g.kind === 'changed' ? `changes ${Object.keys(g.fields || {}).map(e).join(', ')}` : 'removes it'} ` +
-    `<a ${focusAttr('changes', g.id)} data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
+    `<a ${focusAttr('changes', g.id, g.pr)} data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
   const addedList = !added.length ? '' : `<ul data-added-nodes>${added.map((g) =>
-    `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a ${focusAttr('added-pr', g.pr)} href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> adds ` +
+    `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a ${focusAttr('added-pr', g.pr, g.id)} href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> adds ` +
     `<a ${focusAttr('added', g.id, g.pr)} data-select="${e(g.id)}" data-pr="${num(g.pr)}" href="${e(buildHash(repo, { ...view, node: nodeValue(g) }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
 
   // the details panel of the selected node (a finished one with the history off: its links marked), or of a spec PR's
@@ -347,8 +344,8 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const layoutNodes = page ? visible.filter((n) => !(unfinished && finished.has(n.id))) : nodes;
   const layoutIds = new Set(layoutNodes.map((n) => n.id));
   const laid = page ? layoutNodes.map((n) => ({ ...n, deps: n.deps.filter((d) => !by.has(d) || layoutIds.has(d)) })) : layoutNodes;
-  const systemBands = index.grouped ? systemOrder(index, new Set(layoutNodes.map((n) => n.id))) : null;
-  const L = page ? (systemBands ? layout(laid, { bands: systemBands, bandOf: (n) => groupFor(index, n.id).system }) : layout(laid)) : fullLayout;
+  const systemBands = page && index.grouped ? systemOrder(index, new Set(layoutNodes.map((n) => n.id))) : null;
+  const L = page ? (systemBands ? layout(laid, { bands: systemBands.map((system) => system.key), bandOf: (n) => groupFor(index, n.id).systemKey }) : layout(laid)) : fullLayout;
   if (L.error) return root(head(`${outlineMarkup}${historyLine}<p data-error="true">${e(L.error)}</p>`));
 
   const pos = L.positions;
@@ -390,7 +387,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
       const x1 = a.x + BOX_W, y1 = a.y + BOX_H / 2, x2 = b.x, y2 = b.y + BOX_H / 2, mx = (x1 + x2) / 2;
       const id = `${d}>${n.id}`;
       const heavy = chainEdge.has(id);
-      const cross = groupFor(index, d).system !== groupFor(index, n.id).system;
+      const cross = groupFor(index, d).systemKey !== groupFor(index, n.id).systemKey;
       edges.push(`<path class="edge" data-edge="${e(id)}"${cross ? ' data-cross="true" stroke-dasharray="6 4"' : ''}${heavy ? ' data-chain="true"' : ''}${hl(inLit(d) && inLit(n.id))} fill="none" stroke-width="${heavy ? 4 : 1.5}" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}"/>`);
     }
   }
@@ -400,7 +397,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
       if (!shown.has(d) || !pos[d]) continue;
       const a = pos[d];
       const x1 = a.x + BOX_W, y1 = a.y + BOX_H / 2, x2 = b.x, y2 = b.y + BOX_H / 2, mx = (x1 + x2) / 2;
-      const cross = groupFor(index, d).system !== PENDING;
+      const cross = groupFor(index, d).systemKey !== pendingKey;
       edges.push(`<path class="edge" data-edge="${e(`${d}>${g.id}`)}" data-ghost="added" data-pr="${num(g.pr)}"${cross ? ' data-cross="true"' : ''}${hl(false)} fill="none" stroke-width="1.5" stroke-dasharray="6 4" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}"/>`);
     }
   }
@@ -434,7 +431,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
       `<text x="6" y="18">${e(g.id)} ${e(g.name)}</text>${prTag(repo, g, 0)}</g>`);
   }
 
-  const bands = L.bands.map((b) => `<text class="band-label" x="2" y="${b.y + 10}">${e(b.track)}</text>`).join('');
+  const bands = L.bands.map((b, i) => `<text class="band-label" x="2" y="${b.y + 10}">${e(systemBands ? systemBands[i].name : b.track)}</text>`).join('');
   const svg = `<div class="explorer-scroll"><svg viewBox="0 0 ${W} ${Math.max(drawnH, 1)}" width="${W}" height="${Math.max(drawnH, 1)}" role="img" aria-label="node graph">${bands}${edges.join('')}${boxes.join('')}</svg></div>`;
   return note + root(`${head(`${outlineMarkup}${historyLine}${filters(repo, nodes, view)}${noNodes}${legend(nodes)}${changesList}${addedList}`)}${svg}${det}`);
 }
