@@ -384,3 +384,44 @@ for (const [problem, dependency, expected] of [
     assert.equal(svgOf(page), undefined);
   });
 }
+
+for (const track of [null, 'now']) {
+  for (const number of track ? [12] : [9, 12]) {
+    test(`W14-AC-5 selecting N1 from PR ${number} identifies one proposal across refresh (track=${track || 'all'})`, async () => {
+      const { parseViewState } = await mod();
+      const proposal = (pr, band) => ({
+        number: pr, changed: [], removed: [],
+        added: [{ id: 'N1', name: 'proposal-' + pr, track: band, deps: [], summary: 'pending' }],
+      });
+      const prs = [proposal(9, 'later'), proposal(12, 'now')];
+      const expected = track ? ['12'] : ['12', '9'];
+      const additions = (page) => {
+        const root = explorer(page);
+        const items = all(by(root, 'data-added-nodes')[0], (e) => e.tag === 'li');
+        const boxes = by(root, 'data-node').filter((e) => e.attrs['data-ghost'] === 'added');
+        for (const group of [items, boxes]) {
+          assert.deepEqual(group.map((e) => e.attrs['data-pr']).sort(), expected);
+          for (const e of group) {
+            assert.equal(e.attrs[e.tag === 'li' ? 'data-ref' : 'data-node'], 'N1');
+            assert.equal(by(e, 'href', 'https://github.com/acme/alpha/pull/' + e.attrs['data-pr']).length, 1);
+          }
+        }
+        return { items, boxes };
+      };
+      const page = await repoPage(repoOf(history(), prs), parseViewState(HASH + (track ? '?track=now' : '')));
+      const { items } = additions(page);
+      const links = items.map((item) => by(item, 'data-select', 'N1')[0].attrs.href);
+      const href = links[items.findIndex((item) => item.attrs['data-pr'] === String(number))];
+      for (const snapshot of [prs, [...prs].reverse()]) {
+        const opened = await repoPage(repoOf(history(), snapshot), parseViewState(href));
+        const { boxes } = additions(opened);
+        const selected = boxes.filter((e) => e.attrs['data-selected'] === 'true');
+        assert.deepEqual(selected.map((e) => e.attrs['data-pr']), [String(number)]);
+        const [panel] = by(explorer(opened), 'data-panel', 'N1');
+        assert.ok(panel.text.includes('proposal-' + number));
+        assert.equal(by(panel, 'href', 'https://github.com/acme/alpha/pull/' + number).length, 1);
+      }
+      assert.equal(new Set(links).size, expected.length, 'distinct selection URLs for each proposal');
+    });
+  }
+}
