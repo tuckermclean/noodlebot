@@ -1,7 +1,7 @@
 // The status site's views (W03): pure functions from the gist's data to an HTML string. No DOM, no clock of its own.
 // Every text from the data goes through escapeHtml; links are built from the repository name and numbers, never
 // taken from the data as they are.
-import { renderExplorer, buildHash, stateVar, shownIds, selectedNode } from './explorer/view.js';
+import { renderExplorer, buildHash, stateVar, shownIds, selectedNode, focusKey } from './explorer/view.js';
 import { DONE } from './explorer/graph.js';
 const MIN = 60 * 1000;
 const STALE_SEEN = 20 * MIN; // the manifest's `seen` older than this: stale
@@ -293,8 +293,8 @@ export function renderRepo(data, ctx) {
     if (n.state === 'pr-open' && n.merge_ready === true) det.push(`ready to merge${n.merge_why ? `: ${e(n.merge_why)}` : ''}`);
     else if (n.state === 'pr-open' && n.merge_ready === false) det.push(`still being worked on${n.merge_why ? `: ${e(n.merge_why)}` : ''}`);
     if ((n.waiting_for || []).length) det.push(`waiting for ${n.waiting_for.map(e).join(', ')}`);
-    return `<tr data-node="${e(n.id)}" data-selected="${n.id === selected}"${explorerView.unfinished && DONE.includes(n.state) ? ' data-finished="true"' : ''}${changed.has(n.id) ? NEW : ''}><td>${link(`https://github.com/${r.repo}/blob/main/nodes/${n.id}-${n.name}.md`, n.id)}</td>` +
-      `<td><a data-select="${e(n.id)}" href="${e(buildHash(r.repo, { ...view, node: n.id }))}">${e(n.name)}</a></td><td>${e(n.track)}</td><td>${stateBadge(n.state)}${det.length ? ` (${det.join('; ')})` : ''}</td>` +
+    return `<tr data-node="${e(n.id)}" data-selected="${n.id === selected}"${explorerView.unfinished && DONE.includes(n.state) ? ' data-finished="true"' : ''}${changed.has(n.id) ? NEW : ''}><td><a data-focus-key="${focusKey('table-spec', n.id)}" href="${e(`https://github.com/${r.repo}/blob/main/nodes/${n.id}-${n.name}.md`)}">${e(n.id)}</a></td>` +
+      `<td><a data-focus-key="${focusKey('table', n.id)}" data-select="${e(n.id)}" href="${e(buildHash(r.repo, { ...view, node: n.id }))}">${e(n.name)}</a></td><td>${e(n.track)}</td><td>${stateBadge(n.state)}${det.length ? ` (${det.join('; ')})` : ''}</td>` +
       `<td>${(n.deps || []).map(e).join(', ')}</td><td>${e(n.starts)}</td></tr>`;
   }).join('');
   const head = Object.keys(COLUMNS).map((c) => `<th data-sort="${c}">${c}</th>`).join('');

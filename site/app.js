@@ -119,9 +119,12 @@ export function mount(doc = document, win = window) {
     const old = root.querySelector && root.querySelector('.explorer-scroll');
     const left = old ? old.scrollLeft : 0, top = old ? old.scrollTop : 0;
     const focused = dateOf(doc.activeElement);
+    const focusKey = !focused && doc.activeElement?.getAttribute?.('data-focus-key');
     root.innerHTML = html;
+    const control = focusKey && root.querySelector && root.querySelector(`[data-focus-key="${focusKey}"]`);
     const date = focused && root.querySelector && root.querySelector(`input[type="date"][name="${focused.getAttribute('name')}"]`);
-    if (date) date.focus();
+    if (control && control.focus) control.focus();
+    else if (date) date.focus();
     const cur = old && root.querySelector('.explorer-scroll');
     if (cur) { cur.scrollLeft = left; cur.scrollTop = top; }
   };

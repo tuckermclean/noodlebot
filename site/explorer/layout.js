@@ -31,7 +31,7 @@ function columns(nodes) {
   return { col };
 }
 
-export function layout(nodes) {
+export function layout(nodes, options = {}) {
   const ids = new Set(nodes.map((x) => x.id));
   for (const x of nodes) {
     for (const d of x.deps) if (!ids.has(d)) return { error: `${x.id} depends on ${d}, which is not a node` };
@@ -39,8 +39,9 @@ export function layout(nodes) {
   const { col, error } = columns(nodes);
   if (error) return { error };
 
-  const tracks = [...new Set(nodes.map((x) => x.track))];
-  const band = new Map(nodes.map((x) => [x.id, tracks.indexOf(x.track)]));
+  const tracks = options.bands || [...new Set(nodes.map((x) => x.track))];
+  const bandOf = options.bandOf || ((x) => x.track);
+  const band = new Map(nodes.map((x) => [x.id, tracks.indexOf(bandOf(x))]));
   const preds = new Map(nodes.map((x) => [x.id, x.deps]));
   const succs = new Map(nodes.map((x) => [x.id, []]));
   for (const x of nodes) for (const d of x.deps) succs.get(d).push(x.id);
