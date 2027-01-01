@@ -21,8 +21,8 @@ const ghUrl = (repo, kind, n) => `https://github.com/${repo}/${kind}/${n}`;
 const num = (n) => Number(n) || 0;
 const UNCLASSIFIED = 'Unclassified';
 const PENDING = 'Pending spec changes';
-const systemKey = (name) => `system:${name}`;
-const subsystemKey = (system, name) => `subsystem:${JSON.stringify([system, name])}`;
+const systemKey = (name, occurrence) => `system:${JSON.stringify([name, occurrence])}`;
+const subsystemKey = (system, name, occurrence) => `subsystem:${JSON.stringify([system, name, occurrence])}`;
 const pendingKey = 'pending-spec-changes';
 const OTHER_GROUP = { system: UNCLASSIFIED, subsystem: null, systemKey: 'unclassified', subsystemKey: null };
 export const focusKey = (...parts) => encodeURIComponent(JSON.stringify(parts));
@@ -92,13 +92,19 @@ function groupIndex(r) {
   const grouped = Array.isArray(r.groups) && r.groups.length > 0;
   if (!grouped) return { byId, systems, grouped };
   if (grouped) {
+    const systemOccurrences = new Map();
     for (const source of r.groups) {
       if (!source || typeof source.system !== 'string') continue;
-      const system = { name: source.system, key: systemKey(source.system), subsystems: [] };
+      const systemOccurrence = systemOccurrences.get(source.system) || 0;
+      systemOccurrences.set(source.system, systemOccurrence + 1);
+      const system = { name: source.system, key: systemKey(source.system, systemOccurrence), subsystems: [] };
       systems.push(system);
+      const subsystemOccurrences = new Map();
       for (const sourceSub of Array.isArray(source.subsystems) ? source.subsystems : []) {
         if (!sourceSub || typeof sourceSub.name !== 'string') continue;
-        const sub = { name: sourceSub.name, key: subsystemKey(source.system, sourceSub.name), nodes: [] };
+        const subsystemOccurrence = subsystemOccurrences.get(sourceSub.name) || 0;
+        subsystemOccurrences.set(sourceSub.name, subsystemOccurrence + 1);
+        const sub = { name: sourceSub.name, key: subsystemKey(system.key, sourceSub.name, subsystemOccurrence), nodes: [] };
         system.subsystems.push(sub);
         for (const id of Array.isArray(sourceSub.nodes) ? sourceSub.nodes : []) {
           if (!nodeIds.has(id) || byId.has(id)) continue;
@@ -128,7 +134,7 @@ function remainingCondition(r, n, blockers) {
   if (n.state === 'answered') return 'It waits for a session to act on the answer.';
   if (n.state === 'waiting-pr') return `It waits for spec PR #${num(n.pr)}.`;
   if (n.state === 'pr-open') {
-    const reason = n.merge_why ? `: ${e(n.merge_why)}` : '';
+    const reason = n.merge_why ? `: ${n.merge_why}` : '';
     if (n.merge_ready === true) return `Its PR awaits merge${reason}.`;
     return `Its PR awaits review or merge${reason}.`;
   }
