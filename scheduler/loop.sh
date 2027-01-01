@@ -1737,7 +1737,9 @@ feedback_ended() {
 		set_starts "$d" 0
 		ts=$(date -u +%Y%m%dT%H%M%SZ)
 		mkdir -p "$d/answered" && [ -e "$d/FEEDBACK.md" ] && mv "$d/FEEDBACK.md" "$d/answered/$ts-FEEDBACK.md"
-		[ "$(basename "$(dirname "$d")")" = pr ] && git -C "$clone" worktree remove --force "$wtroot/pr-$n" 2>/dev/null
+		if [ "$(basename "$(dirname "$d")")" = pr ] && role_unit_free "$d" "$saw"; then
+			git -C "$clone" worktree remove --force "$wtroot/pr-$n" 2>/dev/null
+		fi
 		say "$saw; feedback session of $name ended (rc 0); FEEDBACK.md moved to answered/, not started again until new feedback arrives"
 	elif limit_exit "$d"; then
 		record_stop "$d" "$rc"
@@ -1808,7 +1810,7 @@ adopt_ended() {
 adopt_unwt() { git -C "$clone" worktree remove --force "$wtroot/adopt-$1" 2>/dev/null; rm -rf "$wtroot/adopt-$1" 2>/dev/null; git -C "$clone" worktree prune 2>/dev/null; return 0; }
 
 # update_ended <dir> <saw> <rc>: an update session (of a spec PR, or of a bot's node PR: pr/<N>/node) is
-# gone. rc 0: its worktree goes and the main and PR-head commits it started from are kept (done); the PR
+# gone. rc 0: its worktree goes if free and the main and PR-head commits it started from are kept (done); the PR
 # is not started again until one moves (a commit it did not push is dropped: the branch goes back to origin). A
 # node-PR update that left QUESTION.md is one event and waits for ANSWER.md (next_update); its worktree stays.
 # On every end without rc 0 the worktree keeps its branch: the next start resets it to origin/<branch>
@@ -1823,16 +1825,18 @@ update_ended() {
 		say "$saw; update of PR #$n ended (rc $rc)$oo with its background work cut off; start not counted"
 	elif [ "$rc" = 0 ]; then
 		set_starts "$d" 0
-		# a commit it made and did not push is its own: its worktree lets go of the branch, which goes back to
-		# origin (drop_update_commits), else it would hold the next update and be handed to the node's session.
-		# If that fails the worktree keeps the branch: the next update, or the node's session, drops them.
-		ub=$([ -d "$wtroot/pr-$n" ] && git -C "$wtroot/pr-$n" symbolic-ref -q --short HEAD 2>/dev/null)
-		if [ -n "$ub" ] && git -C "$wtroot/pr-$n" checkout -q --detach 2>/dev/null && ! drop_update_commits "$ub"; then
-			git -C "$wtroot/pr-$n" checkout -q "$ub" 2>/dev/null
-			why="; dropping its unpushed commits on $ub failed (fetch or reset), its worktree keeps them"
-		else
-			[ "$dropped" = 0 ] || why="; its unpushed commits on $ub are dropped"
-			git -C "$clone" worktree remove --force "$wtroot/pr-$n" 2>/dev/null
+		if role_unit_free "$d" "$saw"; then
+			# a commit it made and did not push is its own: its worktree lets go of the branch, which goes back to
+			# origin (drop_update_commits), else it would hold the next update and be handed to the node's session.
+			# If that fails the worktree keeps the branch: the next update, or the node's session, drops them.
+			ub=$([ -d "$wtroot/pr-$n" ] && git -C "$wtroot/pr-$n" symbolic-ref -q --short HEAD 2>/dev/null)
+			if [ -n "$ub" ] && git -C "$wtroot/pr-$n" checkout -q --detach 2>/dev/null && ! drop_update_commits "$ub"; then
+				git -C "$wtroot/pr-$n" checkout -q "$ub" 2>/dev/null
+				why="; dropping its unpushed commits on $ub failed (fetch or reset), its worktree keeps them"
+			else
+				[ "$dropped" = 0 ] || why="; its unpushed commits on $ub are dropped"
+				git -C "$clone" worktree remove --force "$wtroot/pr-$n" 2>/dev/null
+			fi
 		fi
 		[ -e "$d/from" ] && mv "$d/from" "$d/done"
 		say "$saw; update of PR #$n ended (rc 0)$why; not started again until main or the PR's head moves"
@@ -1944,7 +1948,11 @@ resume_idle() {
 		sseen[$k]=1   # an idle session this tick exists, its gate asked or not (a skip below keeps its streak)
 		name=$(task_name "$d")
 		scope_check "$k" "$name" "resume|$d" || continue
-		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac   # S25 D7: stays idle without roles (S28: roles_held never holds an idle session; its own profile and kind decide below)
+		case $d in
+		"$state"/node/* | "$state"/pr/*)
+			[ "$roles_on" = 1 ] || continue   # S25 D7: stays idle without roles (S28: roles_held never holds an idle session; its own profile and kind decide below)
+			role_unit_free "$d" "$saw" || continue ;;
+		esac
 		if [ "$ramp" = 1 ] && [ -z "$only" ] && [ "$pre" = 0 ] && has_cap resume; then
 			# Do not ask for a turn the session cannot use. Check again at the grant.
 			fresh_log "$d" append || continue
@@ -2123,7 +2131,11 @@ resume_paused() {
 		name=$(task_name "$d")
 		{ read -r unit ep sid; } 2>/dev/null <"$d/paused"; [ -n "$sid" ] || continue
 		scope_check "$k" "$name" "resume|$d" || continue
-		case $d in "$state"/node/* | "$state"/pr/*) [ "$roles_on" = 1 ] || continue ;; esac
+		case $d in
+		"$state"/node/* | "$state"/pr/*)
+			[ "$roles_on" = 1 ] || continue
+			role_unit_free "$d" "$saw" || continue ;;
+		esac
 		sp=$(hev profile "$d" 2>/dev/null) || sp=anthropic
 		on_profile "$sp" || continue
 		{ IFS= read -r wt; IFS= read -r prompt; } 2>/dev/null <"$d/paused.run"
@@ -2585,8 +2597,8 @@ role_wait() {
 	say "${saw:+$saw; }$2: role request $3: ${5:-not started}, $4"
 }
 # role_unit_free <unit dir> <saw>: S60: 1, with one status line per request, while a request of the unit in its turn has no result. What is left
-# of it (a restore, a publication) still writes the unit's worktree and moves its branch, so no session of the unit starts there and free_branch
-# does not take the branch: a restore that succeeds later would undo their work.
+# of it (a restore, a publication) still writes the unit's worktree and moves its branch. Until then no session starts or resumes there,
+# free_branch does not take the branch and cleanup leaves the worktree and its evidence in place.
 role_unit_free() {
 	local rf q
 	for rf in "$1"/roles/*/request.json; do
@@ -2865,7 +2877,11 @@ role_handoff() {
 			return 1
 		fi
 		[ -z "$why" ] || role_restore "$q" "$wt" || return 1
-		[ ! -d "$wt" ] || role_publish_notes "$q" "$wt" || return 1
+		if [ -d "$wt" ]; then
+			role_publish_notes "$q" "$wt" || return 1
+		else
+			say "${saw:+$saw; }$(task_name "$d"): role request $n: its worktree is gone, any staged notes remain in the request's store (orchestrator-notes.json)"
+		fi
 		if ! role_finish "$q" "$outcome" "$ro" "$why"; then
 			say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is tried again at the next tick"
 			return 1
@@ -3646,6 +3662,7 @@ cleanup_merged() {
 	for id in $merged; do
 		wt=$wtroot/$id
 		[ -d "$wt" ] && [ ! -e "$state/node/$id/session.pid" ] && [ ! -e "$state/node/$id/paused" ] && ! fu_branch "$state/node/$id" >/dev/null || continue
+		role_unit_free "$state/node/$id" "merged worktree cleanup" || continue
 		mkdir -p "$state/archive"
 		arch=$id-out
 		[ -e "$state/archive/$arch" ] && arch=$id-out-$(date -u +%Y%m%dT%H%M%SZ)
