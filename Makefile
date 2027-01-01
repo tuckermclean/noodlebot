@@ -428,6 +428,7 @@ TESTS = \
 	scheduler/runtests-d11.test.sh \
 	scheduler/runtests-d16.test.sh \
 	scheduler/runtests-d36.test.sh \
+	scheduler/runtests-d40.test.sh \
 	scheduler/check-ci-workflow.test.sh \
 	scheduler/scratch-guard.test.sh \
 	scheduler/kill-own.test.sh \
@@ -469,7 +470,7 @@ TESTS = \
 	scheduler/readme-s61.test.sh \
 	scheduler/token_mix.test.sh \
 	scheduler/token_mix-findings.test.sh \
-	scheduler/runtests-d40.test.sh
+	scheduler/runtests-d42.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)

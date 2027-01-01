@@ -44,6 +44,7 @@ $2
         run: make test
         env:
           TEST_BUDGET_ENFORCE: 1
+          TEST_TOTAL_ADVISORY: 1
 $3
       - name: make test (push)
         if: github.event_name == 'push'

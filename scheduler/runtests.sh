@@ -8,8 +8,10 @@
 # the failed files alone), and "SLOW: <file> took <s>s, budget <n>s" when it took longer than
 # $TEST_FILE_BUDGET seconds (default 30). At the end prints "SLOW: total took <s>s, budget <n>s" when
 # the whole run took longer than $TEST_BUDGET seconds (default 180), and last "TOTAL <seconds>".
-# Exits non-zero when any file failed; with TEST_BUDGET_ENFORCE=1 also when a file or the total is
-# over its budget (without it time never fails the run). Each file runs under `setsid` in a process group of its
+# Exits non-zero when any file failed; with TEST_BUDGET_ENFORCE=1 also when a file is over its budget or the total is
+# (without it time never fails the run). TEST_TOTAL_ADVISORY=1 (D42) lets an over-budget total pass: the run prints a
+# "::warning::" line after its SLOW line instead, and the variable is removed from the test files' environment.
+# Each file runs under `setsid` in a process group of its
 # own, with NBRT_<runner pid>=<file number> in its environment, which every process it starts inherits, also across
 # `setsid`. When a file ends, the runner stops what is left carrying its mark and its group (TERM, then KILL a few
 # seconds later; no wait when nothing is left). On INT, TERM or HUP it does the same for every file, never for its
@@ -42,6 +44,10 @@ slot=${SCHED_TEST_SLOT-}
 slotn=${SCHED_TEST_SLOT_FILES-}
 case $slotn in '' | *[!0-9]*) slotn=50 ;; esac # not a whole number: 50 (D40-AC-1)
 unset SCHED_TEST_SLOT SCHED_TEST_SLOT_FILES
+# D42: TEST_TOTAL_ADVISORY=1 makes an over-budget total a warning only. Read once here; the test files must not see it.
+advisory=0
+[ "${TEST_TOTAL_ADVISORY-}" = 1 ] && advisory=1
+unset TEST_TOTAL_ADVISORY
 [ "$jobs" -ge 1 ] 2>/dev/null || jobs=1
 shard_bad() { echo "runtests.sh: TEST_SHARD '$TEST_SHARD' is not k/n with 1 <= k <= n" >&2; exit 2; }
 if [ -n "${TEST_SHARD:-}" ]; then
@@ -257,7 +263,10 @@ done
 wait
 exec 9>&- # the slot, if this run held it, ends with its files (D40-AC-3)
 total=$(elapsed "$start" "$(now)")
-if over "$total" "$tbudget"; then echo "SLOW: total took ${total}s, budget ${tbudget}s"; slow=1; fi
+if over "$total" "$tbudget"; then
+	echo "SLOW: total took ${total}s, budget ${tbudget}s"
+	if [ "$advisory" = 1 ]; then echo "::warning::total took ${total}s, budget ${tbudget}s"; else slow=1; fi
+fi
 echo "TOTAL $total"
 [ "$failed" -eq 0 ] || exit 1
 [ "$enforce" != 1 ] || [ "$slow" -eq 0 ] || exit 1

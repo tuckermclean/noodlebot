@@ -45,6 +45,7 @@ $JOB_ENV
         run: make test
         env:
           TEST_BUDGET_ENFORCE: $PR_ENFORCE
+          TEST_TOTAL_ADVISORY: 1
       - name: make test (push)
         if: $PUSH_IF
         continue-on-error: $PUSH_COE
