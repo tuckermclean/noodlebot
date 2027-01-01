@@ -160,6 +160,10 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const fin = unfinished ? (id) => finished.has(id) : null;
   const det = sel ? panel(repo, r, by.get(sel), view, tagsOf.get(sel) || [], fin) : (ghostSel ? ghostPanel(ghostSel) : '');
 
+  // Validate the repository graph before track, state or history filters can hide a bad node or dependency.
+  const fullLayout = layout(nodes);
+  if (fullLayout.error) return root(head(`${historyLine}<p data-error="true">${e(fullLayout.error)}</p>`));
+
   // nothing to draw (no ghost box either): no node at all, or every node finished and excluded by the filters
   const allFinished = nodes.length > 0 && nodes.every((n) => finished.has(n.id));
   if (page && !visible.length && !added.length && (!nodes.length || allFinished)) {
@@ -174,7 +178,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const layoutNodes = page ? visible.filter((n) => !(unfinished && finished.has(n.id))) : nodes;
   const layoutIds = new Set(layoutNodes.map((n) => n.id));
   const laid = page ? layoutNodes.map((n) => ({ ...n, deps: n.deps.filter((d) => !by.has(d) || layoutIds.has(d)) })) : layoutNodes;
-  const L = layout(laid);
+  const L = page ? layout(laid) : fullLayout;
   if (L.error) return root(head(`${historyLine}<p data-error="true">${e(L.error)}</p>`));
 
   const pos = L.positions;
