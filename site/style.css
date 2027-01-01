@@ -209,7 +209,7 @@ svg [data-node] a { cursor: pointer; text-decoration: none; }
 .ready-dot { fill: var(--surface); stroke: var(--on-state); }
 .edge { stroke: var(--edge); }
 .band-label { fill: var(--muted); font-size: var(--fs-svg-xs); }
-[data-cross="true"] { stroke-dasharray: 6 4; }
+[data-cross="true"]:not([data-ghost]) { stroke-dasharray: 2 3; }
 [data-explorer] svg text { font-size: var(--fs-svg); }
 [data-explorer] svg text.pr-tag { font-size: var(--fs-svg-xs); }
 .swatch { display: inline-block; width: 0.9em; height: 0.9em; border: 1px solid var(--border); border-radius: var(--radius-sm); vertical-align: middle; }

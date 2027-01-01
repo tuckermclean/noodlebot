@@ -129,6 +129,11 @@ export function mount(doc = document, win = window) {
       const node = selected && Array.from(root.querySelectorAll('[data-select]'))
         .find((el) => el.getAttribute('data-select') === selected);
       if (node && node.focus) node.focus();
+      else {
+        const heading = selected && Array.from(root.querySelectorAll('[data-panel-heading]'))
+          .find((el) => el.getAttribute('data-panel-heading') === selected);
+        if (heading && heading.focus) heading.focus();
+      }
     }
     else if (date) date.focus();
     const cur = old && root.querySelector('.explorer-scroll');

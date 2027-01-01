@@ -155,7 +155,7 @@ function legend(nodes) {
   const present = [...new Set(nodes.map((n) => n.state))].sort();
   const items = present.map((s) => `<span data-legend="${e(s)}" data-color="${colour(s)}">` +
     `<span class="swatch" style="background:${colour(s)}"></span> ${e(s)}</span>`);
-  return `<p class="legend">${items.join(' ')} <span class="legend-note">ready next: ringed dot; heavy outline: longest remaining chain; dashed: spec PR</span></p>`;
+  return `<p class="legend">${items.join(' ')} <span class="legend-note">ready next: ringed dot; heavy outline: longest remaining chain; dotted: system crossing; dashed: spec PR</span></p>`;
 }
 
 // links that toggle one track or state in the hash (the lists hold what is SHOWN; everything shown = no filter)
@@ -194,7 +194,7 @@ function panel(repo, r, n, view, tags = [], fin = null) {
   const issue = issueNo(n);
   const field = (name, html) => `<p>${name}: <span data-field="${name}">${html}</span></p>`;
   const condition = remainingCondition(r, n, blockers);
-  return `<aside data-panel="${e(n.id)}"><h2>${e(n.id)} ${e(n.name)}</h2>` +
+  return `<aside data-panel="${e(n.id)}"><h2 data-panel-heading="${e(n.id)}" tabindex="-1">${e(n.id)} ${e(n.name)}</h2>` +
     field('summary', e(n.summary)) + (n.size ? field('size', e(n.size)) : '') + field('track', e(n.track)) +
     field('state', `${e(n.state)}${det.length ? ` (${det.join('; ')})` : ''}`) + field('starts', e(n.starts)) +
     `<div>criteria: <ul data-field="criteria">${crit}</ul></div>` +
@@ -325,7 +325,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
 
   // the details panel of the selected node (a finished one with the history off: its links marked), or of a spec PR's
   // added node named by ?node=. Drawn with or without the diagram, so a selection keeps its panel whatever the filters do.
-  const ghostPanel = (g) => `<aside data-panel="${e(g.id)}" data-pr="${num(g.pr)}"><h2>${e(g.id)} ${e(g.name)}</h2>` +
+  const ghostPanel = (g) => `<aside data-panel="${e(g.id)}" data-pr="${num(g.pr)}"><h2 data-panel-heading="${e(g.id)}" tabindex="-1">${e(g.id)} ${e(g.name)}</h2>` +
     `<p data-field="summary">${e(g.summary)}</p><p data-field="track">${e(g.track)}</p>` +
     `<p data-ghost-note="added">PR <a ${focusAttr('ghost-pr', g.pr)} href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ${e('adds it')}</p></aside>`;
   const fin = unfinished ? (id) => finished.has(id) : null;
@@ -394,7 +394,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
       const id = `${d}>${n.id}`;
       const heavy = chainEdge.has(id);
       const cross = groupFor(index, d).systemKey !== groupFor(index, n.id).systemKey;
-      edges.push(`<path class="edge" data-edge="${e(id)}"${cross ? ' data-cross="true" stroke-dasharray="6 4"' : ''}${heavy ? ' data-chain="true"' : ''}${hl(inLit(d) && inLit(n.id))} fill="none" stroke-width="${heavy ? 4 : 1.5}" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}"/>`);
+      edges.push(`<path class="edge" data-edge="${e(id)}"${cross ? ' data-cross="true"' : ''}${heavy ? ' data-chain="true"' : ''}${hl(inLit(d) && inLit(n.id))} fill="none" stroke-width="${heavy ? 4 : 1.5}" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}"/>`);
     }
   }
   for (const g of added) {
