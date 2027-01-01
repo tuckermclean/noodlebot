@@ -349,3 +349,20 @@ for (const done of [false, true]) {
     }
   });
 }
+
+test('W14-AC-2 full history reports a missing prerequisite on the repository page', async () => {
+  const { parseViewState } = await mod();
+  const page = await repoPage(repoOf([mk('U1', 'now', ['GHOST9'], 'waiting')]), parseViewState(HASH + '?done=1'));
+  const errors = by(explorer(page), 'data-error');
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].text, /U1 depends on GHOST9, which is not a node/);
+});
+
+test('W14-AC-6 all finished with history on and every track excluded keeps controls without an empty diagram', async () => {
+  const { parseViewState } = await mod();
+  const page = await repoPage(repoOf([mk('F1', 'now', [], 'merged')]), parseViewState(HASH + '?track=&done=1'));
+  assert.equal(control(page).attrs['data-history'], 'on');
+  assert.ok(by(explorer(page), 'data-filter').length > 0);
+  assert.deepEqual(listed(page), []);
+  assert.equal(svgOf(page), undefined, 'no empty diagram');
+});
