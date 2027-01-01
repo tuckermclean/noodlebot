@@ -435,6 +435,7 @@ TESTS = \
 	scheduler/runtests-d11.test.sh \
 	scheduler/runtests-d16.test.sh \
 	scheduler/runtests-d36.test.sh \
+	scheduler/runtests-d40.test.sh \
 	scheduler/check-ci-workflow.test.sh \
 	scheduler/scratch-guard.test.sh \
 	scheduler/kill-own.test.sh \
