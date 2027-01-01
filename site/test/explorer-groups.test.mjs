@@ -389,3 +389,29 @@ test('W16-AC-5 the displayed merge reason preserves ampersands', async () => {
   Object.assign(r.nodes.find((n) => n.id === 'T1'), { deps: [], merge_ready: false, merge_why: 'review & CI' });
   assert.match(field(panel(parse(await page(r, { node: 'T1' })), 'T1'), 'condition').text, /review & CI/);
 });
+
+test('W16-AC-6 opening a blocker excluded by the track filter focuses its details heading', async () => {
+  const b = await browser(HASH + '?node=T1&track=now');
+  const blockers = field(panel(b.view(), 'T1'), 'blockers');
+  b.activate(one(blockers, (e) => e.attrs.href?.includes('node=P1')));
+  const heading = one(panel(b.view(), 'P1'), (e) => e.tag === 'h2');
+  assert.ok(heading && b.doc.activeElement === heading, 'lost focus opening filtered P1');
+  assert.equal(heading.attrs.tabindex, '-1');
+});
+
+test('W16-AC-3 real crossings are distinguishable from proposed crossings and explained in the legend', async () => {
+  const r = graph();
+  r.spec_prs[0].added[0].deps = ['S1'];
+  const p = parse(await page(r));
+  const real = get(svg(p), 'data-edge', 'S1>A1');
+  const proposed = get(svg(p), 'data-edge', 'S1>N1');
+  assert.equal(real.attrs['data-cross'], 'true');
+  assert.equal(proposed.attrs['data-ghost'], 'added');
+  const crossRules = cssRules(readSite('style.css')).filter((rule) =>
+    rule.selectors.some((s) => s.includes('[data-cross')));
+  const dash = crossRules.find((rule) => rule.decls['stroke-dasharray'])?.decls['stroke-dasharray'];
+  assert.ok((dash ?? real.attrs['stroke-dasharray']) !== proposed.attrs['stroke-dasharray'] ||
+    crossRules.some((rule) => rule.selectors.some((s) => /:not\(|data-ghost/.test(s))),
+    'real and proposed crossings share the same dash pattern');
+  assert.match(one(p, (e) => classes(e).includes('legend')).text, /system/i);
+});
