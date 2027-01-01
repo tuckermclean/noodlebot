@@ -57,6 +57,15 @@ const named = (value) => {
   return m ? { id: m[1], pr: m[2] } : { id: value, pr: null };
 };
 
+// The graph node a node value selects, or null: the ID itself, else the ID of its ID@PR (a proposal since merged).
+export function selectedNode(nodes, value) {
+  if (!value) return null;
+  const has = (id) => nodes.some((n) => n.id === id);
+  if (has(value)) return value;
+  const { id } = named(value);
+  return has(id) ? id : null;
+}
+
 // ---- the pieces
 const issueNo = (n) => { const m = /\/issues\/(\d+)$/.exec(n.url || ''); return m ? m[1] : null; };
 
@@ -116,7 +125,7 @@ const passes = (view, track, state) => (!view.tracks || view.tracks.includes(tra
 // The graph nodes the diagram and the table both draw (one set, so that they agree): the track and state filters and,
 // with the history off (view.unfinished), the unfinished nodes and the selected node when it is finished.
 export function shownIds(r, view = {}) {
-  const sel = view.node || null;
+  const sel = selectedNode(r.nodes || [], view.node);
   return new Set((r.nodes || []).filter((n) => passes(view, n.track, n.state) &&
     (view.unfinished !== true || !DONE.includes(n.state) || n.id === sel)).map((n) => n.id));
 }
@@ -142,9 +151,9 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const addedAs = (id) => gs.filter((g) => g.kind === 'added' && g.id === id); // the proposals of an ID, one per open spec PR
   const nodeValue = (g) => (addedAs(g.id).length > 1 ? `${g.id}@${num(g.pr)}` : g.id); // an ID two PRs add is named by its PR
 
-  const sel = view.node && by.has(view.node) ? view.node : null;
+  const sel = selectedNode(nodes, view.node);
   const want = view.node && !sel ? named(view.node) : null;
-  const ghostCandidates = want && !by.has(want.id) ? addedAs(want.id) : [];
+  const ghostCandidates = want ? addedAs(want.id) : [];
   // the proposal its PR names while that PR still adds the ID, else the ID's first proposal (a plain ID, or a PR since gone)
   const ghostSel = ghostCandidates.find((g) => String(g.pr) === want.pr) || ghostCandidates[0] || null;
   const note = view.node && !sel && !ghostSel ? `<p data-note="no-node">No node ${e(want.id)} in ${e(repo)}'s published graph yet</p>` : '';
