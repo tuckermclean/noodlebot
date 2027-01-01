@@ -6,8 +6,9 @@ result.json (the loop's, once the role session has ended).
 
   roles.py start --role ROLE --rung K --agent NAME [--as GUARD] --prompt-file FILE
                                   claims the lowest unused <n> of roles/ by mkdir and writes roles/<n>/prompt.md (a
-                                  copy of FILE), then roles/<n>/request.json (id, role, rung, agent, guard), each by a
-                                  temporary file renamed over its name; prints <n>, exit 0. ROLE is tester,
+                                  copy of FILE), then roles/<n>/request.json with its request and unit identity, each by a
+                                  temporary file renamed over its name; prints <n>, exit 0. Optional --label, --node, --pr,
+                                  --slice, --attempt, --review and --reviewed-work bind the orchestrator's judgment. ROLE is tester,
                                   implementer, slice_reviewer, final_reviewer or difficult; K is a whole number from 1.
                                   The guard role is tester for tester, implementer for implementer, reviewer for
                                   slice_reviewer and final_reviewer, and for difficult the --as value, which it requires
@@ -211,6 +212,14 @@ def parser():
     s.add_argument("--agent", required=True, help="the role agent to run")
     s.add_argument("--as", dest="as_role", choices=GUARDS, help="the guard role (difficult requires it)")
     s.add_argument("--prompt-file", required=True, help="the prompt, copied into the request")
+    s.add_argument("--label", help="the orchestrator's durable label for this dispatch")
+    s.add_argument("--node", help="the node this dispatch reviews or changes")
+    s.add_argument("--pr", type=lambda s: whole(s, 1, "the PR number is a whole number from 1"),
+                   help="the PR this dispatch reviews or changes")
+    s.add_argument("--slice", type=lambda s: whole(s, 1, "the slice is a whole number from 1"), help="the slice")
+    s.add_argument("--attempt", type=lambda s: whole(s, 1, "the attempt is a whole number from 1"), help="the logical attempt")
+    s.add_argument("--review", choices=("slice", "fresh", "resolution"), help="the review being recorded")
+    s.add_argument("--reviewed-work", help="the commit, merge or other work under review")
     w = sub.add_parser("wait", allow_abbrev=False, help="the result of a request, or its status")
     w.add_argument("--id", required=True, type=id_arg, help="the request's id, as start printed it")
     w.add_argument("--timeout", type=seconds_arg, default=WAIT_DEFAULT,
@@ -342,13 +351,59 @@ def start(a):
     n, folder = claim(os.path.join(state, "roles"))
     try:
         write_by_rename(os.path.join(folder, "prompt.md"), prompt)
-        request = {"id": n, "role": a.role, "rung": a.rung, "agent": a.agent, "guard": guard}
+        request = {"id": n, "request_id": n, "role": a.role, "logical_role": a.as_role if a.role == "difficult" else a.role,
+                   "rung": a.rung, "agent": a.agent, "guard": guard}
+        request.update(request_identity(state, a))
         write_by_rename(os.path.join(folder, "request.json"), (json.dumps(request) + "\n").encode("utf-8"))
     except OSError as e:
         unclaim(folder)
         raise Failed("cannot write request %d in %s: %s" % (n, folder, e.strerror or e))
     print(n)
     return 0
+
+
+def parent_session(state):
+    """The current unit session's last start id, or None when its backend has no readable start yet."""
+    try:
+        p = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(__file__), "harness.py"),
+                            "events", "--no-write", state], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    session = None
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("type") == "start" and isinstance(row.get("session"), str) and row["session"]:
+            session = row["session"]
+    return session
+
+
+def unit_identity(state):
+    """The unit kind/key of the state folder: its last two parts, <kind>/<key>. The runtime root or the repository above
+    them can be named like a kind."""
+    kind, key = os.path.abspath(state).split(os.sep)[-2:]
+    return (kind, key) if kind in ("node", "pr", "issue", "adopt") else (None, None)
+
+
+def request_identity(state, a):
+    """Identity captured before role request files are later reused for sideways starts."""
+    kind, key = unit_identity(state)
+    out = {"repo": os.environ.get("NOODLEBOT_FORGE_REPO") or None,
+           "unit_kind": kind, "unit_key": key, "parent_session": parent_session(state)}
+    for name in ("node", "pr", "slice", "attempt", "review", "label", "reviewed_work"):
+        value = getattr(a, "reviewed_work" if name == "reviewed_work" else name, None)
+        if value is not None:
+            out[name] = value
+    if "node" not in out and kind == "node":
+        out["node"] = key
+    if "pr" not in out and kind == "pr" and key and key.isdigit():
+        out["pr"] = int(key)
+    return out
 
 
 def request_folder(state, n):

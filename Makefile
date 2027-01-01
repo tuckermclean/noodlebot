@@ -342,6 +342,13 @@ TESTS = \
 	scheduler/harness-s16.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
+	scheduler/role-runs-c07-evidence.test.sh \
+	scheduler/role-runs-c07-gaps.test.sh \
+	scheduler/role-runs-c07.test.sh \
+	scheduler/loop-c07.test.sh \
+	scheduler/role-runs-c07-resume.test.sh \
+	scheduler/role-runs-c07-close.test.sh \
+	scheduler/role-runs-c07-identity.test.sh \
 	scheduler/attempt_stats.test.sh \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s21.test.sh \
