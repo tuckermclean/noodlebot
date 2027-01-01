@@ -148,6 +148,9 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
     `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ` +
     `${g.kind === 'changed' ? `changes ${Object.keys(g.fields || {}).map(e).join(', ')}` : 'removes it'} ` +
     `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
+  const addedList = !added.length ? '' : `<ul data-added-nodes>${added.map((g) =>
+    `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> adds ` +
+    `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
 
   // the details panel of the selected node (a finished one with the history off: its links marked), or of a spec PR's
   // added node named by ?node=. Drawn with or without the diagram, so a selection keeps its panel whatever the filters do.
@@ -163,11 +166,14 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
     const msg = nodes.length ? `<p class="note" data-note="all-finished">No work remains in ${e(repo)}: every node is finished.</p>`
       : `<p class="note" data-note="no-nodes">${e(repo)} has no nodes yet.</p>`;
     const filterLinks = nodes.length ? filters(repo, nodes, view) : ''; // a repository with no nodes has nothing to filter
-    return note + root(`${head(`${historyLine}${filterLinks}${msg}${changesList}`)}${det}`);
+    return note + root(`${head(`${historyLine}${filterLinks}${msg}${changesList}${addedList}`)}${det}`);
   }
 
-  // the layout: with the history off, the unfinished nodes alone, and their deps on finished ones dropped (no edge, no column)
-  const laid = unfinished ? nodes.filter((n) => !finished.has(n.id)).map((n) => ({ ...n, deps: n.deps.filter((d) => !finished.has(d)) })) : nodes;
+  // The page lays out its shown graph only, so hidden tracks and states cannot shift visible nodes or add columns.
+  // The standalone explorer keeps its original full-graph layout, even when its drawing has filters.
+  const layoutNodes = page ? visible.filter((n) => !(unfinished && finished.has(n.id))) : nodes;
+  const layoutIds = new Set(layoutNodes.map((n) => n.id));
+  const laid = page ? layoutNodes.map((n) => ({ ...n, deps: n.deps.filter((d) => layoutIds.has(d)) })) : layoutNodes;
   const L = layout(laid);
   if (L.error) return root(head(`${historyLine}<p data-error="true">${e(L.error)}</p>`));
 
@@ -186,7 +192,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const bottom = L.bands.length ? L.bands[L.bands.length - 1].y + L.bands[L.bands.length - 1].height : 0;
   const ghostPos = new Map();
   added.forEach((g, i) => {
-    const c = Math.max(0, ...(g.deps || []).filter((d) => pos[d]).map((d) => pos[d].col + 1));
+    const c = Math.max(0, ...(g.deps || []).filter((d) => shown.has(d) && pos[d]).map((d) => pos[d].col + 1));
     ghostPos.set(g, { x: c * COL_W, y: bottom + PAD + i * ROW_H });
   });
   const ncol = Math.max(0, ...Object.values(pos).map((p) => p.col + 1), ...[...ghostPos.values()].map((p) => p.x / COL_W + 1));
@@ -253,5 +259,5 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
 
   const bands = L.bands.map((b) => `<text class="band-label" x="2" y="${b.y + 10}">${e(b.track)}</text>`).join('');
   const svg = `<div class="explorer-scroll"><svg viewBox="0 0 ${W} ${Math.max(drawnH, 1)}" width="${W}" height="${Math.max(drawnH, 1)}" role="img" aria-label="node graph">${bands}${edges.join('')}${boxes.join('')}</svg></div>`;
-  return note + root(`${head(`${historyLine}${filters(repo, nodes, view)}${legend(nodes)}${changesList}`)}${svg}${det}`);
+  return note + root(`${head(`${historyLine}${filters(repo, nodes, view)}${legend(nodes)}${changesList}${addedList}`)}${svg}${det}`);
 }
