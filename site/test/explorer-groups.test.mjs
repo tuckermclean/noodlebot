@@ -349,3 +349,43 @@ test('W16-AC-6 a dependency link in the details retains its own focus across a p
   await b.poll(t);
   assert.ok(b.doc.activeElement === link(), 'lost focus on S1 in deps');
 });
+
+function truncatedGroups() {
+  const r = graph();
+  const prefix = 'x'.repeat(80);
+  r.groups[0].system = r.groups[1].system = prefix;
+  r.groups[0].subsystems[0].name = r.groups[0].subsystems[1].name = prefix;
+  return r;
+}
+
+for (const [attr, hidden] of [['data-system', ['S1']], ['data-subsystem', ['P1']]]) {
+  test(`W16-AC-2 W16-AC-6 second identical ${attr} collapses independently and has distinct focus keys`, async () => {
+    const p = parse(await page(truncatedGroups()));
+    const controls = by(outline(p), attr, 'x'.repeat(80)).map(control);
+    const { parseViewState } = await import('../explorer/view.js');
+    const view = parseViewState(controls[1].attrs.href);
+    visible(parse(await page(truncatedGroups(), view)), open.filter((id) => !hidden.includes(id)));
+    assert.notEqual(controls[0].attrs['data-focus-key'], controls[1].attrs['data-focus-key']);
+  });
+}
+
+test('W16-AC-3 identical published system names retain separate bands and crossings', async () => {
+  const p = parse(await page(truncatedGroups()));
+  const box = get(svg(p), 'data-node', 'S1');
+  const top = Number(box.attrs.transform.match(/translate\([^, ]+[, ]+([\d.]+)/)?.[1]);
+  assert.ok(top >= Number(bands(p)[1].attrs.y) && top < Number(bands(p)[2].attrs.y), 'S1 in second band');
+  assert.equal(get(svg(p), 'data-edge', 'S1>T1').attrs['data-cross'], 'true');
+});
+
+test('W16-AC-6 activating a disappearing blocker link moves focus to the selected node', async () => {
+  const b = await browser(HASH + '?node=T1');
+  b.activate(get(field(panel(b.view(), 'T1'), 'blockers'), 'href', HASH + '?node=S1'));
+  panel(b.view(), 'S1');
+  assert.equal(b.doc.activeElement?.attrs['data-select'], 'S1');
+});
+
+test('W16-AC-5 the displayed merge reason preserves ampersands', async () => {
+  const r = graph();
+  Object.assign(r.nodes.find((n) => n.id === 'T1'), { deps: [], merge_ready: false, merge_why: 'review & CI' });
+  assert.match(field(panel(parse(await page(r, { node: 'T1' })), 'T1'), 'condition').text, /review & CI/);
+});
