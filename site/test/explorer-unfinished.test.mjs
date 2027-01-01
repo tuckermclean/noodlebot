@@ -478,3 +478,24 @@ test('W14-AC-6 a graph with no nodes and a proposed first node says so and keeps
   assert.ok(svgOf(page), 'the drawing');
   assert.equal(by(svgOf(page), 'data-ghost', 'added').length, 1, 'with the ghost box');
 });
+
+for (const state of ['ready', 'merged']) {
+  for (const listedStill of [true, false]) {
+    test(`W14-AC-3 a proposal's link still selects N1 once it is a ${state} node, PRs ${listedStill ? 'still' : 'no longer'} listed`, async () => {
+      const { parseViewState } = await mod();
+      const prs = twiceAdded(9, 12);
+      const before = await repoPage(repoOf(history(), prs));
+      const link = all(by(explorer(before), 'data-added-nodes')[0], (e) => e.tag === 'a' && e.attrs['data-pr'] === '9')[0];
+      const graph = repoOf([...history(), mk('N1', 'now', ['U2'], state)], listedStill ? prs : []);
+      const page = await repoPage(graph, parseViewState(link.attrs.href));
+      assert.equal(note(page, 'no-node').length, 0, 'no "no node" note');
+      assert.equal(box(page, 'N1')?.attrs['data-selected'], 'true', 'its box is selected');
+      assert.equal(box(page, 'N1').attrs['data-state'], state, 'and is the graph node');
+      const panels = by(explorer(page), 'data-panel', 'N1');
+      assert.equal(panels.length, 1, 'its panel');
+      assert.ok(panels[0].text.includes('n1-name'), 'the panel of the graph node');
+      const row = rows(page).find((r) => r.attrs['data-node'] === 'N1');
+      assert.equal(row?.attrs['data-selected'], 'true', 'its table row is selected');
+    });
+  }
+}
