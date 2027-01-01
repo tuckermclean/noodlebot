@@ -63,7 +63,7 @@ ID; never pick a number from `ids in use`).
 When `nodes.py` cannot tell (IDs unknown, no `next free:` line), the run ends without a PR; a later
 start tries again. A short kebab-case `name`; minimal `deps` (only what its gate truly needs; in a graph with ownership also the owners the placement rule above names);
 `track` by the repository's rule; a one-sentence `summary`; a full spec from the template; and add it
-to the deps of any node that must not pass without it.
+to the deps of any node that must not pass without it. When the graph has `groups`, list each new node in one subsystem.
 
 A criterion's *Verify* prefers a unit test of the deterministic function or script it changes. A node gets at most one
 end-to-end case (a test that runs the whole program with fakes, as the repository's `AGENTS.md` names its end-to-end

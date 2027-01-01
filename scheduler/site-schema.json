@@ -19,6 +19,7 @@
         "starts": "integer",
         "state": "string",
         "pr": {"nullable": "integer"},
+        "issue": {"nullable": "integer"},
         "started": {"nullable": "integer"},
         "text": {"nullable": "string"},
         "url": {"nullable": "string"},
@@ -26,6 +27,12 @@
         "merge_ready": {"nullable": "boolean"},
         "merge_why": {"nullable": "string"},
         "waiting_for": {"array": "string"}
+      }}},
+      "groups": {"array": {"object": {
+        "system": "string",
+        "subsystems": {"array": {"object": {
+          "name": "string", "nodes": {"array": "string"}
+        }}}
       }}},
       "open_prs": {"array": {"object": {
         "number": "integer",
