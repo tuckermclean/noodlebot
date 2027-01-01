@@ -409,9 +409,10 @@ test('W16-AC-3 real crossings are distinguishable from proposed crossings and ex
   assert.equal(proposed.attrs['data-ghost'], 'added');
   const crossRules = cssRules(readSite('style.css')).filter((rule) =>
     rule.selectors.some((s) => s.includes('[data-cross')));
-  const dash = crossRules.find((rule) => rule.decls['stroke-dasharray'])?.decls['stroke-dasharray'];
-  assert.ok((dash ?? real.attrs['stroke-dasharray']) !== proposed.attrs['stroke-dasharray'] ||
-    crossRules.some((rule) => rule.selectors.some((s) => /:not\(|data-ghost/.test(s))),
-    'real and proposed crossings share the same dash pattern');
-  assert.match(one(p, (e) => classes(e).includes('legend')).text, /system/i);
+  const dash = (edge) => crossRules.filter((rule) => rule.selectors.some((s) =>
+    s.includes('[data-cross') && (!s.includes(':not([data-ghost])') || !edge.attrs['data-ghost']) &&
+    (!s.replace(':not([data-ghost])', '').includes('[data-ghost') || edge.attrs['data-ghost'])))
+    .map((rule) => rule.decls['stroke-dasharray']).filter(Boolean).at(-1) ?? edge.attrs['stroke-dasharray'];
+  assert.notEqual(dash(real), dash(proposed), 'real and proposed crossings share the same dash pattern');
+  assert.match(one(p, (e) => classes(e).includes('legend')).text, /dotted: system crossing; dashed: spec PR/i);
 });
