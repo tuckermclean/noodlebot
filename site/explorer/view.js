@@ -20,10 +20,11 @@ const colour = stateVar;
 const ghUrl = (repo, kind, n) => `https://github.com/${repo}/${kind}/${n}`;
 const num = (n) => Number(n) || 0;
 
-// ---- the URL state: #/repo/<owner>/<name>?node=<ID>&track=<list>&state=<list>&done=1 (done=1: the finished nodes shown)
+// ---- the URL state: #/repo/<owner>/<name>?node=<ID>&proposal=<PR>&track=<list>&state=<list>&done=1 (done=1: the finished nodes shown)
 export function buildHash(repo, view = {}) {
   const q = [];
   if (view.node) q.push(`node=${encodeURIComponent(view.node)}`);
+  if (view.proposal != null) q.push(`proposal=${encodeURIComponent(view.proposal)}`);
   if (view.tracks) q.push(`track=${view.tracks.map(encodeURIComponent).join(',')}`);
   if (view.states) q.push(`state=${view.states.map(encodeURIComponent).join(',')}`);
   if (view.done) q.push('done=1');
@@ -43,6 +44,7 @@ export function parseViewState(hash) {
     const k = part.slice(0, j), v = part.slice(j + 1);
     const list = () => (v === '' ? [] : v.split(',').map(decode));
     if (k === 'node') out.node = v === '' ? null : decode(v);
+    else if (k === 'proposal' && v !== '') out.proposal = decode(v);
     else if (k === 'track') out.tracks = list();
     else if (k === 'state') out.states = list();
     else if (k === 'done' && v === '1') out.done = true;
@@ -80,7 +82,7 @@ function filters(repo, nodes, view) {
 function panel(repo, r, n, view, tags = [], fin = null) {
   const sel = (id) => {
     const done = !!fin && fin(id);
-    return `<a${done ? ' data-finished="true"' : ''} href="${e(buildHash(repo, { ...view, node: id }))}">${e(id)}</a>${done ? ' (finished)' : ''}`;
+    return `<a${done ? ' data-finished="true"' : ''} href="${e(buildHash(repo, { ...view, node: id, proposal: null }))}">${e(id)}</a>${done ? ' (finished)' : ''}`;
   };
   const det = [];
   if (n.text) det.push(e(n.text));
@@ -134,7 +136,10 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const added = gs.filter((g) => g.kind === 'added' && !by.has(g.id) && passes(view, g.track, null));
 
   const sel = view.node && by.has(view.node) ? view.node : null;
-  const ghostSel = view.node && !by.has(view.node) ? (gs.find((g) => g.kind === 'added' && g.id === view.node) || null) : null;
+  const ghostCandidates = view.node && !by.has(view.node) ? gs.filter((g) => g.kind === 'added' && g.id === view.node) : [];
+  const ghostSel = view.proposal != null
+    ? ghostCandidates.find((g) => String(g.pr) === String(view.proposal)) || null
+    : ghostCandidates.length === 1 ? ghostCandidates[0] : null;
   const note = view.node && !sel && !ghostSel ? `<p data-note="no-node">No node ${e(view.node)} in ${e(repo)}'s published graph yet</p>` : '';
 
   const historyLine = !page ? '' :
@@ -147,14 +152,14 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const changesList = !changes.length ? '' : `<ul data-finished-changes>${changes.map((g) =>
     `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ` +
     `${g.kind === 'changed' ? `changes ${Object.keys(g.fields || {}).map(e).join(', ')}` : 'removes it'} ` +
-    `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
+    `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id, proposal: null }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
   const addedList = !added.length ? '' : `<ul data-added-nodes>${added.map((g) =>
     `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> adds ` +
-    `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
+    `<a data-select="${e(g.id)}" data-pr="${num(g.pr)}" href="${e(buildHash(repo, { ...view, node: g.id, proposal: g.pr }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
 
   // the details panel of the selected node (a finished one with the history off: its links marked), or of a spec PR's
-  // added node named by ?node=. Drawn with or without the diagram, so a selection keeps its panel whatever the filters do.
-  const ghostPanel = (g) => `<aside data-panel="${e(g.id)}"><h2>${e(g.id)} ${e(g.name)}</h2>` +
+  // added node named by ?node= and ?proposal=. Drawn with or without the diagram, so a selection keeps its panel whatever the filters do.
+  const ghostPanel = (g) => `<aside data-panel="${e(g.id)}" data-pr="${num(g.pr)}"><h2>${e(g.id)} ${e(g.name)}</h2>` +
     `<p data-field="summary">${e(g.summary)}</p><p data-field="track">${e(g.track)}</p>` +
     `<p data-ghost-note="added">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ${e('adds it')}</p></aside>`;
   const fin = unfinished ? (id) => finished.has(id) : null;
@@ -241,7 +246,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
       (first.kind === 'changed' ? ` data-changed="${e(Object.keys(first.fields).join(','))}"` : '') : '';
     const struck = tags.some((t) => t.kind === 'removed');
     const heavy = chainSet.has(n.id);
-    const href = buildHash(repo, { ...view, node: n.id });
+    const href = buildHash(repo, { ...view, node: n.id, proposal: null });
     const dash = tags.some((t) => t.kind === 'changed') ? ' stroke-dasharray="3 3"' : '';
     const rect = `<rect class="box" width="${BOX_W}" height="${BOX_H}" rx="6" fill="${colour(n.state)}" style="fill:${colour(n.state)}" stroke-width="${heavy ? 4 : 1}"${dash}/>` +
       (n.id === sel ? `<rect class="outline" data-outline="selected" width="${BOX_W}" height="${BOX_H}" rx="6" fill="none" stroke-width="3" pointer-events="none"/>` : '');
@@ -255,9 +260,10 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   });
   for (const g of added) {
     const p = ghostPos.get(g);
-    boxes.push(`<g data-node="${e(g.id)}" data-ghost="added" data-pr="${num(g.pr)}" data-x="${p.x}" data-y="${p.y}"${hl(false)} data-selected="${!!ghostSel && g.id === ghostSel.id}" transform="translate(${p.x},${p.y})">` +
+    const selected = !!ghostSel && g.id === ghostSel.id && String(g.pr) === String(ghostSel.pr);
+    boxes.push(`<g data-node="${e(g.id)}" data-ghost="added" data-pr="${num(g.pr)}" data-x="${p.x}" data-y="${p.y}"${hl(false)} data-selected="${selected}" transform="translate(${p.x},${p.y})">` +
       `<rect class="box ghost" width="${BOX_W}" height="${BOX_H}" rx="6" stroke-width="1" stroke-dasharray="6 4"/>` +
-      (ghostSel && g.id === ghostSel.id ? `<rect class="outline" data-outline="selected" width="${BOX_W}" height="${BOX_H}" rx="6" fill="none" stroke-width="3" pointer-events="none"/>` : '') +
+      (selected ? `<rect class="outline" data-outline="selected" width="${BOX_W}" height="${BOX_H}" rx="6" fill="none" stroke-width="3" pointer-events="none"/>` : '') +
       `<text x="6" y="18">${e(g.id)} ${e(g.name)}</text>${prTag(repo, g, 0)}</g>`);
   }
 
