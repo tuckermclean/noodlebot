@@ -28,7 +28,7 @@ async function render(nodes) {
   const files = JSON.parse(JSON.stringify(fx.files));
   files['repo.acme.alpha.json'].nodes = nodes;
   const data = { manifest: fx.manifest, files };
-  const ctx = { now: fx.manifest.seen * 1000 + MIN, lastSuccess: fx.manifest.seen * 1000 + MIN, repo: 'acme/alpha' };
+  const ctx = { now: fx.manifest.seen * 1000 + MIN, lastSuccess: fx.manifest.seen * 1000 + MIN, repo: 'acme/alpha', view: { done: true } };
   const html = views.renderRepo(data, ctx);
   return (id) => {
     const m = html.match(new RegExp(`<tr[^>]*data-node="${id}"[^>]*>[\\s\\S]*?</tr>`));

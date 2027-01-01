@@ -420,7 +420,7 @@ function badgeNamesState(el, state, rules) {
 test('W06-AC-6 each node table row\'s state is a badge in its --state-<state> colour', async () => {
   const { views, data, ctx } = await setup();
   const rules = cssRules(readSite('style.css'));
-  const root = parse(views.renderRepo(data, { ...ctx, repo: 'acme/alpha' }));
+  const root = parse(views.renderRepo(data, { ...ctx, repo: 'acme/alpha', view: { done: true } }));
   const r = repoFile(data, 'acme/alpha');
   for (const n of r.nodes) {
     const row = one(root, (e) => e.tag === 'tr' && e.attrs['data-node'] === n.id);
