@@ -38,3 +38,13 @@ After this node it is known what the five slowest scheduler test files spend on 
 - D38 (in flight) also changes `scheduler/router.test.sh` and other test files; whichever merges second keeps both and takes its base figures again.
 - D41's record also goes through the slowest files' repeated setup; this node may cite it and neither waits for the other.
 - A new entry at the end of `TESTS` adds one file to one shard; the CI figures name each shard's files so that totals are compared like with like.
+
+## Execution plan for issue #531
+
+Planning only. Implementation is blocked pending owner approval and an applicable workflow. Preserve RED ab66ad4 and its recorded exit 1 for the missing scheduler/testdata/lib/fixture-reuse.sh. The guard rejected the tester's Makefile edit and restored it.
+
+A prerequisite test-only slice would put the tester's helper and scoped setup before the consumer RED, with an independent review of the fixture diff before that RED. The consumer RED already exists. Step 2 requires a failing target and freezes fixtures across slices. Step 3 assigns GREEN to an implementer whose guard excludes these test paths. A new slice cannot supply the missing helper before ab66ad4.
+
+For owner review, the smallest proposed workflow change is a D43-only tester handoff during GREEN for the new helper and Change 3 setup alone. Require separate owner approval of the exact frozen setup lines before editing, keep the RED test frozen and require independent fixture review against the base and RED before integration. The implementer alone handles Makefile and the image workflow and runs GREEN against the reviewed fixtures. Any fixture correction requires renewed review and applicable approval. Keep the guard enforced throughout. This proposal grants no exception.
+
+All five criteria apply in full, including isolation and failure cleanup, every assertion, coverage and deadline, the paired benchmark conditions and the existing budget. A blocked handoff supplies no measurement for AC-2.
