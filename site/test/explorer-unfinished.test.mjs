@@ -299,3 +299,53 @@ test('W14-AC-3: in an all-finished repository a named node that the filters excl
     assert.equal(svgOf(page), undefined, `no empty diagram ${label}`);
   }
 });
+
+for (const done of [false, true]) {
+  test(`W14-AC-6 growing an earlier hidden track across a poll moves no visible node (done=${done})`, async () => {
+    const s = await app(HASH + '?track=later' + (done ? '&done=1' : ''), (g) => {
+      const r = JSON.parse(g.files[FILE].content);
+      r.nodes.push(mk('H01', 'now', ['M01'], 'waiting'));
+      g.files[FILE].content = JSON.stringify(r);
+    });
+    const before = s.view();
+    const ids = s.fx.files[FILE].nodes.filter((n) => n.track === 'later' && (done || !DONE.includes(n.state)))
+      .map((n) => n.id).sort();
+    assert.ok(ids.length);
+    assert.deepEqual(drawn(before), ids);
+    await s.poll();
+    const after = s.view();
+    assert.deepEqual(drawn(after), ids);
+    assert.deepEqual(listed(after), ids);
+    assert.deepEqual(positions(after), positions(before));
+  });
+
+  for (const [filter, view, dep] of [['track', { tracks: ['now'] }, 'U3'], ['state', { states: ['ready'] }, 'U2']]) {
+    test(`W14-AC-5 a prerequisite hidden by ${filter} contributes no edge or column (done=${done})`, async () => {
+      const prs = SPEC_PRS();
+      prs[0].added[0].deps = [dep];
+      const page = await repoPage(repoOf(history(), prs), { ...view, done });
+      assert.ok(!drawn(page).includes(dep));
+      assert.ok(!edges(page).includes(dep + '>N1'));
+      assert.equal(box(page, 'N1').attrs['data-x'], '0');
+    });
+  }
+
+  test(`W14-AC-5 the separate additions list matches exactly the drawn additions by PR (done=${done})`, async () => {
+    const [pr] = SPEC_PRS();
+    const other = { ...pr.added[0], id: 'N2', name: 'second' };
+    const prs = [pr, { number: 12, added: [other, { ...other, id: 'N3', track: 'later' }], changed: [], removed: [] }];
+    const page = await repoPage(repoOf(history(), prs), { tracks: ['now'], done });
+    const expected = [['N1', '9'], ['N2', '12']];
+    const pair = (e) => [e.attrs['data-node'] || e.attrs['data-ref'], e.attrs['data-pr']];
+    assert.deepEqual(by(explorer(page), 'data-node').filter((e) => e.attrs['data-ghost'] === 'added').map(pair).sort(), expected);
+    assert.deepEqual(listed(page), done ? ['F1', 'F2', 'F3', 'Fm', 'U1', 'U2'] : ['U1', 'U2']);
+    const lists = by(explorer(page), 'data-added-nodes');
+    assert.equal(lists.length, 1, 'one separate additions list');
+    const items = all(lists[0], (e) => e.tag === 'li');
+    assert.deepEqual(items.map(pair).sort(), expected);
+    for (const item of items) {
+      assert.ok(all(item, (e) => e.tag === 'a').some((a) =>
+        a.attrs.href === 'https://github.com/acme/alpha/pull/' + item.attrs['data-pr']));
+    }
+  });
+}
