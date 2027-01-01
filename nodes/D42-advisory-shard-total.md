@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | D26 | none | S |
+| now | D26 | D43 | S |
 
 **Owns:** in `scheduler/runtests.sh`, `TEST_TOTAL_ADVISORY` and its header comment; in `.github/workflows/test.yml`, the pull-request step's `TEST_TOTAL_ADVISORY` and the comment on the `make test` steps; in `scheduler/check-ci-workflow.py`, the check of that setting and its header comment; `scheduler/runtests-d42.test.sh` (new) and its entry at the end of the Makefile's `TESTS`; in `AGENTS.md`, the sentences on the test runner's settings; and the two lines of frozen test fixtures shown in change 5.
 **Resolves:** #529
