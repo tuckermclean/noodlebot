@@ -20,11 +20,11 @@ const colour = stateVar;
 const ghUrl = (repo, kind, n) => `https://github.com/${repo}/${kind}/${n}`;
 const num = (n) => Number(n) || 0;
 
-// ---- the URL state: #/repo/<owner>/<name>?node=<ID>&proposal=<PR>&track=<list>&state=<list>&done=1 (done=1: the finished nodes shown)
+// ---- the URL state: #/repo/<owner>/<name>?node=<ID>&track=<list>&state=<list>&done=1 (done=1: the finished nodes shown).
+// node=<ID>@<PR> names the added node of that PR, for an ID that two or more open spec PRs add (see named).
 export function buildHash(repo, view = {}) {
   const q = [];
   if (view.node) q.push(`node=${encodeURIComponent(view.node)}`);
-  if (view.proposal != null) q.push(`proposal=${encodeURIComponent(view.proposal)}`);
   if (view.tracks) q.push(`track=${view.tracks.map(encodeURIComponent).join(',')}`);
   if (view.states) q.push(`state=${view.states.map(encodeURIComponent).join(',')}`);
   if (view.done) q.push('done=1');
@@ -44,13 +44,18 @@ export function parseViewState(hash) {
     const k = part.slice(0, j), v = part.slice(j + 1);
     const list = () => (v === '' ? [] : v.split(',').map(decode));
     if (k === 'node') out.node = v === '' ? null : decode(v);
-    else if (k === 'proposal' && v !== '') out.proposal = decode(v);
     else if (k === 'track') out.tracks = list();
     else if (k === 'state') out.states = list();
     else if (k === 'done' && v === '1') out.done = true;
   }
   return out;
 }
+
+// The ID a node value names and the PR of its ID@PR qualifier (null when it has none).
+const named = (value) => {
+  const m = /^(.+)@(\d+)$/.exec(value);
+  return m ? { id: m[1], pr: m[2] } : { id: value, pr: null };
+};
 
 // ---- the pieces
 const issueNo = (n) => { const m = /\/issues\/(\d+)$/.exec(n.url || ''); return m ? m[1] : null; };
@@ -82,7 +87,7 @@ function filters(repo, nodes, view) {
 function panel(repo, r, n, view, tags = [], fin = null) {
   const sel = (id) => {
     const done = !!fin && fin(id);
-    return `<a${done ? ' data-finished="true"' : ''} href="${e(buildHash(repo, { ...view, node: id, proposal: null }))}">${e(id)}</a>${done ? ' (finished)' : ''}`;
+    return `<a${done ? ' data-finished="true"' : ''} href="${e(buildHash(repo, { ...view, node: id }))}">${e(id)}</a>${done ? ' (finished)' : ''}`;
   };
   const det = [];
   if (n.text) det.push(e(n.text));
@@ -134,13 +139,15 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const tagsOf = new Map(); // id -> the changed and removed ghosts of a node
   for (const g of gs) if (g.kind !== 'added' && by.has(g.id)) tagsOf.set(g.id, [...(tagsOf.get(g.id) || []), g]);
   const added = gs.filter((g) => g.kind === 'added' && !by.has(g.id) && passes(view, g.track, null));
+  const addedAs = (id) => gs.filter((g) => g.kind === 'added' && g.id === id); // the proposals of an ID, one per open spec PR
+  const nodeValue = (g) => (addedAs(g.id).length > 1 ? `${g.id}@${num(g.pr)}` : g.id); // an ID two PRs add is named by its PR
 
   const sel = view.node && by.has(view.node) ? view.node : null;
-  const ghostCandidates = view.node && !by.has(view.node) ? gs.filter((g) => g.kind === 'added' && g.id === view.node) : [];
-  const ghostSel = view.proposal != null
-    ? ghostCandidates.find((g) => String(g.pr) === String(view.proposal)) || null
-    : ghostCandidates.length === 1 ? ghostCandidates[0] : null;
-  const note = view.node && !sel && !ghostSel ? `<p data-note="no-node">No node ${e(view.node)} in ${e(repo)}'s published graph yet</p>` : '';
+  const want = view.node && !sel ? named(view.node) : null;
+  const ghostCandidates = want && !by.has(want.id) ? addedAs(want.id) : [];
+  // the proposal its PR names while that PR still adds the ID, else the ID's first proposal (a plain ID, or a PR since gone)
+  const ghostSel = ghostCandidates.find((g) => String(g.pr) === want.pr) || ghostCandidates[0] || null;
+  const note = view.node && !sel && !ghostSel ? `<p data-note="no-node">No node ${e(want.id)} in ${e(repo)}'s published graph yet</p>` : '';
 
   const historyLine = !page ? '' :
     `<p class="history">history: <a data-history="${unfinished ? 'off' : 'on'}" href="${e(buildHash(repo, { ...view, done: unfinished }))}">` +
@@ -152,13 +159,13 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const changesList = !changes.length ? '' : `<ul data-finished-changes>${changes.map((g) =>
     `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ` +
     `${g.kind === 'changed' ? `changes ${Object.keys(g.fields || {}).map(e).join(', ')}` : 'removes it'} ` +
-    `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id, proposal: null }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
+    `<a data-select="${e(g.id)}" href="${e(buildHash(repo, { ...view, node: g.id }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
   const addedList = !added.length ? '' : `<ul data-added-nodes>${added.map((g) =>
     `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> adds ` +
-    `<a data-select="${e(g.id)}" data-pr="${num(g.pr)}" href="${e(buildHash(repo, { ...view, node: g.id, proposal: g.pr }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
+    `<a data-select="${e(g.id)}" data-pr="${num(g.pr)}" href="${e(buildHash(repo, { ...view, node: nodeValue(g) }))}">${e(g.id)}</a></li>`).join('')}</ul>`;
 
   // the details panel of the selected node (a finished one with the history off: its links marked), or of a spec PR's
-  // added node named by ?node= and ?proposal=. Drawn with or without the diagram, so a selection keeps its panel whatever the filters do.
+  // added node named by ?node=. Drawn with or without the diagram, so a selection keeps its panel whatever the filters do.
   const ghostPanel = (g) => `<aside data-panel="${e(g.id)}" data-pr="${num(g.pr)}"><h2>${e(g.id)} ${e(g.name)}</h2>` +
     `<p data-field="summary">${e(g.summary)}</p><p data-field="track">${e(g.track)}</p>` +
     `<p data-ghost-note="added">PR <a href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ${e('adds it')}</p></aside>`;
@@ -171,9 +178,10 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
 
   // nothing to draw (no ghost box either): no node at all, or every node finished and excluded by the filters
   const allFinished = nodes.length > 0 && nodes.every((n) => finished.has(n.id));
+  // a repository with no nodes says so, with or without its added nodes' list and drawing (the repository page only)
+  const noNodes = page && !nodes.length ? `<p class="note" data-note="no-nodes">${e(repo)} has no nodes yet.</p>` : '';
   if (page && !visible.length && !added.length && (!nodes.length || allFinished)) {
-    const msg = nodes.length ? `<p class="note" data-note="all-finished">No work remains in ${e(repo)}: every node is finished.</p>`
-      : `<p class="note" data-note="no-nodes">${e(repo)} has no nodes yet.</p>`;
+    const msg = nodes.length ? `<p class="note" data-note="all-finished">No work remains in ${e(repo)}: every node is finished.</p>` : noNodes;
     const filterLinks = nodes.length ? filters(repo, nodes, view) : ''; // a repository with no nodes has nothing to filter
     return note + root(`${head(`${historyLine}${filterLinks}${msg}${changesList}${addedList}`)}${det}`);
   }
@@ -246,7 +254,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
       (first.kind === 'changed' ? ` data-changed="${e(Object.keys(first.fields).join(','))}"` : '') : '';
     const struck = tags.some((t) => t.kind === 'removed');
     const heavy = chainSet.has(n.id);
-    const href = buildHash(repo, { ...view, node: n.id, proposal: null });
+    const href = buildHash(repo, { ...view, node: n.id });
     const dash = tags.some((t) => t.kind === 'changed') ? ' stroke-dasharray="3 3"' : '';
     const rect = `<rect class="box" width="${BOX_W}" height="${BOX_H}" rx="6" fill="${colour(n.state)}" style="fill:${colour(n.state)}" stroke-width="${heavy ? 4 : 1}"${dash}/>` +
       (n.id === sel ? `<rect class="outline" data-outline="selected" width="${BOX_W}" height="${BOX_H}" rx="6" fill="none" stroke-width="3" pointer-events="none"/>` : '');
@@ -269,5 +277,5 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
 
   const bands = L.bands.map((b) => `<text class="band-label" x="2" y="${b.y + 10}">${e(b.track)}</text>`).join('');
   const svg = `<div class="explorer-scroll"><svg viewBox="0 0 ${W} ${Math.max(drawnH, 1)}" width="${W}" height="${Math.max(drawnH, 1)}" role="img" aria-label="node graph">${bands}${edges.join('')}${boxes.join('')}</svg></div>`;
-  return note + root(`${head(`${historyLine}${filters(repo, nodes, view)}${legend(nodes)}${changesList}${addedList}`)}${svg}${det}`);
+  return note + root(`${head(`${historyLine}${filters(repo, nodes, view)}${noNodes}${legend(nodes)}${changesList}${addedList}`)}${svg}${det}`);
 }

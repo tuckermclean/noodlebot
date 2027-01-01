@@ -293,7 +293,7 @@ export function renderRepo(data, ctx) {
     else if (n.state === 'pr-open' && n.merge_ready === false) det.push(`still being worked on${n.merge_why ? `: ${e(n.merge_why)}` : ''}`);
     if ((n.waiting_for || []).length) det.push(`waiting for ${n.waiting_for.map(e).join(', ')}`);
     return `<tr data-node="${e(n.id)}" data-selected="${n.id === view.node}"${explorerView.unfinished && DONE.includes(n.state) ? ' data-finished="true"' : ''}${changed.has(n.id) ? NEW : ''}><td>${link(`https://github.com/${r.repo}/blob/main/nodes/${n.id}-${n.name}.md`, n.id)}</td>` +
-      `<td><a data-select="${e(n.id)}" href="${e(buildHash(r.repo, { ...view, node: n.id, proposal: null }))}">${e(n.name)}</a></td><td>${e(n.track)}</td><td>${stateBadge(n.state)}${det.length ? ` (${det.join('; ')})` : ''}</td>` +
+      `<td><a data-select="${e(n.id)}" href="${e(buildHash(r.repo, { ...view, node: n.id }))}">${e(n.name)}</a></td><td>${e(n.track)}</td><td>${stateBadge(n.state)}${det.length ? ` (${det.join('; ')})` : ''}</td>` +
       `<td>${(n.deps || []).map(e).join(', ')}</td><td>${e(n.starts)}</td></tr>`;
   }).join('');
   const head = Object.keys(COLUMNS).map((c) => `<th data-sort="${c}">${c}</th>`).join('');
