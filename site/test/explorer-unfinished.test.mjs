@@ -425,3 +425,56 @@ for (const track of [null, 'now']) {
     });
   }
 }
+
+// two open spec PRs that each add a node N1, in the given order
+const twiceAdded = (...numbers) => numbers.map((number) => ({
+  number, changed: [], removed: [],
+  added: [{ id: 'N1', name: 'proposal-' + number, track: 'now', deps: [], summary: 'pending' }],
+}));
+const addedLinks = (page) => all(by(explorer(page), 'data-added-nodes')[0], (e) => e.tag === 'a' && 'data-select' in e.attrs)
+  .map((a) => a.attrs.href);
+
+test('W14-AC-2 a proposal parameter is ignored: the hash parses exactly as without it', async () => {
+  const { parseViewState } = await mod();
+  assert.deepStrictEqual(parseViewState(`${HASH}?proposal=12`), { node: null, tracks: null, states: null });
+  assert.deepStrictEqual(parseViewState(`${HASH}?node=N1&proposal=12`), { node: 'N1', tracks: null, states: null });
+});
+
+test('W14-AC-5 clearing the selection of one of two proposals leaves the plain repository hash', async () => {
+  const { parseViewState, buildHash } = await mod();
+  const links = addedLinks(await repoPage(repoOf(history(), twiceAdded(9, 12))));
+  assert.equal(links.length, 2);
+  for (const href of links) {
+    const view = parseViewState(href);
+    assert.ok(view.node, 'the link selects something');
+    assert.equal(buildHash(REPO, { ...view, node: null }), HASH, `cleared from ${href}`);
+  }
+});
+
+test('W14-AC-2 an addition that only one PR makes keeps its plain node link', async () => {
+  const page = await repoPage(repoOf(history(), SPEC_PRS()));
+  assert.deepEqual(addedLinks(page), [`${HASH}?node=N1`]);
+});
+
+test('W14-AC-5 a plain node link to an ID that two PRs add selects the first of them', async () => {
+  const { parseViewState } = await mod();
+  for (const [first, second] of [[9, 12], [12, 9]]) {
+    const page = await repoPage(repoOf(history(), twiceAdded(first, second)), parseViewState(`${HASH}?node=N1`));
+    const selected = by(explorer(page), 'data-node', 'N1').filter((g) => g.attrs['data-selected'] === 'true');
+    assert.deepEqual(selected.map((g) => g.attrs['data-pr']), [String(first)]);
+    const panels = by(explorer(page), 'data-panel', 'N1');
+    assert.equal(panels.length, 1);
+    assert.ok(panels[0].text.includes('proposal-' + first));
+    assert.equal(note(page, 'no-node').length, 0);
+  }
+});
+
+test('W14-AC-6 a graph with no nodes and a proposed first node says so and keeps its list and drawing', async () => {
+  const page = await repoPage(repoOf([], twiceAdded(9)));
+  assert.equal(note(page, 'no-nodes').length, 1);
+  const lists = by(explorer(page), 'data-added-nodes');
+  assert.equal(lists.length, 1, 'the added list');
+  assert.deepEqual(all(lists[0], (e) => e.tag === 'li').map((e) => e.attrs['data-ref']), ['N1']);
+  assert.ok(svgOf(page), 'the drawing');
+  assert.equal(by(svgOf(page), 'data-ghost', 'added').length, 1, 'with the ghost box');
+});
