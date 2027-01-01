@@ -366,3 +366,21 @@ test('W14-AC-6 all finished with history on and every track excluded keeps contr
   assert.deepEqual(listed(page), []);
   assert.equal(svgOf(page), undefined, 'no empty diagram');
 });
+
+for (const [problem, dependency, expected] of [
+  ['a cross-track cycle', 'A1', /cycle.*(?:A1.*B1|B1.*A1)/],
+  ['a hidden node’s missing prerequisite', 'GHOST9', /B1 depends on GHOST9, which is not a node/],
+]) {
+  test(`W14-AC-2 filtered full history reports ${problem}`, async () => {
+    const { parseViewState } = await mod();
+    const repo = repoOf([
+      mk('A1', 'now', ['B1'], 'waiting'),
+      mk('B1', 'later', [dependency], 'waiting'),
+    ]);
+    const page = await repoPage(repo, parseViewState(HASH + '?track=now&done=1'));
+    const errors = by(explorer(page), 'data-error');
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].text, expected);
+    assert.equal(svgOf(page), undefined);
+  });
+}
