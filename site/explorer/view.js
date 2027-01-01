@@ -160,9 +160,9 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const fin = unfinished ? (id) => finished.has(id) : null;
   const det = sel ? panel(repo, r, by.get(sel), view, tagsOf.get(sel) || [], fin) : (ghostSel ? ghostPanel(ghostSel) : '');
 
-  // nothing to draw (no ghost box either): no node at all, or every node finished with the history off
+  // nothing to draw (no ghost box either): no node at all, or every node finished and excluded by the filters
   const allFinished = nodes.length > 0 && nodes.every((n) => finished.has(n.id));
-  if (page && !visible.length && !added.length && (!nodes.length || (unfinished && allFinished))) {
+  if (page && !visible.length && !added.length && (!nodes.length || allFinished)) {
     const msg = nodes.length ? `<p class="note" data-note="all-finished">No work remains in ${e(repo)}: every node is finished.</p>`
       : `<p class="note" data-note="no-nodes">${e(repo)} has no nodes yet.</p>`;
     const filterLinks = nodes.length ? filters(repo, nodes, view) : ''; // a repository with no nodes has nothing to filter
@@ -173,7 +173,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   // The standalone explorer keeps its original full-graph layout, even when its drawing has filters.
   const layoutNodes = page ? visible.filter((n) => !(unfinished && finished.has(n.id))) : nodes;
   const layoutIds = new Set(layoutNodes.map((n) => n.id));
-  const laid = page ? layoutNodes.map((n) => ({ ...n, deps: n.deps.filter((d) => layoutIds.has(d)) })) : layoutNodes;
+  const laid = page ? layoutNodes.map((n) => ({ ...n, deps: n.deps.filter((d) => !by.has(d) || layoutIds.has(d)) })) : layoutNodes;
   const L = layout(laid);
   if (L.error) return root(head(`${historyLine}<p data-error="true">${e(L.error)}</p>`));
 
