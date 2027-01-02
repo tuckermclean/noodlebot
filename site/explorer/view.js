@@ -133,7 +133,7 @@ function remainingCondition(r, n, blockers) {
   if (DONE.includes(n.state) || blockers.length) return null;
   if (n.state === 'question') return 'It waits for the owner to answer.';
   if (n.state === 'answered') return 'It waits for a session to act on the answer.';
-  if (n.state === 'waiting-pr') return `It waits for spec PR #${num(n.pr)}.`;
+  if (n.state === 'waiting-pr') return n.pr ? `It waits for spec PR #${num(n.pr)}.` : 'It waits for a spec PR.';
   if (n.state === 'pr-open') {
     const reason = n.merge_why ? `: ${n.merge_why}` : '';
     if (n.merge_ready === true) return `Its PR awaits merge${reason}.`;
@@ -196,7 +196,7 @@ function panel(repo, r, n, view, tags = [], fin = null) {
   const questionIssue = ['question', 'answered'].includes(n.state) ? urlIssueNo(n) : null;
   const field = (name, html) => `<p>${name}: <span data-field="${name}">${html}</span></p>`;
   const condition = remainingCondition(r, n, blockers);
-  return `<aside data-panel="${e(n.id)}"><h2 data-panel-heading="${e(n.id)}" tabindex="-1">${e(n.id)} ${e(n.name)}</h2>` +
+  return `<aside data-panel="${e(n.id)}"><h2 data-panel-heading="${e(n.id)}" ${focusAttr('panel-heading', n.id)} tabindex="-1">${e(n.id)} ${e(n.name)}</h2>` +
     field('summary', e(n.summary)) + (n.size ? field('size', e(n.size)) : '') + field('track', e(n.track)) +
     field('state', `${e(n.state)}${det.length ? ` (${det.join('; ')})` : ''}`) + field('starts', e(n.starts)) +
     `<div>criteria: <ul data-field="criteria">${crit}</ul></div>` +
@@ -412,7 +412,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
       if (!shown.has(d) || !pos[d]) continue;
       const a = pos[d];
       const x1 = a.x + BOX_W, y1 = a.y + BOX_H / 2, x2 = b.x, y2 = b.y + BOX_H / 2, mx = (x1 + x2) / 2;
-      const cross = groupFor(index, d).systemKey !== pendingKey;
+      const cross = groupFor(index, d).systemKey !== addedKey;
       edges.push(`<path class="edge" data-edge="${e(`${d}>${g.id}`)}" data-ghost="added" data-pr="${num(g.pr)}"${cross ? ' data-cross="true"' : ''}${hl(false)} fill="none" stroke-width="1.5" stroke-dasharray="6 4" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}"/>`);
     }
   }
