@@ -219,4 +219,92 @@ snapshot >"$tmp/before" 2>/dev/null
 unchanged() { snapshot >"$tmp/after" 2>/dev/null; cmp -s "$tmp/before" "$tmp/after"; }
 refused "when the copy cannot be made" "$wt" -- touch "$tmp/ran"
 
+# Exercise each candidate independently in a fresh linked worktree.
+fresh() {
+	candidate=$tmp/$1
+	git -C "$main" worktree add -q --detach "$candidate" main || exit 1
+}
+fingerprint() {
+	sha256sum "$1" && stat -c %y "$1"
+}
+
+fresh replaced
+git -C "$candidate" switch -qc replaced || exit 1
+mkdir "$candidate/d" "$tmp/outside" || exit 1
+echo tracked >"$candidate/d/file"
+git -C "$candidate" add d/file || exit 1
+git -C "$candidate" commit -qm directory || exit 1
+mv "$candidate/d" "$candidate/original" || exit 1
+echo external >"$tmp/outside/file"
+ln -s "$tmp/outside" "$candidate/d" || exit 1
+fingerprint "$tmp/outside/file" >"$tmp/external.before" || exit 1
+git -C "$candidate" status --porcelain >"$tmp/status" || exit 1
+run "$candidate" -- sh -c 'test -L d && test "$(readlink d)" = "$1" && git status --porcelain && exit 17' x "$tmp/outside"
+if [ "$rc" = 17 ] && cmp -s "$tmp/status" "$tmp/out"; then
+	pass "S64-AC-1: a link replacing a tracked directory retains its target, status and command exit"
+else
+	fail "S64-AC-1: link replacing a tracked directory ($(why))"
+fi
+if fingerprint "$tmp/outside/file" >"$tmp/external.after" && cmp -s "$tmp/external.before" "$tmp/external.after"; then
+	pass "S64-AC-2: the outside file retains its bytes and mtime"
+else
+	fail "S64-AC-2: the outside file changed"
+fi
+
+fresh detached
+git -C "$candidate" commit -qm detached --allow-empty || exit 1
+detached=$(git -C "$candidate" rev-parse HEAD) || exit 1
+run "$candidate" -- sh -c 'if git symbolic-ref -q HEAD; then exit 1; fi; git rev-parse HEAD'
+if [ "$rc" = 0 ] && [ "$(cat "$tmp/out")" = "$detached" ]; then
+	pass "S64-AC-1: detached HEAD beyond all refs"
+else
+	fail "S64-AC-1: detached HEAD beyond all refs ($(why))"
+fi
+
+for kind in untracked gitlink; do
+	fresh "$kind"
+	git init -q "$candidate/nested" || exit 1
+	echo eligible >"$candidate/nested/file"
+	git -C "$candidate/nested" add file || exit 1
+	git -C "$candidate/nested" commit -qm nested || exit 1
+	if [ "$kind" = gitlink ]; then
+		git -C "$candidate" -c advice.addEmbeddedRepo=false add nested || exit 1
+		git -C "$candidate" ls-files -s nested | grep -q '^160000 ' || exit 1
+	fi
+	rm -f "$tmp/ran"
+	run "$candidate" -- sh -c ': >"$1" && cat nested/file' x "$tmp/ran"
+	if { [ "$rc" = 0 ] && cmp -s "$candidate/nested/file" "$tmp/out"; } ||
+		{ [ "$rc" = 125 ] && grep -q '^run-in-copy: error:' "$tmp/err" && [ ! -e "$tmp/ran" ]; }; then
+		pass "S64-AC-1 S64-AC-2: $kind nested repository content visible or refused before execution"
+	else
+		fail "S64-AC-1 S64-AC-2: $kind nested repository content visible or refused before execution ($(why))"
+	fi
+done
+
+fresh modes
+git -C "$candidate" config core.fileMode false || exit 1
+chmod +x "$candidate/modeonly" || exit 1
+git -C "$candidate" status --porcelain >"$tmp/status" || exit 1
+index=$(git -C "$candidate" rev-parse --absolute-git-dir)/index
+cp "$index" "$tmp/mode.index" || exit 1
+tree=$(cd "$candidate" && export GIT_INDEX_FILE="$tmp/mode.index" && git add -A && git write-tree) || exit 1
+run "$candidate" -- git status --porcelain
+if [ "$rc" = 0 ] && cmp -s "$tmp/status" "$tmp/out" && grep -Fq "$(printf %.12s "$tree")" "$tmp/err"; then
+	pass "S64-AC-1: core.fileMode=false governs status and reported tree"
+else
+	fail "S64-AC-1: core.fileMode=false expected tree $tree and source status, saw $(cat "$tmp/out") ($(why))"
+fi
+
+fresh stale
+index=$(git -C "$candidate" rev-parse --absolute-git-dir)/index
+touch -t 200001010000 "$candidate/staged" || exit 1
+fingerprint "$index" >"$tmp/index.before" || exit 1
+unset GIT_OPTIONAL_LOCKS
+run "$candidate" -- git status --porcelain
+if [ "$rc" = 0 ] && fingerprint "$index" >"$tmp/index.after" && cmp -s "$tmp/index.before" "$tmp/index.after"; then
+	pass "S64-AC-2: stale linked worktree index retains checksum and mtime with optional locks enabled"
+else
+	fail "S64-AC-2: stale linked worktree index checksum and mtime ($(why))"
+fi
+
 [ "$fails" -eq 0 ]
