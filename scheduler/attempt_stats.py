@@ -50,6 +50,8 @@ FULL_VERSION = 2
 LOGICAL_ROLES = ("tester", "implementer", "reviewer")
 FALLBACK_ROLES = {"difficult": "implementer", "slice_reviewer": "reviewer", "final_reviewer": "reviewer"}
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+TURNED_AWAY = ("refused", "limit", "error")  # A launch that never ran: it used no attempt.
+INTERRUPTED = ("cancelled", "violation")
 MIN_UTC = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
 
 
@@ -684,9 +686,11 @@ def launches(objs):
 
 
 def deciding(group):
-    """A request's producing launch: its last verdict, else its last ended launch, else its last launch."""
+    """A request's producing launch: its last verdict, else its last ended launch, else its last launch that ran, else
+    its last launch."""
     for candidates in ([r for r in group if judged(r)],
-                       [r for r in group if r["status"] == "ended"], group):
+                       [r for r in group if r["status"] == "ended"],
+                       [r for r in group if r["status"] not in TURNED_AWAY], group):
         if candidates:
             return max(candidates, key=when)
 
@@ -722,16 +726,14 @@ def count_launch(figures, launch, retry):
 
 def slice_figures(figures, row, runs, works):
     """A completed slice's figures, on the day of its last run over the whole history. Model and pool are those of its
-    first implementer attempt (C04's attribution). Each attempt reached is counted once; a stopped slice stops on its
-    last attempt, or on the difficult fallback when that ran."""
+    first implementer attempt (C04's attribution), an interrupted one only when no other ran. Each attempt reached is
+    counted once; a stopped slice stops on its last attempt, or on the difficult fallback when that ran."""
     if not runs:
         return
     last = max(runs, key=when)["date"]
     ordinary = [w for w in works if not w["difficult"]]
-    if ordinary:
-        first = min(ordinary, key=lambda w: (w["attempt"], w["index"]))
-    else:
-        first = min(works, key=lambda w: w["index"]) if works else None
+    first = min(works, default=None, key=lambda w: (w["prod"]["status"] in INTERRUPTED, w["difficult"],
+                                                    0 if w["difficult"] else w["attempt"], w["index"]))
     model, pool = (first["prod"]["model"], first["prod"]["pool"]) if first else (UNKNOWN, UNKNOWN)
     outcome = outcome_of(row)
     figures.add(last, "implementer", model, pool, "slice." + outcome)
@@ -798,7 +800,9 @@ def full_repo(objs, since, until):
                 figures.run(prod, "work.%s.%s" % (ladder_label(prod), prod["outcome"]))
         elif prod["status"] == "ended":
             figures.run(prod, "missing_verdicts")
-        if prod["role"] == "implementer" and positive_integer(prod["attempt"]):
+        # A request that was only turned away used no attempt: no slice reaches it and no review is of it.
+        if (prod["role"] == "implementer" and positive_integer(prod["attempt"])
+                and prod["status"] not in TURNED_AWAY):
             works.append({"key": slice_key(prod["obj"]), "attempt": prod["attempt"], "difficult": prod["difficult"],
                           "prod": prod, "utc": dated[0]["utc"] if dated else None, "index": prod["index"]})
     attempts = {}
