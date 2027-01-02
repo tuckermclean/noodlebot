@@ -21,7 +21,7 @@ groups:
       - {name: Provider connections, nodes: [S53, S55]}
   - system: Delivery
     subsystems:
-      - {name: Session safety, nodes: [S60, S58]}
+      - {name: Session safety, nodes: [S60, S58, S64]}
       - {name: Merge controls, nodes: [G15]}
       - {name: Test reliability, nodes: [D37, D38, D39, D43]}
       - {name: End-to-end trials, nodes: [S37, S43]}
@@ -217,3 +217,4 @@ nodes:
   - {id: D41, track: now, name: local-gate-comparison, deps: [D40], summary: "An offline tool runs the same two revisions' large test runs together and one at a time and records wall time with queueing, CPU time, processes, passing evidence, first failed events and scratch high-water, and the node's recorded comparison says whether contention or scratch capacity explains the failures and whether the slot should be on"}
   - {id: S62, track: now, name: fixture-readiness, deps: [S52], summary: "The harness registry checks a job’s fixture requirements inside the actual session sandbox and records bounded readiness evidence for that setup"}
   - {id: S63, track: now, name: gate-routing, deps: [S62], summary: "The loop routes local gates by fixture readiness, accounts for bounded fallback across eligible runners and resumes waiting work when readiness changes"}
+  - {id: S64, track: now, name: role-run-copy, deps: [S47], summary: "Guarded roles run tests and gates in a disposable copy of the exact candidate through one helper, the checkers and guard adapters write no bytecode, and the role instructions suppress bytecode and forbid deleting caches the role did not make, with the result check, rollback and limits unchanged"}
