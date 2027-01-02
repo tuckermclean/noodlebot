@@ -418,3 +418,37 @@ test('W16-AC-3 real crossings are distinguishable from proposed crossings and ex
   assert.equal(dash(proposed), '6 4');
   assert.match(one(p, (e) => classes(e).includes('legend')).text, /dotted: system crossing; dashed: spec PR/i);
 });
+
+for (const kind of ['absent', 'empty']) {
+  const r = graph();
+  if (kind === 'absent') delete r.groups;
+  else r.groups = [];
+  const states = { ready: 2, ...wire, failed: 1 };
+
+  test(`W16-AC-1 with ${kind} groups Unclassified includes and counts the spec PR addition`, async () => {
+    const p = parse(await page(r));
+    const g = group(p, OTHER);
+    counts(g, OTHER, open.length, states);
+    assert.deepEqual(values(outline(p), 'data-system'), [OTHER]);
+    assert.deepEqual(values(g, 'data-select').sort(), open);
+  });
+
+  test(`W16-AC-2 with ${kind} groups collapsing Unclassified hides the proposal unless selected`, async () => {
+    const { parseViewState } = await import('../explorer/view.js');
+    const p = parse(await page(r));
+    const view = parseViewState(control(group(p, OTHER)).attrs.href);
+    const collapsed = parse(await page(r, view));
+    visible(collapsed, []);
+    counts(group(collapsed, OTHER), OTHER, open.length, states);
+    visible(parse(await page(r, { ...view, node: 'N1' })), ['N1']);
+  });
+}
+
+test('W16-AC-4 details link both the home issue and the separate issue for answering the question', async () => {
+  const r = graph();
+  Object.assign(r.nodes.find((n) => n.id === 'T1'), {
+    state: 'question', pr: null, text: 'Which option?', url: `https://github.com/${REPO}/issues/71`,
+  });
+  const p = panel(parse(await page(r, { node: 'T1' })), 'T1');
+  for (const issue of [37, 71]) assert.equal(get(p, 'href', `https://github.com/${REPO}/issues/${issue}`).tag, 'a');
+});
