@@ -414,5 +414,7 @@ test('W16-AC-3 real crossings are distinguishable from proposed crossings and ex
     (!s.replace(':not([data-ghost])', '').includes('[data-ghost') || edge.attrs['data-ghost'])))
     .map((rule) => rule.decls['stroke-dasharray']).filter(Boolean).at(-1) ?? edge.attrs['stroke-dasharray'];
   assert.notEqual(dash(real), dash(proposed), 'real and proposed crossings share the same dash pattern');
+  assert.equal(dash(real), '2 3');
+  assert.equal(dash(proposed), '6 4');
   assert.match(one(p, (e) => classes(e).includes('legend')).text, /dotted: system crossing; dashed: spec PR/i);
 });
