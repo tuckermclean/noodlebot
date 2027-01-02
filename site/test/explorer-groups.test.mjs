@@ -481,3 +481,48 @@ test('W16-AC-5 waiting-pr with a null PR explains the wait without inventing a n
   assert.match(sentence, /spec (PR|pull request)/i);
   assert.doesNotMatch(sentence, /#\d+/);
 });
+
+// Records the options of each focus() on an element that mount looked up; focus() also scrolls unless told not to.
+function focusCalls(b) {
+  const root = b.doc.getElementById('app'), calls = [], seen = new WeakSet();
+  const watch = (e) => {
+    if (!e || seen.has(e)) return e;
+    seen.add(e);
+    const focus = e.focus;
+    e.focus = (options) => { calls.push({ e, options }); focus(options); };
+    return e;
+  };
+  const query = root.querySelector, queryAll = root.querySelectorAll;
+  root.querySelector = (s) => watch(query(s));
+  root.querySelectorAll = (s) => queryAll(s).map(watch);
+  return calls;
+}
+function restoredWithoutScroll(b, calls, target) {
+  assert.ok(target && b.doc.activeElement === target, 'focus restored to the expected element');
+  assert.deepEqual(calls.filter((c) => c.e === target).map((c) => c.options?.preventScroll), [true],
+    'focus restored with preventScroll');
+}
+
+test('W16-AC-6 restoring a focused control after a poll does not scroll the page', async (t) => {
+  const b = await browser();
+  const find = () => control(group(b.view(), 'Zephyr'));
+  find().focus();
+  const calls = focusCalls(b);
+  await b.poll(t);
+  restoredWithoutScroll(b, calls, find());
+});
+
+test('W16-AC-6 moving focus to the selected node does not scroll the page', async () => {
+  const b = await browser(HASH + '?node=T1');
+  const calls = focusCalls(b);
+  b.activate(get(field(panel(b.view(), 'T1'), 'blockers'), 'href', HASH + '?node=S1'));
+  assert.equal(b.doc.activeElement?.attrs['data-select'], 'S1');
+  restoredWithoutScroll(b, calls, b.doc.activeElement);
+});
+
+test('W16-AC-6 moving focus to a filtered node details heading does not scroll the page', async () => {
+  const b = await browser(HASH + '?node=T1&track=now');
+  const calls = focusCalls(b);
+  b.activate(one(field(panel(b.view(), 'T1'), 'blockers'), (e) => e.attrs.href?.includes('node=P1')));
+  restoredWithoutScroll(b, calls, one(panel(b.view(), 'P1'), (e) => e.tag === 'h2'));
+});
