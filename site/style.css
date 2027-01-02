@@ -230,6 +230,14 @@ svg [data-node] a { cursor: pointer; text-decoration: none; }
 [data-finished-changes] { margin: var(--space-2) 0; padding-left: var(--space-4); }
 [data-finished-changes] li { margin: var(--space-1) 0; }
 .legend-note { color: var(--muted); font-size: var(--fs-sm); }
+/* the views (W17): the view control is a row of links, the current one marked as the activity's filter marks its link;
+   a followed goal's summary; the list wraps and its links are larger at a phone width (below) */
+.views { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); margin: var(--space-2) 0; }
+.views a { padding: var(--space-1) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface); text-decoration: none; }
+.views a:hover { background: var(--surface-2); }
+.views a[aria-current="true"] { font-weight: 700; color: var(--text); background: var(--selected); border-color: var(--accent); }
+.goal { margin: var(--space-2) 0; }
+.goal [data-count] { font-weight: 600; }
 [data-explorer] { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 0 var(--space-4); align-items: start; }
 [data-explorer] > * { grid-column: 1 / -1; }
 [data-explorer] > .explorer-head { grid-row: 1 / 3; min-width: 0; }
@@ -269,5 +277,6 @@ td .count { margin: 0; }
   .cards, .windows { grid-template-columns: 1fr; }
   [data-explorer] { grid-template-columns: 1fr; }
   [data-explorer] .explorer-scroll, [data-explorer] aside { grid-column: 1; grid-row: auto; margin: var(--space-2) 0; }
+  .views a { padding: var(--space-2) var(--space-3); }
   h1 { font-size: var(--fs-lg); }
 }

@@ -28,7 +28,8 @@ const OTHER_GROUP = { system: UNCLASSIFIED, subsystem: null, systemKey: 'unclass
 export const focusKey = (...parts) => encodeURIComponent(JSON.stringify(parts));
 const focusAttr = (...parts) => `data-focus-key="${e(focusKey(...parts))}"`;
 
-// ---- the URL state: #/repo/<owner>/<name>?node=<ID>&track=<list>&state=<list>&done=1 (done=1: the finished nodes shown).
+// ---- the URL state: #/repo/<owner>/<name>?node=<ID>&track=<list>&state=<list>&done=1 (done=1: the finished nodes shown),
+// collapsed=<list>, show=across|open (a view; All systems when absent) and goal=<ID> (a followed goal, which wins over show).
 // node=<ID>@<PR> names the added node of that PR, for an ID that two or more open spec PRs add (see named).
 export function buildHash(repo, view = {}) {
   const q = [];
@@ -37,6 +38,8 @@ export function buildHash(repo, view = {}) {
   if (view.states) q.push(`state=${view.states.map(encodeURIComponent).join(',')}`);
   if (view.done) q.push('done=1');
   if (view.collapsed?.length) q.push(`collapsed=${view.collapsed.map(encodeURIComponent).join(',')}`);
+  if (view.show) q.push(`show=${encodeURIComponent(view.show)}`);
+  if (view.goal) q.push(`goal=${encodeURIComponent(view.goal)}`);
   return `#/repo/${repo}${q.length ? `?${q.join('&')}` : ''}`;
 }
 
@@ -57,6 +60,8 @@ export function parseViewState(hash) {
     else if (k === 'state') out.states = list();
     else if (k === 'done' && v === '1') out.done = true;
     else if (k === 'collapsed') out.collapsed = list();
+    else if (k === 'show' && (v === 'across' || v === 'open')) out.show = v;
+    else if (k === 'goal' && v !== '') out.goal = decode(v);
   }
   return out;
 }
@@ -196,6 +201,9 @@ function panel(repo, r, n, view, tags = [], fin = null) {
   const questionIssue = ['question', 'answered'].includes(n.state) ? urlIssueNo(n) : null;
   const field = (name, html) => `<p>${name}: <span data-field="${name}">${html}</span></p>`;
   const condition = remainingCondition(r, n, blockers);
+  // following the node as the goal (W17, the repository page only): the node and the other settings stay, the view is the goal's
+  const follow = view.unfinished === undefined ? '' :
+    `<p><a ${focusAttr('details', 'follow', n.id)} data-follow="${e(n.id)}" href="${e(buildHash(repo, { ...view, node: n.id, goal: n.id, show: null }))}">Follow as goal</a></p>`;
   return `<aside data-panel="${e(n.id)}"><h2 data-panel-heading="${e(n.id)}" ${focusAttr('panel-heading', n.id)} tabindex="-1">${e(n.id)} ${e(n.name)}</h2>` +
     field('summary', e(n.summary)) + (n.size ? field('size', e(n.size)) : '') + field('track', e(n.track)) +
     field('state', `${e(n.state)}${det.length ? ` (${det.join('; ')})` : ''}`) + field('starts', e(n.starts)) +
@@ -209,7 +217,7 @@ function panel(repo, r, n, view, tags = [], fin = null) {
     (issue ? field('issue', `<a ${focusAttr('details', 'issue', issue)} href="${e(ghUrl(repo, 'issues', issue))}">#${e(issue)}</a>`) : '') +
     (questionIssue && questionIssue !== issue ? field('question issue', `<a ${focusAttr('details', 'question-issue', questionIssue)} href="${e(ghUrl(repo, 'issues', questionIssue))}">#${e(questionIssue)}</a>`) : '') +
     (n.has_spec === false ? '' : field('spec', `<a ${focusAttr('details', 'spec', n.id)} href="${e(`https://github.com/${repo}/blob/main/nodes/${n.id}-${n.name}.md`)}">${e(`${n.id}-${n.name}.md`)}</a>`)) +
-    tags.map((t) => `<p data-ghost-note="${e(t.kind)}">PR <a ${focusAttr('details', 'tag-pr', t.pr)} href="${e(ghUrl(repo, 'pull', num(t.pr)))}">#${num(t.pr)}</a> ${t.kind === 'changed' ? `changes it: ${Object.keys(t.fields || {}).map(e).join(', ')}` : e(t.kind)}</p>`).join('') +
+    follow + tags.map((t) => `<p data-ghost-note="${e(t.kind)}">PR <a ${focusAttr('details', 'tag-pr', t.pr)} href="${e(ghUrl(repo, 'pull', num(t.pr)))}">#${num(t.pr)}</a> ${t.kind === 'changed' ? `changes it: ${Object.keys(t.fields || {}).map(e).join(', ')}` : e(t.kind)}</p>`).join('') +
     '</aside>';
 }
 
@@ -217,13 +225,63 @@ function panel(repo, r, n, view, tags = [], fin = null) {
 const passes = (view, track, state) => (!view.tracks || view.tracks.includes(track)) &&
   (state === null || !view.states || view.states.includes(state));
 
-// The graph nodes the diagram and the table both draw (one set, so that they agree): the track and state filters and,
-// with the history off (view.unfinished), the unfinished nodes and the selected node when it is finished.
+// ---- a view or a goal (W17). Its set: the graph's unfinished nodes it holds, or null for All systems. A goal wins over a
+// view: it holds the goal and the unfinished nodes it depends on through unfinished nodes (a finished or unknown goal
+// holds none). Across systems: the unfinished nodes with a dep or a dependant among the unfinished nodes of another
+// system (systems as W16 keys them). No open prerequisites: the unfinished nodes with no unfinished dep.
+const VIEWS = [['all', 'All systems'], ['across', 'Across systems'], ['open', 'No open prerequisites']];
+const EMPTY_VIEW = {
+  across: 'No unfinished node has a prerequisite or a dependant in another system.',
+  open: 'No unfinished node has only finished prerequisites.',
+};
+export function viewSet(r, view = {}) {
+  const nodes = r.nodes || [];
+  const by = new Map(nodes.map((n) => [n.id, n]));
+  const open = new Set(nodes.filter((n) => !DONE.includes(n.state)).map((n) => n.id));
+  const out = new Set();
+  if (view.goal) {
+    if (open.has(view.goal)) out.add(view.goal);
+    const stack = [...out];
+    while (stack.length) {
+      for (const d of by.get(stack.pop()).deps || []) {
+        if (open.has(d) && !out.has(d)) { out.add(d); stack.push(d); }
+      }
+    }
+    return out;
+  }
+  if (view.show !== 'across' && view.show !== 'open') return null;
+  if (view.show === 'open') {
+    for (const id of open) if (!(by.get(id).deps || []).some((d) => open.has(d))) out.add(id);
+    return out;
+  }
+  const index = groupIndex(r);
+  for (const id of open) {
+    for (const d of by.get(id).deps || []) {
+      if (open.has(d) && groupFor(index, d).systemKey !== groupFor(index, id).systemKey) { out.add(id); out.add(d); }
+    }
+  }
+  return out;
+}
+
+// a followed goal's summary: its outstanding prerequisites (its set but the goal) and the systems they are in, counted
+// over the goal's set, so the filters and the collapsed groups do not change them
+function goalSummary(index, goal, set) {
+  const pre = [...set].filter((id) => id !== goal.id);
+  const systems = new Set(pre.map((id) => groupFor(index, id).systemKey)).size;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  return `<p class="goal" data-goal="${e(goal.id)}">Goal ${e(goal.id)} ${e(goal.name)}: ` +
+    `<span data-count="prerequisites">${plural(pre.length, 'prerequisite')}</span> outstanding, in ` +
+    `<span data-count="systems">${plural(systems, 'system')}</span>.</p>`;
+}
+
+// The graph nodes the diagram and the table both draw (one set, so that they agree): the view's or goal's set, the track
+// and state filters and, with the history off (view.unfinished), the unfinished nodes and the selected node when it is finished.
 export function shownIds(r, view = {}) {
   const sel = selectedNode(r.nodes || [], view.node);
   const collapsed = new Set(view.collapsed || []);
   const index = collapsed.size ? groupIndex(r) : null;
-  return new Set((r.nodes || []).filter((n) => passes(view, n.track, n.state) &&
+  const set = viewSet(r, view);
+  return new Set((r.nodes || []).filter((n) => (!set || set.has(n.id)) && passes(view, n.track, n.state) &&
     (view.unfinished !== true || !DONE.includes(n.state) || n.id === sel) &&
     (!collapsed.size || n.id === sel || (!collapsed.has(groupFor(index, n.id).systemKey) &&
       !collapsed.has(groupFor(index, n.id).subsystemKey)))).map((n) => n.id));
@@ -285,7 +343,9 @@ function outline(repo, r, view, baseShown, shown, baseAdded, ghostSel, index, no
 
 // view.unfinished: undefined draws every node with no history control (the explorer alone); true (the page's default)
 // draws the unfinished nodes and, when done, every node with the control.
-export function renderExplorer(r, view = {}, changed = new Set()) {
+// The views and the goal (W17) are the repository page's: the standalone explorer (no history control) ignores them.
+export function renderExplorer(r, asked = {}, changed = new Set()) {
+  const view = asked.unfinished !== undefined ? asked : { ...asked, show: null, goal: null };
   const repo = r.repo;
   const nodes = r.nodes || [];
   const page = view.unfinished !== undefined; // the history control, its counts and the shown line
@@ -298,11 +358,12 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const baseShown = shownIds(r, { ...view, collapsed: [] });
   const shown = shownIds(r, view);
   const visible = nodes.filter((n) => shown.has(n.id));
+  const set = viewSet(r, view); // a view's or a goal's set; null for All systems
 
   const gs = ghosts(r.spec_prs || []);
   const tagsOf = new Map(); // id -> the changed and removed ghosts of a node
   for (const g of gs) if (g.kind !== 'added' && by.has(g.id)) tagsOf.set(g.id, [...(tagsOf.get(g.id) || []), g]);
-  const baseAdded = gs.filter((g) => g.kind === 'added' && !by.has(g.id) && passes(view, g.track, null));
+  const baseAdded = set ? [] : gs.filter((g) => g.kind === 'added' && !by.has(g.id) && passes(view, g.track, null)); // none in a view or a goal
   const addedAs = (id) => gs.filter((g) => g.kind === 'added' && g.id === id); // the proposals of an ID, one per open spec PR
   const nodeValue = (g) => (addedAs(g.id).length > 1 ? `${g.id}@${num(g.pr)}` : g.id); // an ID two PRs add is named by its PR
 
@@ -316,6 +377,17 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const added = baseAdded.filter((g) => !collapsed.has(addedKey) || ghostSel === g);
   const note = view.node && !sel && !ghostSel ? `<p data-note="no-node">No node ${e(want.id)} in ${e(repo)}'s published graph yet</p>` : '';
   const outlineMarkup = page ? outline(repo, r, view, baseShown, shown, baseAdded, ghostSel, index, nodeValue) : '';
+  // the views' control (the repository page): the current view is aria-current, none while a goal is followed (W17)
+  const current = view.goal ? null : set ? view.show : 'all';
+  const viewsNav = !page ? '' : `<nav class="views" data-views aria-label="Views">${VIEWS.map(([key, label]) =>
+    `<a ${focusAttr('view', key)} data-view="${key}"${current === key ? ' aria-current="true"' : ''} ` +
+    `href="${e(buildHash(repo, { ...view, show: key === 'all' ? null : key, goal: null }))}">${e(label)}</a>`).join('')}</nav>`;
+  const goal = view.goal ? by.get(view.goal) : null;
+  const goalLine = set && goal && !DONE.includes(goal.state) ? goalSummary(index, goal, set) : '';
+  // a view or goal that holds no node says why: an empty view, a finished goal, or a goal that is no node
+  const setNote = !set || set.size ? '' : !view.goal ? `<p class="note" data-note="empty-view">${e(EMPTY_VIEW[view.show])}</p>` :
+    goal ? `<p class="note" data-note="goal-finished">${e(goal.id)} is finished: nothing is outstanding for it.</p>` :
+      `<p class="note" data-note="no-goal">There is no such node: ${e(view.goal)}.</p>`;
 
   const historyLine = !page ? '' :
     `<p class="history">history: <a data-history="${unfinished ? 'off' : 'on'}" href="${e(buildHash(repo, { ...view, done: unfinished }))}">` +
@@ -323,7 +395,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
     `<span data-count="finished">${finished.size} finished</span></p>` +
     `<p data-shown="${shown.size}">${shown.size} of ${nodes.length} nodes shown</p>`;
   // the changes to finished nodes, listed beside the diagram while the history is off
-  const changes = unfinished ? gs.filter((g) => g.kind !== 'added' && finished.has(g.id)) : [];
+  const changes = unfinished && !set ? gs.filter((g) => g.kind !== 'added' && finished.has(g.id)) : []; // none in a view or a goal
   const changesList = !changes.length ? '' : `<ul data-finished-changes>${changes.map((g) =>
     `<li data-ref="${e(g.id)}" data-pr="${num(g.pr)}">PR <a ${focusAttr('changes-pr', g.pr, g.id)} href="${e(ghUrl(repo, 'pull', num(g.pr)))}">#${num(g.pr)}</a> ` +
     `${g.kind === 'changed' ? `changes ${Object.keys(g.fields || {}).map(e).join(', ')}` : 'removes it'} ` +
@@ -342,16 +414,17 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
 
   // Validate the repository graph before track, state or history filters can hide a bad node or dependency.
   const fullLayout = layout(nodes);
-  if (fullLayout.error) return root(head(`${outlineMarkup}${historyLine}<p data-error="true">${e(fullLayout.error)}</p>`));
+  if (fullLayout.error) return root(head(`${viewsNav}${outlineMarkup}${historyLine}<p data-error="true">${e(fullLayout.error)}</p>`));
 
-  // nothing to draw (no ghost box either): no node at all, or every node finished and excluded by the filters
+  // nothing to draw (no ghost box either): no node at all, every node finished and excluded by the filters, or a view
+  // or a goal that holds no node (its note says why)
   const allFinished = nodes.length > 0 && nodes.every((n) => finished.has(n.id));
   // a repository with no nodes says so, with or without its added nodes' list and drawing (the repository page only)
   const noNodes = page && !nodes.length ? `<p class="note" data-note="no-nodes">${e(repo)} has no nodes yet.</p>` : '';
-  if (page && !visible.length && !added.length && (!nodes.length || allFinished)) {
-    const msg = nodes.length ? `<p class="note" data-note="all-finished">No work remains in ${e(repo)}: every node is finished.</p>` : noNodes;
+  if (page && !visible.length && !added.length && (!nodes.length || allFinished || (set && !set.size))) {
+    const msg = (allFinished ? `<p class="note" data-note="all-finished">No work remains in ${e(repo)}: every node is finished.</p>` : noNodes) + setNote;
     const filterLinks = nodes.length ? filters(repo, nodes, view) : ''; // a repository with no nodes has nothing to filter
-    return note + root(`${head(`${outlineMarkup}${historyLine}${filterLinks}${msg}${changesList}${addedList}`)}${det}`);
+    return note + root(`${head(`${viewsNav}${goalLine}${outlineMarkup}${historyLine}${filterLinks}${msg}${changesList}${addedList}`)}${det}`);
   }
 
   // The page lays out its shown graph only, so hidden tracks and states cannot shift visible nodes or add columns.
@@ -361,7 +434,7 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   const laid = page ? layoutNodes.map((n) => ({ ...n, deps: n.deps.filter((d) => !by.has(d) || layoutIds.has(d)) })) : layoutNodes;
   const systemBands = page && index.grouped ? systemOrder(index, new Set(layoutNodes.map((n) => n.id))) : null;
   const L = page ? (systemBands ? layout(laid, { bands: systemBands.map((system) => system.key), bandOf: (n) => groupFor(index, n.id).systemKey }) : layout(laid)) : fullLayout;
-  if (L.error) return root(head(`${outlineMarkup}${historyLine}<p data-error="true">${e(L.error)}</p>`));
+  if (L.error) return root(head(`${viewsNav}${outlineMarkup}${historyLine}<p data-error="true">${e(L.error)}</p>`));
 
   const pos = L.positions;
   const apart = unfinished && sel && shown.has(sel) && !pos[sel] ? by.get(sel) : null; // a finished node asked for by name
@@ -448,5 +521,5 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
 
   const bands = L.bands.map((b, i) => `<text class="band-label" x="2" y="${b.y + 10}">${e(systemBands ? systemBands[i].name : b.track)}</text>`).join('');
   const svg = `<div class="explorer-scroll"><svg viewBox="0 0 ${W} ${Math.max(drawnH, 1)}" width="${W}" height="${Math.max(drawnH, 1)}" role="img" aria-label="node graph">${bands}${edges.join('')}${boxes.join('')}</svg></div>`;
-  return note + root(`${head(`${outlineMarkup}${historyLine}${filters(repo, nodes, view)}${noNodes}${legend(nodes)}${changesList}${addedList}`)}${svg}${det}`);
+  return note + root(`${head(`${viewsNav}${goalLine}${outlineMarkup}${historyLine}${filters(repo, nodes, view)}${noNodes}${legend(nodes)}${changesList}${addedList}`)}${svg}${det}`);
 }
