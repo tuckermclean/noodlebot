@@ -16,6 +16,7 @@ cannot be made.
 """
 import errno
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -130,6 +131,44 @@ def copy_entry(source, copy, rel, gitlinks, protected):
         raise Refused(f"cannot copy {rel}: {err.strerror or err}") from err
 
 
+def check_argument(arg, folder, protected):
+    """Check the whole argument and paths attached to options or assignments."""
+    paths = [arg]
+    if "=" in arg:
+        paths.append(arg.partition("=")[2])
+    if arg.startswith("-") and arg[1:2].isalpha() and arg[2:3] == os.sep:
+        paths.append(arg[2:])
+    for path in paths:
+        target = os.path.realpath(os.path.join(folder, path))
+        if any(inside(target, root) for root in protected):
+            raise Refused(f"argument {arg!r} names a path in the source worktree or its git folder")
+
+
+def copy_filters(top, copy, env, common):
+    """Keep repository filters in config order. Git already inherits system and global filters."""
+    settings = _git(top, env, ("config", "-z", "--show-scope", "--get-regexp", r"^filter\."))
+    if settings.returncode == 1:
+        return
+    if settings.returncode:
+        raise Refused("cannot read git filters")
+    fields = os.fsdecode(settings.stdout).split("\0")
+    for scope, entry in zip(fields[::2], fields[1::2]):
+        if scope not in ("local", "worktree"):
+            continue
+        name, separator, value = entry.partition("\n")
+        if not separator:
+            value = "true"
+        protected = (top, common)
+        if any(root in value for root in protected):
+            raise Refused(f"{name} names a source path")
+        try:
+            for word in shlex.split(value):
+                check_argument(word, copy, protected)
+        except (ValueError, Refused) as err:
+            raise Refused(f"cannot safely copy {name}") from err
+        git(copy, env, "config", "--local", "--add", name, value)
+
+
 def copy_settings(top, copy, env):
     """Keep worktree interpretation settings. Snapshot external rules beside the copied index."""
     for key in ("fileMode", "autocrlf", "eol", "symlinks", "ignorecase", "precomposeunicode", "safecrlf",
@@ -195,6 +234,7 @@ def make_copy(source, top, env, common, copy):
         raise Refused("cannot copy an untracked nested repository")
     for rel in sorted(tracked | {os.fsdecode(path) for path in untracked.split(b"\0") if path}):
         copy_entry(top, copy, rel, gitlinks, (top, common))
+    copy_filters(top, copy, env, common)
     # Blobs the index names that no ref reaches (staged content) are not in the fetch: copy them too.
     if shas:
         listing = git(copy, env, "cat-file", "--batch-check", stdin=lines(sorted(shas)))
@@ -300,9 +340,7 @@ def main(argv):
             raise Refused(f"cannot make the copy: {err.strerror or err}") from err
         # Resolved in the copy, where the command runs, so that a link the copy carries counts where it points.
         for arg in command:
-            target = os.path.realpath(os.path.join(folder, arg))
-            if any(inside(target, root) for root in protected):
-                raise Refused(f"argument {arg!r} names a path in the source worktree or its git folder")
+            check_argument(arg, folder, protected)
         # The command's shell must not reach the source through its old folder (cd -).
         env["PWD"] = env["OLDPWD"] = folder
         sys.stderr.write(f"run-in-copy: HEAD {head} on {label}; working tree {tree}; command in {folder}\n")
