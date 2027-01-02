@@ -83,6 +83,7 @@ const issueNo = (n) => {
   const m = /\/issues\/(\d+)$/.exec(n.url || '');
   return m ? m[1] : null;
 };
+const urlIssueNo = (n) => /\/issues\/(\d+)$/.exec(n.url || '')?.[1] || null;
 
 function groupIndex(r) {
   const nodes = r.nodes || [];
@@ -192,6 +193,7 @@ function panel(repo, r, n, view, tags = [], fin = null) {
   if (n.mergeable) det.push(e(n.mergeable));
   const crit = (n.criteria || []).map((c) => `<li>${e(c.id)} ${e(c.text)}</li>`).join('');
   const issue = issueNo(n);
+  const questionIssue = ['question', 'answered'].includes(n.state) ? urlIssueNo(n) : null;
   const field = (name, html) => `<p>${name}: <span data-field="${name}">${html}</span></p>`;
   const condition = remainingCondition(r, n, blockers);
   return `<aside data-panel="${e(n.id)}"><h2 data-panel-heading="${e(n.id)}" tabindex="-1">${e(n.id)} ${e(n.name)}</h2>` +
@@ -205,6 +207,7 @@ function panel(repo, r, n, view, tags = [], fin = null) {
     (n.pr ? field('pr', `<a ${focusAttr('details', 'pr', n.pr)} href="${e(ghUrl(repo, 'pull', num(n.pr)))}">#${num(n.pr)}</a>`) : '') +
     ((n.state === 'question' || n.state === 'answered') && n.text ? field('question', e(n.text)) : '') +
     (issue ? field('issue', `<a ${focusAttr('details', 'issue', issue)} href="${e(ghUrl(repo, 'issues', issue))}">#${e(issue)}</a>`) : '') +
+    (questionIssue && questionIssue !== issue ? field('question issue', `<a ${focusAttr('details', 'question-issue', questionIssue)} href="${e(ghUrl(repo, 'issues', questionIssue))}">#${e(questionIssue)}</a>`) : '') +
     (n.has_spec === false ? '' : field('spec', `<a ${focusAttr('details', 'spec', n.id)} href="${e(`https://github.com/${repo}/blob/main/nodes/${n.id}-${n.name}.md`)}">${e(`${n.id}-${n.name}.md`)}</a>`)) +
     tags.map((t) => `<p data-ghost-note="${e(t.kind)}">PR <a ${focusAttr('details', 'tag-pr', t.pr)} href="${e(ghUrl(repo, 'pull', num(t.pr)))}">#${num(t.pr)}</a> ${t.kind === 'changed' ? `changes it: ${Object.keys(t.fields || {}).map(e).join(', ')}` : e(t.kind)}</p>`).join('') +
     '</aside>';
@@ -262,11 +265,16 @@ function outline(repo, r, view, baseShown, shown, baseAdded, ghostSel, index, no
     sections.push(`<section data-system="${e(system.name)}"><h3>${toggle(system.key, system.name, ids, counts(ids))}</h3>${subHtml}</section>`);
   }
   const other = [...baseShown].filter((id) => !groupedIds.has(id) && groupFor(index, id).systemKey === OTHER_GROUP.systemKey);
-  if (other.length) {
+  const fallbackAdded = index.grouped ? [] : baseAdded;
+  if (other.length || fallbackAdded.length) {
     const key = OTHER_GROUP.systemKey, isCollapsed = collapsed.has(key);
-    sections.push(`<section data-system="${UNCLASSIFIED}"><h3>${toggle(key, UNCLASSIFIED, other, counts(other))}</h3>${isCollapsed && !other.some((id) => shown.has(id)) ? '' : list(nodeLinks(other))}</section>`);
+    const ids = [...other, ...fallbackAdded.map((g) => g.id)];
+    const nodes = nodeLinks(other);
+    const proposals = fallbackAdded.filter((g) => !isCollapsed || ghostSel === g).map((g) =>
+      `<li><a ${focusAttr('outline', g.id, g.pr)} data-select="${e(g.id)}" data-pr="${num(g.pr)}" href="${e(buildHash(repo, { ...view, node: nodeValue(g) }))}">${e(g.id)}</a></li>`).join('');
+    sections.push(`<section data-system="${UNCLASSIFIED}"><h3>${toggle(key, UNCLASSIFIED, ids, counts(ids))}</h3>${list(nodes + proposals)}</section>`);
   }
-  if (baseAdded.length) {
+  if (baseAdded.length && index.grouped) {
     const isCollapsed = collapsed.has(pendingKey);
     const active = baseAdded.filter((g) => !isCollapsed || ghostSel === g);
     const links = active.map((g) => `<li><a ${focusAttr('outline', g.id, g.pr)} data-select="${e(g.id)}" data-pr="${num(g.pr)}" href="${e(buildHash(repo, { ...view, node: nodeValue(g) }))}">${e(g.id)}</a></li>`).join('');
@@ -304,7 +312,8 @@ export function renderExplorer(r, view = {}, changed = new Set()) {
   // the proposal its PR names while that PR still adds the ID, else the ID's first proposal (a plain ID, or a PR since gone)
   const ghostSel = ghostCandidates.find((g) => String(g.pr) === want.pr) || ghostCandidates[0] || null;
   const collapsed = new Set(view.collapsed || []);
-  const added = baseAdded.filter((g) => !collapsed.has(pendingKey) || ghostSel === g);
+  const addedKey = index.grouped ? pendingKey : OTHER_GROUP.systemKey;
+  const added = baseAdded.filter((g) => !collapsed.has(addedKey) || ghostSel === g);
   const note = view.node && !sel && !ghostSel ? `<p data-note="no-node">No node ${e(want.id)} in ${e(repo)}'s published graph yet</p>` : '';
   const outlineMarkup = page ? outline(repo, r, view, baseShown, shown, baseAdded, ghostSel, index, nodeValue) : '';
 
