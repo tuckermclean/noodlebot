@@ -88,6 +88,15 @@ def inside(path, root):
 def copy_entry(source, copy, rel, gitlinks, protected):
     """Copy one tracked or untracked path of the source. A tracked path the worktree no longer has is skipped. A link
     that resolves into a protected path would let a write in the copy reach the source, so it is refused."""
+    # The index can still list children of a directory replaced by a file or link.
+    parent = source
+    for part in rel.split(os.sep)[:-1]:
+        parent = os.path.join(parent, part)
+        try:
+            if not stat.S_ISDIR(os.lstat(parent).st_mode):
+                return
+        except FileNotFoundError:
+            return
     src = os.path.join(source, rel)
     dst = os.path.join(copy, rel)
     try:
@@ -99,6 +108,8 @@ def copy_entry(source, copy, rel, gitlinks, protected):
     try:
         if stat.S_ISDIR(mode):
             if rel in gitlinks:
+                if os.listdir(src):
+                    raise Refused(f"cannot copy populated gitlink {rel}")
                 os.makedirs(dst, exist_ok=True)
             return
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -110,11 +121,33 @@ def copy_entry(source, copy, rel, gitlinks, protected):
                 raise Refused(f"cannot copy {rel}: its link names a path in the source worktree or its git folder")
             os.symlink(target, dst)
         elif stat.S_ISREG(mode):
-            shutil.copy2(src, dst)
+            with open(src, "rb") as reader, open(dst, "xb") as writer:
+                shutil.copyfileobj(reader, writer)
+            shutil.copystat(src, dst, follow_symlinks=False)
         else:
             raise Refused(f"cannot copy {rel}: it is neither a file nor a link")
     except OSError as err:
         raise Refused(f"cannot copy {rel}: {err.strerror or err}") from err
+
+
+def copy_settings(top, copy, env):
+    """Keep worktree interpretation settings. Snapshot external rules beside the copied index."""
+    for key in ("fileMode", "autocrlf", "eol", "symlinks", "ignorecase", "precomposeunicode", "safecrlf",
+                "excludesFile", "attributesFile"):
+        name = "core." + key
+        options = ["--path"] if key.endswith("File") else []
+        setting = _git(top, env, ("config", "-z", *options, "--get", name))
+        if setting.returncode == 1:
+            continue
+        if setting.returncode:
+            raise Refused(f"cannot read {name}")
+        value = os.fsdecode(setting.stdout[:-1])
+        if options:
+            path = os.path.join(top, value)
+            value = os.path.join(copy, ".git", key)
+            if os.path.isfile(path):
+                shutil.copyfile(path, value)
+        git(copy, env, "config", "--local", name, value)
 
 
 def make_copy(source, top, env, common, copy):
@@ -131,19 +164,21 @@ def make_copy(source, top, env, common, copy):
     git(copy, env, "init", "-q")
     # HEAD names no branch until it is set below, so the fetch may write every branch of the source.
     git(copy, env, "symbolic-ref", "HEAD", "refs/run-in-copy/unborn")
-    git(copy, env, "fetch", "-q", "--no-tags", common, "+refs/*:refs/*")
+    git(copy, env, "fetch", "-q", "--no-tags", top, "+refs/*:refs/*", head)
     if ref:
         git(copy, env, "symbolic-ref", "HEAD", ref)
         label = ref.removeprefix("refs/heads/")
     else:
         git(copy, env, "update-ref", "--no-deref", "HEAD", head)
         label = "a detached HEAD"
+    copy_settings(top, copy, env)
     copy_index = os.path.join(copy, ".git", "index")
     if os.path.isfile(index):
         shutil.copyfile(index, copy_index)
-    exclude = os.path.join(common, "info", "exclude")
-    if os.path.isfile(exclude):
-        shutil.copyfile(exclude, os.path.join(copy, ".git", "info", "exclude"))
+    for name in ("exclude", "attributes"):
+        rules = os.path.join(common, "info", name)
+        if os.path.isfile(rules):
+            shutil.copyfile(rules, os.path.join(copy, ".git", "info", name))
     tracked, gitlinks, shas = set(), set(), set()
     for record in git(top, env, "ls-files", "-s", "-z").split(b"\0"):
         if record:
@@ -155,6 +190,9 @@ def make_copy(source, top, env, common, copy):
             else:
                 shas.add(sha)
     untracked = git(top, env, "ls-files", "-z", "--others", "--exclude-standard")
+    # Git lists an embedded repository as a single directory, without its contents.
+    if any(path.endswith(b"/") for path in untracked.split(b"\0")):
+        raise Refused("cannot copy an untracked nested repository")
     for rel in sorted(tracked | {os.fsdecode(path) for path in untracked.split(b"\0") if path}):
         copy_entry(top, copy, rel, gitlinks, (top, common))
     # Blobs the index names that no ref reaches (staged content) are not in the fetch: copy them too.
