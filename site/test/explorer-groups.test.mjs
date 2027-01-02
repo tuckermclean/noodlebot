@@ -452,3 +452,32 @@ test('W16-AC-4 details link both the home issue and the separate issue for answe
   const p = panel(parse(await page(r, { node: 'T1' })), 'T1');
   for (const issue of [37, 71]) assert.equal(get(p, 'href', `https://github.com/${REPO}/issues/${issue}`).tag, 'a');
 });
+
+test('W16-AC-6 a filtered blocker details heading retains focus after polling', async (t) => {
+  const b = await browser(HASH + '?node=T1&track=now');
+  const blockers = field(panel(b.view(), 'T1'), 'blockers');
+  b.activate(one(blockers, (e) => e.attrs.href?.includes('node=P1')));
+  await b.poll(t);
+  const heading = one(panel(b.view(), 'P1'), (e) => e.tag === 'h2');
+  assert.ok(heading && b.doc.activeElement === heading, 'lost filtered P1 heading focus after poll');
+});
+
+for (const kind of ['absent', 'empty']) {
+  test(`W16-AC-1 W16-AC-3 with ${kind} groups a proposal within Unclassified has no crossing`, async () => {
+    const r = graph();
+    if (kind === 'absent') delete r.groups;
+    else r.groups = [];
+    r.spec_prs[0].added[0].deps = ['S1'];
+    const edge = get(svg(parse(await page(r))), 'data-edge', 'S1>N1');
+    assert.notEqual(edge.attrs['data-cross'], 'true');
+  });
+}
+
+test('W16-AC-5 waiting-pr with a null PR explains the wait without inventing a number', async () => {
+  const r = graph();
+  r.nodes = [node('Z1', 'waiting-pr', [], { pr: null })];
+  const details = panel(parse(await page(r, { node: 'Z1' })), 'Z1');
+  const sentence = field(details, 'condition').text;
+  assert.match(sentence, /spec (PR|pull request)/i);
+  assert.doesNotMatch(sentence, /#\d+/);
+});
