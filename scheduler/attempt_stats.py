@@ -293,9 +293,22 @@ def full_role(obj):
 
 
 def valid_full(obj):
-    """valid_record, with a run judged on its logical role, so that a difficult fallback or a slice reviewer counts."""
-    role = full_role(obj) if obj.get("kind") == "run" else None
+    """Accept launch evidence independently of the fields needed for a judgment."""
+    if obj.get("kind") != "run":
+        return valid_record(obj)
+    if "request_id" in obj or "launch_id" in obj:
+        return bool(obj.get("launch_id"))
+    if isinstance(obj.get("dispatch"), str) and obj["dispatch"]:
+        return True
+    role = full_role(obj)
     return valid_record(dict(obj, role=role) if role is not None else obj)
+
+
+def judged(run):
+    """Only a role verdict or an abandoned work handoff is a judgment."""
+    role, outcome = run["role"], run["outcome"]
+    return (outcome in JUDGED_OUTCOMES.get(role, ())
+            or (role in ("tester", "implementer") and outcome == "abandoned"))
 
 
 def parse_ledger(lines, full=False):
@@ -663,7 +676,7 @@ def launches(objs):
             seen[key]["conflict"] = seen[key]["conflict"] or outcome_of(obj) != seen[key]["outcome"]
             continue
         seen[key] = {"index": index, "obj": obj, "key": key, "conflict": False, "utc": obj["_utc"],
-                     "date": obj["_date"], "role": full_role(obj), "model": model_of(obj), "pool": pool_of(obj),
+                     "date": obj["_date"], "role": full_role(obj) or UNKNOWN, "model": model_of(obj), "pool": pool_of(obj),
                      "outcome": outcome_of(obj), "status": obj.get("status"), "attempt": attempt_of(obj),
                      "difficult": obj.get("role") == "difficult", "request": request_of(obj, key)}
         out.append(seen[key])
@@ -672,7 +685,7 @@ def launches(objs):
 
 def deciding(group):
     """A request's producing launch: its last verdict, else its last ended launch, else its last launch."""
-    for candidates in ([r for r in group if r["outcome"] != UNRECORDED],
+    for candidates in ([r for r in group if judged(r)],
                        [r for r in group if r["status"] == "ended"], group):
         if candidates:
             return max(candidates, key=when)
@@ -750,8 +763,7 @@ def full_repo(objs, since, until):
     runs = launches(objs)
     requests = {}
     for run in runs:
-        if run["role"] is not None:
-            requests.setdefault(run["request"], []).append(run)
+        requests.setdefault(run["request"], []).append(run)
     works, reviews = [], []
     for group in requests.values():
         group.sort(key=when)
@@ -759,7 +771,7 @@ def full_repo(objs, since, until):
         for n, run in enumerate(dated):
             count_launch(figures, run, retry=n > 0)
         prod = deciding(group)
-        if prod["outcome"] != UNRECORDED:
+        if judged(prod):
             if prod["role"] == "reviewer":
                 reviews.append(prod)
                 figures.run(prod, "reviews")
@@ -769,7 +781,7 @@ def full_repo(objs, since, until):
                 figures.run(prod, "work.%s.%s" % (ladder_label(prod), prod["outcome"]))
         elif prod["status"] == "ended":
             figures.run(prod, "missing_verdicts")
-        if prod["role"] == "implementer":
+        if prod["role"] == "implementer" and positive_integer(prod["attempt"]):
             works.append({"key": slice_key(prod["obj"]), "attempt": prod["attempt"], "difficult": prod["difficult"],
                           "prod": prod, "utc": dated[0]["utc"] if dated else None, "index": prod["index"]})
     attempts = {}
@@ -779,11 +791,11 @@ def full_repo(objs, since, until):
     for review in reviews:
         if review["utc"] is None:
             continue
-        # The reviewed attempt: the implementer work of the same slice and attempt that started latest by the review.
-        linked = [w for w in attempts.get((slice_key(review["obj"]), review["attempt"]), [])
-                  if w["utc"] is not None and w["utc"] <= review["utc"]]
-        if linked:
-            reviewed = max(linked, key=when)["prod"]
+        # Compare producing launches, including file order for starts in the same second.
+        linked = [w["prod"] for w in attempts.get((slice_key(review["obj"]), review["attempt"]), [])
+                  if w["prod"]["utc"] is not None and when(w["prod"]) < when(review)]
+        if linked and len({run["difficult"] for run in linked}) == 1:
+            reviewed = max(linked, key=when)
             model, pool = reviewed["model"], reviewed["pool"]
         else:
             model, pool = UNKNOWN, UNKNOWN
@@ -804,7 +816,7 @@ def full_repo(objs, since, until):
     coverage = {
         "last_activity": max(dated).isoformat() if dated else None,
         "undated": sum(run["utc"] is None for run in runs),
-        "missing": sum(run["utc"] is None or UNKNOWN in (run["model"], run["pool"]) for run in runs),
+        "missing": sum(run["utc"] is None or UNKNOWN in (run["role"], run["model"], run["pool"]) for run in runs),
         "conflicting": sum(run["conflict"] for run in runs),
     }
     return figures, coverage
@@ -858,7 +870,7 @@ def daily(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
 
 
 def full_table(obj):
-    """The --full table: for each repository and for all, one line per count by name, then its coverage."""
+    """Daily launch and reviewed-model groups followed by totals and coverage."""
     sk = obj["skipped"]
     out = [
         "attempt figures, %s to %s (local dates; a judgment is on its producing launch's day, a slice on its last run "
@@ -867,6 +879,13 @@ def full_table(obj):
         "skipped: %d malformed, undated, or ambiguously owned line(s)" % sk["lines"]
         + ("; unreadable ledger(s): " + ", ".join(sk["ledgers"]) if sk["ledgers"] else ""),
     ]
+    out += ["", "date repo role model pool counts"]
+    for row in obj["days"]:
+        counts = " ".join(f"{name}={value}" for name, value in sorted(row["counts"].items()))
+        out.append("{date} {repo} {role} {model} {pool} ".format(**row) + counts)
+    out += ["", "date repo reviewed_model pool reviews request_changes"]
+    for row in obj["reviewed"]:
+        out.append("{date} {repo} {model} {pool} {reviews} {request_changes}".format(**row))
     for repo in obj["repos"] + [ALL]:
         out += ["", repo if repo != ALL else "all repositories"]
         if repo in sk["ledgers"]:
