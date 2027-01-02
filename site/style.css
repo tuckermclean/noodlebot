@@ -209,6 +209,7 @@ svg [data-node] a { cursor: pointer; text-decoration: none; }
 .ready-dot { fill: var(--surface); stroke: var(--on-state); }
 .edge { stroke: var(--edge); }
 .band-label { fill: var(--muted); font-size: var(--fs-svg-xs); }
+[data-cross="true"]:not([data-ghost]) { stroke-dasharray: 2 3; }
 [data-explorer] svg text { font-size: var(--fs-svg); }
 [data-explorer] svg text.pr-tag { font-size: var(--fs-svg-xs); }
 .swatch { display: inline-block; width: 0.9em; height: 0.9em; border: 1px solid var(--border); border-radius: var(--radius-sm); vertical-align: middle; }
@@ -216,6 +217,16 @@ svg [data-node] a { cursor: pointer; text-decoration: none; }
 .legend, .filters, .history { margin: var(--space-2) 0; }
 .history a, .history [data-count] { margin-right: var(--space-3); }
 [data-shown] { color: var(--muted); font-size: var(--fs-sm); margin: var(--space-1) 0; }
+.group-outline { min-width: 0; overflow-wrap: anywhere; margin: var(--space-2) 0; }
+.group-outline > section { margin: var(--space-2) 0; }
+.group-outline h3, .group-outline h4 { margin: var(--space-1) 0; }
+.group-outline h4 { padding-left: var(--space-3); }
+.group-outline ul { margin: var(--space-1) 0; padding-left: var(--space-5); }
+.group-outline li { margin: var(--space-1) 0; }
+.group-toggle { display: inline-flex; flex-wrap: wrap; gap: 0 var(--space-2); align-items: baseline; }
+.group-toggle [data-count] { color: var(--muted); font-size: var(--fs-sm); font-weight: 400; }
+[data-explorer] aside { min-width: 0; overflow-wrap: anywhere; }
+[data-explorer] .group-context { color: var(--muted); font-size: var(--fs-sm); }
 [data-finished-changes] { margin: var(--space-2) 0; padding-left: var(--space-4); }
 [data-finished-changes] li { margin: var(--space-1) 0; }
 .legend-note { color: var(--muted); font-size: var(--fs-sm); }

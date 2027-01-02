@@ -119,9 +119,24 @@ export function mount(doc = document, win = window) {
     const old = root.querySelector && root.querySelector('.explorer-scroll');
     const left = old ? old.scrollLeft : 0, top = old ? old.scrollTop : 0;
     const focused = dateOf(doc.activeElement);
+    const focusKey = !focused && doc.activeElement?.getAttribute?.('data-focus-key');
     root.innerHTML = html;
+    const control = focusKey && root.querySelector && root.querySelector(`[data-focus-key="${focusKey}"]`);
     const date = focused && root.querySelector && root.querySelector(`input[type="date"][name="${focused.getAttribute('name')}"]`);
-    if (date) date.focus();
+    // focus() scrolls the page to the element unless told not to; a redraw must not move the reader
+    if (control && control.focus) control.focus({ preventScroll: true });
+    else if (focusKey && root.querySelectorAll) {
+      const selected = parseViewState(win.location.hash).node;
+      const node = selected && Array.from(root.querySelectorAll('[data-select]'))
+        .find((el) => el.getAttribute('data-select') === selected);
+      if (node && node.focus) node.focus({ preventScroll: true });
+      else {
+        const heading = selected && Array.from(root.querySelectorAll('[data-panel-heading]'))
+          .find((el) => el.getAttribute('data-panel-heading') === selected);
+        if (heading && heading.focus) heading.focus({ preventScroll: true });
+      }
+    }
+    else if (date) date.focus();
     const cur = old && root.querySelector('.explorer-scroll');
     if (cur) { cur.scrollLeft = left; cur.scrollTop = top; }
   };
