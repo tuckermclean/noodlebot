@@ -409,4 +409,42 @@ for entry in check-coverage check-owns-diff claude_code codex; do
 	fi
 done
 
+# A source path inside a longer argument. Take a new baseline: drop the unreadable file, which would make any copy
+# fail and so hide a missing refusal, and list the worktrees added above.
+rm -f "$wt/unreadable"
+unchanged() { snapshot >"$tmp/after" && cmp -s "$tmp/before" "$tmp/after"; }
+snapshot >"$tmp/before"
+refused "a shell string that changes into the source" "$wt" -- sh -c "cd $wt && : >leak && : >$tmp/ran"
+rm -f "$wt/leak"
+refused "a path list that names the source" "$wt" -- env "PYTHONPATH=/nonexistent:$wt" touch "$tmp/ran"
+refused "a shell string that writes in the git folder" "$wt" -- sh -c ": >$main/.git/leak && : >$tmp/ran"
+rm -f "$main/.git/leak"
+run "$wt" -- sh -c "echo $wt-other"
+if [ "$rc" = 0 ] && [ "$(cat "$tmp/out")" = "$wt-other" ]; then
+	pass "S64-AC-2: allows a text naming a sibling whose path starts with the source's"
+else
+	fail "S64-AC-2: allows a text naming a sibling whose path starts with the source's ($(why))"
+fi
+
+# A shallow source: the clone holds the last of the fixture's two commits on main.
+shallow=$tmp/shallow
+git clone -q --depth 1 "file://$main" "$shallow" &&
+	[ "$(git -C "$shallow" rev-parse --is-shallow-repository)" = true ] || exit 1
+printf 'staged change\n' >"$shallow/staged"
+git -C "$shallow" add staged || exit 1
+printf 'unstaged change\n' >"$shallow/unstaged"
+printf 'untracked\n' >"$shallow/sub/new"
+# shellcheck disable=SC2016
+look='git rev-parse HEAD && { git symbolic-ref -q HEAD || echo detached; } && git log --format=%H && git status --porcelain'
+for state in attached detached; do
+	if [ "$state" = detached ]; then git -C "$shallow" checkout -q --detach || exit 1; fi
+	(cd "$shallow" && sh -c "$look") >"$tmp/status" || exit 1
+	run "$shallow" -- sh -c "$look"
+	if [ "$rc" = 0 ] && cmp -s "$tmp/status" "$tmp/out"; then
+		pass "S64-AC-1: a shallow source, $state, gives the same HEAD, log and status"
+	else
+		fail "S64-AC-1: a shallow source, $state, gives the same HEAD, log and status ($(why))"
+	fi
+done
+
 [ "$fails" -eq 0 ]
