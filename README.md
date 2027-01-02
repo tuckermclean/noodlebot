@@ -918,7 +918,7 @@ deploys it to GitHub Pages when `site/**` changes on `main` (or by hand, with `w
 
 The page also takes `?gist=<id>`, which wins over `config.json`.
 
-**The explorer** on a repository's page has a view control: **All systems** (the default), **Across systems** (the unfinished nodes with a dependency or a dependant among the unfinished nodes of another system) and **No open prerequisites** (the unfinished nodes whose dependencies are all finished). A view holds only unfinished work, so the history setting does not add finished nodes to it.
+**The explorer** on a repository's page has a view control: **All systems** (the default), **Across systems** (the unfinished nodes with a dependency or a dependant among the unfinished nodes of another system) and **No open prerequisites** (the unfinished nodes whose dependencies are all finished). A view holds only unfinished work, so the history setting does not add finished nodes to it. A node's details can follow it as the goal, which shows it and every unfinished node it depends on, with the number of outstanding prerequisites and of the systems they are in. The view or goal is kept in the page's URL.
 
 **`pools.json`** lists the inference pools from the capacity record: each pool's state, reason, reopening time, windows,
 running sessions, spend and five-hour history, the month's metered spend, the last ten sessions and the summary of
