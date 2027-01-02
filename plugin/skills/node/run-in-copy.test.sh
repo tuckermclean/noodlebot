@@ -340,4 +340,73 @@ else
 	fail "S64-AC-1: clean filter expected clean status and tree $tree, saw $(cat "$tmp/out") ($(why))"
 fi
 
+# Each launch gets its own module and empty directory so a prior cache cannot mask a write.
+export PYTHONDONTWRITEBYTECODE=1
+launch() (
+	dir=$tmp/launch-$1
+	expected=$2
+	shift 2
+	mkdir "$dir" && cd "$dir" || exit 1
+	echo 'value = 64' >probe.py
+	if [ "$1" = compile ]; then
+		python3 -I -B -m py_compile probe.py || exit 1
+	else
+		"$@" -c 'import sys; sys.path.insert(0, "."); import probe; assert probe.value == 64' || exit 1
+	fi
+	[ "$(find . -name '*.pyc' | wc -l)" -eq "$expected" ]
+)
+matrix() {
+	if launch "$@"; then
+		pass "S64-AC-4: $1 writes $2 pyc"
+	else
+		fail "S64-AC-4: $1 expected $2 pyc"
+	fi
+}
+matrix plain 0 python3
+matrix plain-B 0 python3 -B
+for flag in -I -E; do
+	matrix "$flag" 1 python3 "$flag"
+	matrix "$flag-B" 0 python3 "$flag" -B
+done
+matrix cleared 1 env -i PATH="$PATH" python3
+matrix cleared-B 0 env -i PATH="$PATH" python3 -B
+matrix py_compile 1 compile
+
+# Exercise regime_files (including check-spec-diff.py) and an actual reviewer denial.
+direct() (
+	set -e
+	git clone -q --local . "$tmp/$1"
+	cd "$tmp/$1"
+	test -z "$(find . -name __pycache__ -o -name '*.pyc')"
+	case $1 in
+		check-*)
+			echo 'nodes: [{id: Example, name: example, owns: ["**"]}]' >docs/graph.yaml
+			git add docs/graph.yaml
+			git commit -qm ownership
+			if [ "$1" = check-coverage ]; then
+				python3 -I plugin/skills/node/check-coverage.py >result
+				grep -qx 'PROBLEMS 0' result
+			else
+				python3 -I plugin/skills/node/check-owns-diff.py Example HEAD HEAD >result
+				grep -q '^OWN GLOBS Example:' result
+			fi ;;
+		*)
+			echo '{"tool_name":"Bash","tool_input":{"command":"git commit -m x"}}' >input
+			status=0
+			NOODLEBOT_ROLE=reviewer CLAUDE_PROJECT_DIR="$PWD" python3 -I "plugin/hooks/$1.py" <input 2>reason || status=$?
+			test "$status" = 2
+			grep -qi reviewer reason ;;
+	esac
+	cache=$(find . -name __pycache__ -o -name '*.pyc')
+	test -z "$cache" || { echo "$cache"; exit 1; }
+)
+for entry in check-coverage check-owns-diff claude_code codex; do
+	direct "$entry"
+	if [ "$?" -eq 0 ]; then
+		pass "S64-AC-4: $entry runs cache-free under -I"
+	else
+		fail "S64-AC-4: $entry must run cache-free under -I"
+	fi
+done
+
 [ "$fails" -eq 0 ]
