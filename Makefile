@@ -47,6 +47,9 @@ TESTS = \
 	scheduler/loop-s36-pid2.test.sh \
 	scheduler/loop-s48.test.sh \
 	scheduler/loop-s48-dir.test.sh \
+	scheduler/roles-s60.test.sh \
+	scheduler/loop-s60.test.sh \
+	scheduler/roles-s60-recovery.test.sh \
 	scheduler/run-session-s36.test.sh \
 	scheduler/run-session-s47.test.sh \
 	scheduler/run-session-s48.test.sh \
@@ -479,7 +482,10 @@ TESTS = \
 	scheduler/token_mix-findings.test.sh \
 	scheduler/runtests-d42.test.sh \
 	plugin/skills/node/check-regime-groups.test.sh \
-	scheduler/site-w15.test.sh
+	scheduler/site-w15.test.sh \
+	scheduler/roles-s60-restore.test.sh \
+	scheduler/roles-s60-held.test.sh \
+	scheduler/roles-s60-own.test.sh
 
 test:
 	env -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u NOODLEBOT_FORGE -u NOODLEBOT_FORGE_REPO -u NOODLEBOT_FORGE_TOKEN_SCRIPT -u NOODLEBOT_MODELS -u NOODLEBOT_MODEL_ROLE -u SCHED_MODEL_ROLE sh scheduler/runtests.sh $(TESTS)

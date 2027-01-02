@@ -14,6 +14,8 @@ merged, the scheduler builds the node with `/node` as usual, and the loop closes
 principles. With `--dry-run`, do everything up to a local commit, then stop: no push, no PR, no
 comment; write your result to `out/triage/<issue>/result.md` and print it. With `--dry-run` that result.md holds the issue as read, `nodes.py`'s output, the placement and what would have been posted.
 
+Before dispatching any role, finish the gates, logs and edits and stop or join every background writer in its worktree. After `start`, wait through both `running` and `waiting` until `result.json` has the terminal handoff before any other same-worktree role or review, gate, edit, commit or direct write, including logs under `out/`. While waiting, use `roles.py note --id <n> --path out/node/<ID>/<name>` to stage notes; the command takes only paths of that form, so any other write under `out/` waits for the result. Roles on independent worktrees may continue. Keep every review fresh and independent. On a guard rejection, stop without accepting the work or granting another attempt.
+
 ## The graph regime (what every such repository has)
 - `docs/graph.yaml`: `nodes:` with `id` (letter + two digits), `name`, `deps`, `track`, `summary`,
   and optionally `decisions` (open decisions the owner settles first), `status` (`imported` or `pinned`) and `owns` (globs).
