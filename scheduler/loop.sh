@@ -2280,7 +2280,7 @@ unit_kind() {
 role_env() {
 	rl=()
 	[ "$route_on" = 1 ] && [ -e "$1/route.json" ] || return 0
-	case $2 in node | followup | update | feedback) rl=(NOODLEBOT_STATE="$1" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
+	case $2 in node | followup | update | feedback) rl=(NOODLEBOT_STATE="$1" NOODLEBOT_FORGE_REPO="$repo" "NOODLEBOT_ROLES=python3 -I $here/roles.py") ;; esac
 }
 # router_call <router.py arguments>: one router.py call under the loop's runtime root: its stdout in rt_out, its status returned. Its stderr
 # lines go to the status log as capacity()'s do (each line once, and again after $quiet_s seconds).
@@ -2736,7 +2736,7 @@ for k, h in (v.items() if isinstance(v, dict) else []):
 # not pick"), so a check that does not finish (a timeout, a crash) launches nothing from it either.
 # Returns 0 when the session started.
 role_serve() {
-	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 ck=0 ckt name pool model effort l text ref
+	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 ck=0 ckt name pool model effort l text ref billed
 	local -a pa=() ex=() rl=()
 	if role_lock_held "$q" "$wt"; then
 		case ${role_said[$q]:-} in
@@ -2803,7 +2803,15 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 		role_wait "$q" "$(task_name "$d")" "$n" "pool $pool refuses the claim: ${cap_why:-no profile}"
 		return 1
 	fi
-	if ! { printf '%s\n' "$rt_out" >"$q/route.json.tmp" && mv -f "$q/route.json.tmp" "$q/route.json" && printf '%s\n' "$pool" >"$q/profile"; } 2>/dev/null; then
+	role_close "$q"   # before the next route and its fresh log replace what an earlier launch left
+	# C07: the picked catalog entry's own words are the launch's billing basis: "subscription" is recorded, anything else (a price, an entry that is
+	# not found or cannot be read) leaves the basis unknown. It is evidence only: no price, claim or limit reads it.
+	billed=$(timeout 10 python3 -I -c 'import json, sys
+r = json.loads(sys.argv[1])
+found = [m for m in json.load(open(sys.argv[2], encoding="utf-8"))["models"] if m["name"] == r["name"]]
+if len(found) == 1 and all(found[0][k] == r[k] for k in ("pool", "model")) and found[0]["cost"] == "subscription":
+    print(json.dumps(dict(r, billing={"basis": "subscription"})))' "$rt_out" "$HOME/.config/noodlebot/catalog.json" 2>/dev/null) || billed=''
+	if ! { printf '%s\n' "${billed:-$rt_out}" >"$q/route.json.tmp" && mv -f "$q/route.json.tmp" "$q/route.json" && printf '%s\n' "$pool" >"$q/profile"; } 2>/dev/null; then
 		rm -f "$q/route.json.tmp" "$q/route.json"; cap_release "$q" "$pool"
 		role_wait "$q" "$(task_name "$d")" "$n" "the route cannot be recorded in its folder"
 		return 1
@@ -2812,10 +2820,18 @@ print("\t".join(str(r[k]) for k in ("name", "pool", "model", "effort")))' "$rt_o
 	if ! fresh_log "$q"; then
 		rm -f "$q/route.json" "$q/profile"; cap_release "$q" "$pool"; return 1
 	fi
+	local launch_note prompt
+	prompt=$(cat "$q/prompt.md" 2>/dev/null)
+	# C07: a missing or non-executable run-session.sh, or a prompt too long for one argument, is never entered, so it is no start; the spawn below
+	# fails the same way, into session.stderr
+	if [ -f "$here/run-session.sh" ] && [ -x "$here/run-session.sh" ] && env true "$prompt" >/dev/null 2>&1; then
+		launch_note=$(python3 -I "$here/role_runs.py" launch "$q" --repo "$repo" --unit-kind "${u%%/*}" --unit-key "${u#*/}" 2>&1) ||
+			say "${saw:+$saw; }$(task_name "$d"): role request $n: launch evidence could not be recorded${launch_note:+ ($launch_note)}"
+	fi
 	rm -f "$q/session.rc"
 	role_put "$q/status" running
 	quota_context_record "$q" "$pool"
-	env SCHED_ROLE_LOOP_HANDOFF=1 SCHED_PROFILE=$pool SCHED_MODEL_ROLE= SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$q" "$(cat "$q/prompt.md" 2>/dev/null)" </dev/null 9>&- >>"$q/session.jsonl" 2>"$q/session.stderr" &
+	env SCHED_ROLE_LOOP_HANDOFF=1 SCHED_PROFILE=$pool SCHED_MODEL_ROLE= SCHED_UNITS=$units NOODLEBOT_VERSION=$version setsid "$here/run-session.sh" "$wt" "$q" "$prompt" </dev/null 9>&- >>"$q/session.jsonl" 2>"$q/session.stderr" &
 	echo "$!" >"$q/session.pid"
 	say "${saw:+$saw; }$(task_name "$d"): role session of role request $n (role $role, rung $rung) started as $name ($model) on pool $pool"
 	return 0
@@ -2853,6 +2869,8 @@ if ro:
     if not isinstance(r, dict):
         r = {}
     route = {k: str(r.get(k, "")) for k in ("name", "pool", "model", "effort")}
+    if r.get("launch_id"):
+        route["launch_id"] = str(r["launch_id"])
     route["outcome"] = ro
     # A terminal retry can find routes.json already replaced while result.json is still missing.
     if not outcome or not routes or routes[-1] != route:
@@ -2929,6 +2947,14 @@ role_publish_notes() {
 	python3 -I "$here/role_check.py" publish-notes --worktree "$2" --dir "$1" ||
 		{ say "${saw:+$saw; }$(task_name "${1%/roles/*}"): role request ${1##*/}: orchestrator notes could not be published"; return 1; }
 }
+# role_close <request dir> [<status>]: C07: a launch still recorded as started although its session is over (its finish failed, or the runner was killed or
+# refused to start) is closed: the one route.json names with the status, an earlier one with its outcome of routes.json. A launch that has an end is never
+# touched. A failure is one status line; the fill tries again once the request is over.
+role_close() {
+	grep -q '"status":"started"' "$1/launches.jsonl" 2>/dev/null || return 0
+	python3 -I "$here/role_runs.py" close "$1" ${2:+--status "$2"} >/dev/null 2>&1 ||
+		say "${saw:+$saw; }$(task_name "${1%/roles/*}"): role request ${1##*/}: its open launch could not be closed"
+}
 # role_pending_store <request dir> <outcome> <route outcome> <reason>: the checked outcome, one per line, renamed into
 # <request dir>/handoff.json before the notes are published. It stays until the claim is settled, so a restarted loop finishes
 # the same handoff without checking partially published staged bytes as role output.
@@ -2956,7 +2982,7 @@ sys.exit(2 if claims is None else 0 if sys.argv[3] in claims else 3)' "$here" "$
 # settled before the worktree is known to be restored (role_restore), and nothing is restored once it is. A worktree that is gone has no owner to
 # wait for, nothing to restore and no place for the notes (the request's note store keeps them).
 role_handoff() {
-	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g published=0
+	local q=$1 wt=$2 d=${1%/roles/*} n=${1##*/} outcome=${3:-} ro=${4:-} why=${5:-} pool rc nm g st published=0
 	local -a pending=()
 	[ -z "$outcome" ] || role_pending[$q]=$outcome$'\n'$ro$'\n'$why
 	if [ -n "${role_pending[$q]:-}" ]; then
@@ -2969,6 +2995,10 @@ role_handoff() {
 		say "${saw:+$saw; }$(task_name "$d"): role request $n: its checked handoff cannot be read, it is tried again at the next tick"
 		return 1
 	fi
+	# C07: close a launch left open, with the status of this end
+	st=$ro
+	if [ "$ro" = stopped ]; then st=cancelled; elif [ -n "$ro" ] && [ -n "$why" ]; then st=violation; fi
+	role_close "$q" "$st"
 	if [ -e "$q/result.json" ]; then
 		published=1
 	else
@@ -2990,6 +3020,7 @@ role_handoff() {
 			say "${saw:+$saw; }$(task_name "$d"): role request $n: its result cannot be written, it is tried again at the next tick"
 			return 1
 		fi
+		role_evidence "$d" "$wt"   # it writes the worktree's record: before the tree is given up
 	fi
 	role_lock_release "$q" "$wt"
 	pool=
@@ -3031,6 +3062,20 @@ print(json.load(open(sys.argv[1])).get("guard", ""))' "$q/request.json" 2>/dev/n
 		fi
 	fi
 }
+# role_evidence <unit state dir> <worktree>: C07: the unit's session ran its fill before its role sessions settled, and a guard's restore
+# can put the worktree's record back to an older copy. Once the unit's session is gone and no role session of it is left without a result
+# (a request that never started has none, and no restore to come), the evidence is filled again from the request folders. A failure is one
+# status line.
+role_evidence() {
+	local d=$1 wt=$2 p rf
+	p=$(cat "$d/session.pid" 2>/dev/null)
+	[ -z "$p" ] || ! alive "$p" "${d##*/}" || return 0
+	for rf in "$d"/roles/*/request.json; do
+		[ -e "${rf%/request.json}/result.json" ] || [ ! -e "${rf%/request.json}/session.pid" ] || return 0
+	done
+	timeout -k 1 30 python3 -I "$here/role_runs.py" fill "$wt" "$d" --repo "$repo" </dev/null >/dev/null 2>&1 9>&- ||
+		say "${saw:+$saw; }$(task_name "$d"): the role request evidence could not be filled"
+}
 # role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
 # was not ended by run-session.sh: its process group is ended first when it is the request's own (stop_group, so a role call still alive writes nothing
 # after the check; the group a stale session.pid names is left alone: role_group_own), then its result is checked here (role_recheck) and its pid goes. A violation (the violation
@@ -3060,6 +3105,7 @@ role_end() {
 	if [ -s "$q/violation" ]; then   # S36-AC-5: the request ends failed, and no restart is taken (the branches below are skipped)
 		outcome=failed
 		why="role violation: $(role_violation "$q")"
+		python3 -I "$here/role_runs.py" finish "$q" --status violation >/dev/null 2>&1 || say "${saw:+$saw; }$(task_name "$d"): role request $n: violation evidence could not be recorded"
 	elif [ "$rc" != 0 ] && [ -e "$q/route.json" ]; then
 		if refusal_end "$q" && role_refused "$q"; then return 0; fi
 		if limit_exit "$q" && role_sideways "$q" limit; then return 0; fi
@@ -3080,6 +3126,7 @@ role_refused() {
 r = json.load(open(sys.argv[1]))
 print("\t".join((str(r["name"]), str(r["pool"]))))' "$q/route.json" 2>/dev/null)"
 	[ -n "$nm" ] && [ -n "$pl" ] || return 1
+	python3 -I "$here/role_runs.py" finish "$q" --status refused >/dev/null 2>&1 || say "${saw:+$saw; }$(task_name "$d"): role request $n: refusal evidence could not be recorded"
 	router_call refused --state "$q" --catalog "$HOME/.config/noodlebot/catalog.json" >/dev/null || return 1
 	role_finish "$q" '' refused || return 1
 	rm -f "$q/route.json" "$q/profile"   # the route is gone before its claim is settled: a crash after this leaves the claim unsettled; one between the record above and this line repeats it (a few ms)
@@ -3103,6 +3150,7 @@ role_sideways() {
 r = json.load(open(sys.argv[1]))
 print("\t".join((str(r["name"]), str(r["pool"]), str(r["rung"]))))' "$q/route.json" 2>/dev/null)"
 	[ -n "$nm" ] && [ -n "$pl" ] && [[ $rung =~ ^[0-9]+$ ]] || return 1
+	python3 -I "$here/role_runs.py" finish "$q" --status "$kind" >/dev/null 2>&1 || say "${saw:+$saw; }$(task_name "$d"): role request $n: $kind evidence could not be recorded"
 	if [ "$kind" = limit ]; then why='the usage limit'; limit_hold "$q" "${saw:-}" "$(task_name "$d")"; else why='a provider error'; fi
 	grep -qxF -- "$rung $nm" "$q/refused" 2>/dev/null || printf '%s %s\n' "$rung" "$nm" >>"$q/refused" || return 1
 	role_recorded "$q" "$kind" || role_finish "$q" '' "$kind" || return 1
@@ -3149,6 +3197,7 @@ role_stop() {
 	fi
 	{ [ -e "$q/route.json" ] || [ -e "$q/profile" ]; } && ro=stopped   # either one: the route may hold a claim (none before launch)
 	role_recheck "$q" "$wt" || return 1   # the group is gone (stop_group has returned, or nothing of it was found)
+	[ -z "$ro" ] || python3 -I "$here/role_runs.py" finish "$q" --status cancelled >/dev/null 2>&1 || say "${saw:+$saw; }$(task_name "$d"): role request $n: cancellation evidence could not be recorded"
 	[ ! -s "$q/violation" ] || why="role violation: $(role_violation "$q")"
 	role_handoff "$q" "$wt" stopped "$ro" "$why"
 }

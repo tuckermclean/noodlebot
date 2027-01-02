@@ -2,6 +2,29 @@
 # Each node has a spec at nodes/<id>-<name>.md. `deps` are hard dependencies. `track`: now = next up;
 # later = after. Checked by plugin/skills/node/check-regime.py.
 template: {headings: [Purpose, Tests, Changes, Gate, Risks]}
+# The status site's project explorer (W15, W16): each node's one primary subsystem. Optional; a node listed
+# nowhere shows as unclassified. A new node is added to one subsystem.
+groups:
+  - system: Evidence
+    subsystems:
+      - {name: Run records, nodes: [C07, C08, C09]}
+      - {name: Measurement, nodes: [C05, C10]}
+  - system: Owner tools
+    subsystems:
+      - {name: Models & Attempts, nodes: [W12, W13]}
+      - {name: Operating status, nodes: [T11, S35, U09]}
+      - {name: Project explorer, nodes: [W14, W15, W16, W17]}
+  - system: Inference
+    subsystems:
+      - {name: Routing, nodes: [S52, S59, S62, S63]}
+      - {name: Quotas, nodes: [S46, T10, S56]}
+      - {name: Provider connections, nodes: [S53, S55]}
+  - system: Delivery
+    subsystems:
+      - {name: Session safety, nodes: [S60, S58, S64]}
+      - {name: Merge controls, nodes: [G15]}
+      - {name: Test reliability, nodes: [D37, D38, D39, D43]}
+      - {name: End-to-end trials, nodes: [S37, S43]}
 nodes:
   - {id: D01, track: now, name: self-deploy, deps: [], summary: "The scheduler deploys its own repository: when main moves, it runs make test on the new commit in a scratch worktree, and only if that passes fast-forwards the live checkout and re-execs its loops between ticks, keeping running sessions; a failing commit is not deployed and is reported; the previous commit is kept for a rollback"}
   - {id: D02, track: now, name: runtime-dir, deps: [], summary: "The scheduler keeps its runtime folders (clones, worktrees, state) outside any repository checkout, under $NOODLEBOT_DATA (default ~/.local/share/noodlebot), so no session loads noodlebot's own CLAUDE.md or AGENTS.md; a one-time move-runtime.sh moves an existing installation while nothing runs and repairs its worktrees"}
@@ -174,13 +197,24 @@ nodes:
   - {id: R03, track: now, name: guard-merge, deps: [R01, R02, S42], summary: "The role guard lets a role commit a merge whose test and spec files git itself merged without a conflict, and still refuses a conflict resolution or an edit of them"}
   - {id: D37, track: now, name: root-file-deleter, deps: [D35, D36], summary: "The code that removes .containerignore and .gitignore during a test run is found from a recorded removal in CI and corrected at its source, and repeated runs of the image job and the test shards lose no top-folder file"}
   - {id: D38, track: now, name: remaining-load-flakes, deps: [D35], summary: "The load flakes left open after D35 are diagnosed and corrected without weakening any check, the test shards finish within their time budget, and both workflows, with the smoke and manifest steps, pass on the same main commit"}
+  - {id: D42, track: now, name: advisory-shard-total, deps: [D26], summary: "A pull-request test shard whose total passes TEST_BUDGET (630 s) warns and passes when every test passes, keeping the TIME, SLOW and TOTAL lines; a failing file, a file over TEST_FILE_BUDGET and a LOST file still fail the run, and main's push runs report as before"}
+  - {id: D43, track: now, name: test-setup-reuse, deps: [D03, D42], summary: "The five slowest scheduler test files' repeated fixture work and the CI shard jobs' time are profiled, work repeated on unchanging inputs is done once with independent state per case and a measured fall in CPU time and no check lost, or the record shows that none can be shared safely"}
   - {id: S58, track: now, name: refused-start-answer, deps: [S03, G05, G16, T06], summary: "A start that releases an owner's answer or a merged spec PR and then starts no session puts the markers back, so the unit stays due on later ticks and after a restart, and the session that does start is handed the answer"}
   - {id: C07, track: now, name: request-evidence, deps: [S34, C06, C04], summary: "Link each judged role request to its actual launches and billing evidence while preserving native dispatch history and guard identities"}
   - {id: C08, track: now, name: recover-role-runs, deps: [C07], summary: "Preview and reversibly recover uniquely evidenced role runs from saved state offline under the ledger lock"}
   - {id: C09, track: now, name: ladder-counts, deps: [C07], summary: "Count logical attempts through the full ladder and fallback separately from route retries across models and pools, with dated coverage and explicit unknowns"}
   - {id: W12, track: now, name: public-ladder-data, deps: [C09, W07], summary: "Publish safe daily public ladder counts and coverage in stats.json for each repository, model, role and pool"}
   - {id: W13, track: now, name: models-coverage, deps: [W12], summary: "Render the full Models & attempts ladder, outcomes, totals and coverage for the selected repositories and dates and reconcile deployed figures"}
+  - {id: W14, track: now, name: explorer-unfinished, deps: [W04, W06], summary: "The repository page's diagram and table show only unfinished work by default, laid out without the finished nodes, with a control and a URL setting that bring the completed history back, direct links that still open a completed node, the same node set, counts, filters and selection in both, and clear all-finished and empty states"}
+  - {id: W15, track: now, name: explorer-groups-data, deps: [W01, W02], summary: "A graph may name each node's one primary system and subsystem in an optional groups block, which check-regime validates, the triage skill keeps up for new nodes and site.py publishes with each node's home issue number, under the existing visibility and text filters"}
+  - {id: W16, track: now, name: explorer-grouped, deps: [W14, W15], summary: "The repository page opens on system, subsystem and unfinished node in collapsible groups with counts and status, the diagram banded by system, cross-system dependencies marked, unclassified nodes easy to find, and each node's spec, home issue, PR, blockers, unlocks and remaining condition one step away, by keyboard and on a phone"}
+  - {id: W17, track: now, name: explorer-goals, deps: [W16], summary: "The explorer has views for all systems, work across systems, nodes with no open prerequisites and a selected goal with every outstanding prerequisite counted once, each in the URL, and the deployed page is checked against the public gist revision it shows"}
   - {id: S59, track: now, name: ordered-implementer, deps: [S52], summary: "An opt-in implementer ladder uses declared target priority within billing classes and allows one verified retry on a different frontier family before difficult, keeping least-used subscription selection by default"}
   - {id: C10, track: now, name: ladder-outcomes, deps: [C05, S59], summary: "Report conditional implementer outcomes, time to independently verified GREEN and usage across candidate routes and compare optional speculative starts with the Haiku baseline"}
   - {id: S61, track: now, name: role-rung-bounds, deps: [S34], summary: "A role request for a rung the role's saved ladder does not have is refused at start with what to do, leaving no request, launch, attempt, reservation or spend; orchestrators check each role's own ladder, testers and reviewers included, and count no attempt for a request that never launched; a waiting request says whether its rung does not exist, its policy is unavailable, the router failed or no model can take it now"}
   - {id: D39, track: now, name: sandbox-tests, deps: [D32, S29, G04, R02, P01], summary: "Run the complete test suite inside a Codex workspace-write session with every assertion and sandbox restriction preserved"}
+  - {id: D40, track: now, name: local-test-slot, deps: [D03, D09, D11], summary: "With the opt-in setting SCHED_TEST_SLOT, large local test runs of every session on the machine run one at a time: a queued run waits inside its one command and then runs itself, the slot is released however its holder ends, small runs and independent sessions are not held, and every check, exit status and budget is as before"}
+  - {id: D41, track: now, name: local-gate-comparison, deps: [D40], summary: "An offline tool runs the same two revisions' large test runs together and one at a time and records wall time with queueing, CPU time, processes, passing evidence, first failed events and scratch high-water, and the node's recorded comparison says whether contention or scratch capacity explains the failures and whether the slot should be on"}
+  - {id: S62, track: now, name: fixture-readiness, deps: [S52], summary: "The harness registry checks a job’s fixture requirements inside the actual session sandbox and records bounded readiness evidence for that setup"}
+  - {id: S63, track: now, name: gate-routing, deps: [S62], summary: "The loop routes local gates by fixture readiness, accounts for bounded fallback across eligible runners and resumes waiting work when readiness changes"}
+  - {id: S64, track: now, name: role-run-copy, deps: [S47], summary: "Guarded roles run tests and gates in a disposable copy of the exact candidate through one helper, the checkers and guard adapters write no bytecode, and the role instructions suppress bytecode and forbid deleting caches the role did not make, with the result check, rollback and limits unchanged"}

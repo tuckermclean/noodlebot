@@ -345,6 +345,13 @@ TESTS = \
 	scheduler/harness-s16.test.sh \
 	scheduler/harness-c02.test.sh \
 	scheduler/role_runs.test.sh \
+	scheduler/role-runs-c07-evidence.test.sh \
+	scheduler/role-runs-c07-gaps.test.sh \
+	scheduler/role-runs-c07.test.sh \
+	scheduler/loop-c07.test.sh \
+	scheduler/role-runs-c07-resume.test.sh \
+	scheduler/role-runs-c07-close.test.sh \
+	scheduler/role-runs-c07-identity.test.sh \
 	scheduler/attempt_stats.test.sh \
 	scheduler/harness-s26.test.sh \
 	scheduler/harness-s21.test.sh \
@@ -431,6 +438,7 @@ TESTS = \
 	scheduler/runtests-d11.test.sh \
 	scheduler/runtests-d16.test.sh \
 	scheduler/runtests-d36.test.sh \
+	scheduler/runtests-d40.test.sh \
 	scheduler/check-ci-workflow.test.sh \
 	scheduler/scratch-guard.test.sh \
 	scheduler/kill-own.test.sh \
@@ -472,6 +480,9 @@ TESTS = \
 	scheduler/readme-s61.test.sh \
 	scheduler/token_mix.test.sh \
 	scheduler/token_mix-findings.test.sh \
+	scheduler/runtests-d42.test.sh \
+	plugin/skills/node/check-regime-groups.test.sh \
+	scheduler/site-w15.test.sh \
 	scheduler/roles-s60-restore.test.sh \
 	scheduler/roles-s60-held.test.sh \
 	scheduler/roles-s60-own.test.sh

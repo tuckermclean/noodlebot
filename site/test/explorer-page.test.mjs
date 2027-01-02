@@ -45,7 +45,7 @@ const selectedIn = (root) => ({
 });
 
 test('W04-AC-6 the repository view shows the explorer above the node table', async () => {
-  const { a, location, fx } = await page({ hash: '#/repo/acme/alpha' });
+  const { a, location, fx } = await page({ hash: '#/repo/acme/alpha?done=1' });
   const html = a.render();
   assert.ok(html.includes('data-view="repo"'));
   const i = html.indexOf('data-explorer="acme/alpha"');
@@ -82,7 +82,7 @@ test('W04-AC-6 selecting a node in the table selects it in the explorer', async 
 });
 
 test('W04-AC-6 selecting a node in the explorer selects it in the table', async () => {
-  const { a, location } = await page({ hash: '#/repo/acme/alpha?node=M01&track=now&state=merged,held,waiting,failed' });
+  const { a, location } = await page({ hash: '#/repo/acme/alpha?node=M01&track=now&state=merged,held,waiting,failed&done=1' });
   const g = exNodes(view(a)).find((x) => x.attrs['data-node'] === 'F01');
   const link = by(g, 'data-select', 'F01')[0];
   assert.ok(link, 'the node has a select link');
@@ -90,7 +90,7 @@ test('W04-AC-6 selecting a node in the explorer selects it in the table', async 
   const root = view(a);
   assert.deepEqual(selectedIn(root), { explorer: ['F01'], table: ['F01'] });
   assert.deepEqual(exNodes(root).map((x) => x.attrs['data-node']).sort(), ['F01', 'M01', 'M02', 'R01', 'Y01'], 'the filters are kept');
-  assert.equal(rows(root).length, 11, 'the table is not filtered');
+  assert.equal(rows(root).length, 5, 'the table shows the diagram\'s set');
 });
 
 const FILTER = '#/repo/acme/alpha?node=Y01&track=now&state=merged,held,waiting,pending,ready,pr-open,question,answered,waiting-pr,running';

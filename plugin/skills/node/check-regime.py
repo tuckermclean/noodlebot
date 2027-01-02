@@ -11,7 +11,10 @@ Checks:
   deps and the nodes that depend on this one;
 - the spec has the headings `## <h>` the repository's template names (graph.yaml
   `template: {headings: [...]}`; default Purpose, Tests, Gate, Risks);
-- the Gate's criteria are `**<ID>-AC-<n>**`, numbered from 1 without gaps, each with *Verify:*.
+- the Gate's criteria are `**<ID>-AC-<n>**`, numbered from 1 without gaps, each with *Verify:*;
+- the optional `groups` block: a list of `{system, subsystems: [{name, nodes: [ID, ...]}]}` with exactly
+  those keys, non-blank names (system names unique; subsystem names unique within their system), and
+  each ID a node of the graph, listed once.
 Prints one line per problem, then `PROBLEMS <n>`; exits 1 when n > 0. A repository may run its own
 checker on top of this one (its AGENTS.md says which).
 """
@@ -114,6 +117,66 @@ def top_fields(g, by, p):
                 p("adoption area %s: globs must be a non-empty list of globs" % nm)
 
 
+def groups_fields(g, by, p):
+    # the optional groups block: a list of {system, subsystems: [{name, nodes: [ID, ...]}]}. Each entry's shape
+    # and names are checked; an entry of another shape, or with a blank or repeated name, is reported and left
+    # out. The IDs listed anywhere in the block, a faulty entry's included, must each be a node and listed once
+    if "groups" not in g:
+        return
+    groups = g["groups"]
+    if not isinstance(groups, list):
+        p("groups: not a list")
+        return
+    systems = set()
+    for k, s in enumerate(groups):
+        if not (isinstance(s, dict) and set(s) == {"system", "subsystems"}):
+            p("groups: system entry %d is not a mapping with exactly system and subsystems" % (k + 1))
+            continue
+        nm = s["system"]
+        if not (isinstance(nm, str) and nm.strip()):
+            p("groups: system entry %d: system name %r is not a non-blank string" % (k + 1, nm))
+            continue
+        if nm in systems:
+            p("groups: system %r is repeated" % (nm,))
+            continue
+        systems.add(nm)
+        if not isinstance(s["subsystems"], list):
+            p("groups: system %r: subsystems is not a list" % (nm,))
+            continue
+        names = set()
+        for j, sub in enumerate(s["subsystems"]):
+            if not (isinstance(sub, dict) and set(sub) == {"name", "nodes"}):
+                p("groups: system %r: subsystem entry %d is not a mapping with exactly name and nodes" % (nm, j + 1))
+                continue
+            sn = sub["name"]
+            if not (isinstance(sn, str) and sn.strip()):
+                p("groups: system %r: subsystem entry %d: name %r is not a non-blank string" % (nm, j + 1, sn))
+                continue
+            if sn in names:
+                p("groups: system %r: subsystem %r is repeated" % (nm, sn))
+                continue
+            names.add(sn)
+            if not isinstance(sub["nodes"], list):
+                p("groups: system %r, subsystem %r: nodes is not a list" % (nm, sn))
+    placed = set()
+    for s in groups:
+        subs = s.get("subsystems") if isinstance(s, dict) else None
+        for sub in (subs if isinstance(subs, list) else []):
+            ids = sub.get("nodes") if isinstance(sub, dict) else None
+            if not isinstance(ids, list):
+                continue
+            where = "system %r, subsystem %r" % (s.get("system"), sub.get("name"))
+            for x in ids:
+                if not isinstance(x, str):
+                    p("groups: %s: node %r is not an ID string" % (where, x))
+                elif x not in by:
+                    p("groups: %r (%s) is not a node of the graph" % (x, where))
+                elif x in placed:
+                    p("groups: %r is listed twice (%s)" % (x, where))
+                else:
+                    placed.add(x)
+
+
 def main():
     root = sys.argv[sys.argv.index("--root") + 1] if "--root" in sys.argv else "."
     g = yaml.safe_load(open(os.path.join(root, "docs/graph.yaml")))
@@ -205,6 +268,7 @@ def main():
         if len(who) > 1:
             p("%s listed by %s" % (gl, " and ".join(who)))
     top_fields(g, by, p)
+    groups_fields(g, by, p)
     for line in problems:
         print(line)
     print("%d nodes, %d criteria" % (len(by), sum(len(re.findall(r"-AC-\d+\*\*", open(os.path.join(root, "nodes", "%s-%s.md" % (i, n.get("name")))).read()))

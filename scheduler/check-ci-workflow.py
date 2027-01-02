@@ -5,6 +5,7 @@
 # The expected env values are D08-AC-1's, with the budgets D15 set from the CI record in D15's PR.
 # Change them here (and in test.yml) when the CI budgets change.
 # D26: a job whose env sets TEST_SHARD must take it from a matrix that lists shards 1/n..n/n once each (check_shard).
+# D42: the env of a pull_request step must set TEST_TOTAL_ADVISORY to 1 (its total warns, not fails, there); push is not judged.
 import fnmatch
 import os
 import re
@@ -168,6 +169,7 @@ def check(wf):
                 want = dict(EXPECT)
                 if e == "pull_request":
                     want["TEST_BUDGET_ENFORCE"] = "1"
+                    want["TEST_TOTAL_ADVISORY"] = "1"
                 for k in sorted(set(want) | {"TEST_BUDGET_ENFORCE"}):
                     val = env.get(k)
                     sv = None if val is None else str(val)

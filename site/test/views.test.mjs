@@ -369,7 +369,7 @@ test('W03-AC-5 the activity view shows the triage issues with state and link, an
 test('W03-AC-5 the repository view shows every node with its state and details', async () => {
   const { views, data, ctx } = await setup();
   const repo = data.files['repo.acme.alpha.json'];
-  const html = views.renderRepo(data, { ...ctx, repo: 'acme/alpha' });
+  const html = views.renderRepo(data, { ...ctx, repo: 'acme/alpha', view: { done: true } });
   assert.deepEqual([...rows(html)].sort(), repo.nodes.map((n) => n.id).sort(), 'one row per node');
   const row = (id) => {
     const m = html.match(new RegExp(`<tr[^>]*data-node="${id}"[^>]*>([\\s\\S]*?)</tr>`));
@@ -403,7 +403,7 @@ test('W03-AC-5 the repository view sorts by every column, ascending and descendi
   for (const col of Object.keys(key)) assert.ok(new RegExp(`<th[^>]*data-sort="${col}"`).test(h0), `header of ${col} is sortable`);
   for (const col of Object.keys(key)) {
     for (const dir of ['asc', 'desc']) {
-      const html = views.renderRepo(data, { ...ctx, repo: 'acme/alpha', sort: col, dir });
+      const html = views.renderRepo(data, { ...ctx, repo: 'acme/alpha', sort: col, dir, view: { done: true } });
       const ids = rows(html);
       assert.equal(ids.length, repo.nodes.length, `${col} ${dir}: every node`);
       const ks = ids.map((id) => key[col](byId[id]));
@@ -434,7 +434,7 @@ test('W03-AC-5 the repository view shows the open PRs', async () => {
 test('W03-AC-5 every PR, issue and node link points at the GitHub URL of change 4', async () => {
   const { views, data, ctx } = await setup();
   const repo = data.files['repo.acme.alpha.json'];
-  const html = views.renderRepo(data, { ...ctx, repo: 'acme/alpha' });
+  const html = views.renderRepo(data, { ...ctx, repo: 'acme/alpha', view: { done: true } });
   const h = hrefs(html);
   for (const n of repo.nodes) {
     assert.ok(h.includes(`https://github.com/acme/alpha/blob/main/nodes/${n.id}-${n.name}.md`), `node ${n.id} links its spec`);
@@ -506,7 +506,7 @@ test('W03-AC-1 the repositories view lists each repository with a link to its ro
 
   test('A02-AC-4 the repository view shows the badges imported and pinned in the node table', async () => {
     const { views, d, ctx } = await withNodes(NODES());
-    const html = views.renderRepo(d, { ...ctx, repo: 'acme/alpha' });
+    const html = views.renderRepo(d, { ...ctx, repo: 'acme/alpha', view: { done: true } });
     for (const [id, s] of [['I1', 'imported'], ['P1', 'pinned']]) {
       const m = html.match(new RegExp(`<tr[^>]*data-node="${id}"[^>]*>([\\s\\S]*?)</tr>`));
       assert.ok(m, `a row for ${id}`);

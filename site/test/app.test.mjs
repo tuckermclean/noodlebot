@@ -106,7 +106,7 @@ test('W03-AC-1 every route renders through the page: #/, #/throttle, #/activity,
     assert.equal(typeof html, 'string');
     assert.ok(html.includes(`data-view="${view}"`), `${hash || '(empty)'} renders data-view="${view}"`);
   }
-  location.hash = '#/repo/acme/alpha';
+  location.hash = '#/repo/acme/alpha?done=1';
   assert.ok(text(a.render()).includes('merged-thing'), 'the repository route shows the repository from the data');
   location.hash = '#/repo/acme/unknown';
   assert.ok(a.render().length > 0, 'a repository not in the data still renders');

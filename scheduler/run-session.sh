@@ -312,6 +312,13 @@ print(g if g in ("tester", "implementer", "reviewer") else "")' "$dir/request.js
 		fi
 	fi
 fi
+# C07: keep each routed child launch's terminal evidence with its durable launch identity. Missing usage remains unknown;
+# this never changes the session result or the loop's route, budget or settlement decisions.
+if [ -e "$dir/request.json" ]; then
+	launch_status=ended; [ "$rc" = 0 ] || launch_status=failed
+	python3 -I "$here/role_runs.py" finish "$dir" --status "$launch_status" >/dev/null 2>&1 ||
+		echo "run-session.sh: the role launch evidence could not be recorded in $dir" >&2
+fi
 # The loop publishes only when it knows that the request will not restart.
 # A directly invoked runner has no loop to publish for it.
 if [ -e "$dir/request.json" ] && [ -z "$loop_handoff" ]; then
@@ -326,6 +333,7 @@ fi
 fq=
 if [ ! -e "$dir/request.json" ]; then
 	for f in "$wt"/out/*/*/role-runs.jsonl; do [ -f "$f" ] && fq=1 && break; done
+	[ -n "$fq" ] || for f in "$dir"/roles/*/request.json; do [ -f "$f" ] && fq=1 && break; done
 fi
 if [ -n "$fq" ]; then
 	timeout -k 1 "$ftmo" "${fill[@]}" "$wt" "$dir" --repo "${NOODLEBOT_FORGE_REPO:-}" </dev/null >/dev/null 2>&1

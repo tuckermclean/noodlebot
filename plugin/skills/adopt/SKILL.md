@@ -306,7 +306,7 @@ Read the owner's answers to the first PR's questions (the replies on the adoptio
   as triage's update mode (step 4) does: dispatch a new reviewer (the repository's reviewer role,
   `noodlebot:reviewer` when it names none) with the merge commit and its diffs against both parents; it checks
   that the resolution keeps the intent of both sides and that no node is owned twice or left unowned. Post its verdict on the PR as
-  `Resolution review (<verdict>)`, a comment, never an approval. With no role request command and the model policy file the run names, every
+  `Resolution review (<verdict>)`, a comment, never an approval. Its role request carries `--pr <N> --review resolution --label "pr-<N> resolution review <n>" --reviewed-work <merge sha>` along with the request ID and reviewer guard; its judged line names the request and the launch that produced it. With no role request command and the model policy file the run names, every
   resolution review, including the one more after `request_changes`, is dispatched with the `final_reviewer` pair as
   the dispatch's `model` and `effort` parameters, overriding the agent definition's frontmatter. With no role request command and without the file, the
   resolution review passes neither parameter and the agent definition's frontmatter is used. Under the role request command the run names, the resolution review is a role request at rung 1, waited on until it has a result, and a run of it that ends with no verdict is run again one rung up; after its last rung fails, one `difficult` request with the same agent and everything the earlier attempts were given, then the node skill's step 7 stop (here, the rule for a rejected re-review below). Nothing is pushed until it approves; on
