@@ -130,6 +130,14 @@ top-level object of `inference.json`: `{"input": n, "output": n}`, finite non-ne
 rate times `output / (input + output)`. Cache rates are not part of it. An offline, read-only command shows the token
 mix observed in recorded usage beside the configured one, so the owner can set it.
 
+The optional top-level object `subscription_ranking` of `inference.json` has two settings for the least-used order,
+each off when absent. With `shared_windows`, the admitted subscriptions are compared on the account-wide window kinds
+that every one of their pools with a reading reports. A reported window past its reset counts as unused, a window a
+pool does not report is left out of the comparison for all of them, and a pool with no reading ranks as unused. With
+`fewer_claims_on_tie`, subscriptions with exactly equal usage are ordered by fewer running and pending claims of their
+pools, then declaration order. Neither setting changes admission: every hold and limit applies to every reported
+window, compared or not.
+
 For a fixed binding, capacity unavailability waits on that target. For a ladder binding, selection
 is confined to the current rung. Among candidates admitted by capability, freshness, capacity and spend,
 the router prefers subscriptions with usable allowance, least used first, then metered targets by
