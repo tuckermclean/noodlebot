@@ -2543,6 +2543,7 @@ role_worktree_path() {
 # role_lock_path <canonical worktree>: sets role_lock, the tree's marker. No command substitution around it: it keeps the hash.
 role_lock_path() {
 	local key
+	declare -gA role_locks
 	role_lock=${role_locks[$1]:-}
 	[ -z "$role_lock" ] || return 0
 	key=$(printf '%s' "$1" | sha256sum) || return 1
@@ -2738,13 +2739,6 @@ for k, h in (v.items() if isinstance(v, dict) else []):
 role_serve() {
 	local q=$1 d=$2 u=$3 wt=$4 n role rung guard pol rr nm rc=0 ck=0 ckt name pool model effort l text ref billed
 	local -a pa=() ex=() rl=()
-	if role_lock_held "$q" "$wt"; then
-		case ${role_said[$q]:-} in
-		'another role request owns its worktree' | 'no model can take it'* | *'can never start' | 'the policy is unavailable'*) ;;   # a reason of the request's own stands while the tree is taken
-		*) role_wait "$q" "$(task_name "$d")" "${q##*/}" 'another role request owns its worktree' ;;
-		esac
-		return 1
-	fi
 	# S60: a first role session does not start on a branch that another request's snapshot names (a restart keeps its own snapshot)
 	if [ ! -e "$q/snapshot" ] && role_turns && ref=$(git -C "$wt" symbolic-ref -q HEAD 2>/dev/null) && role_branch_owner "$ref"; then
 		role_wait "$q" "$(task_name "$d")" "${q##*/}" 'another role request owns its branch'
@@ -2763,15 +2757,6 @@ print("\t".join(str(r[k]) for k in ("id", "role", "rung", "guard")))' "$q/reques
 	# it and cannot open a folder or a dangling link, so such an entry blocks nothing and launches nothing (the pick exits 2: the router's reason waits).
 	ck=0; ckt=$(timeout 10 python3 -I "$here/roles.py" check --role "$role" --rung "$rung" --policy "$pol" 2>/dev/null) || ck=$?
 	case $ck in 3 | 4) role_wait "$q" "$(task_name "$d")" "$n" "$ckt"; return 1 ;; esac
-	role_lock_acquire "$q" "$wt" || rc=$?
-	if [ "$rc" != 0 ]; then
-		if [ "$rc" = 2 ]; then
-			role_wait "$q" "$(task_name "$d")" "$n" "its worktree cannot be identified for exclusive access"
-		else
-			role_wait "$q" "$(task_name "$d")" "$n" "another role request owns its worktree"
-		fi
-		return 1
-	fi
 	[ -z "$cap_order" ] || [ "$implicit_codex" = 1 ] || pa=(--pools "$cap_order")
 	{ while read -r rr nm; do [ "$rr" = $((rung - 1)) ] && ex+=(--exclude-model "$nm"); done <"$q/refused"; } 2>/dev/null
 	while IFS= read -r nm; do [ -n "$nm" ] && ex+=(--exclude-model "$nm"); done < <(held_models)   # S33-AC-5: the models held by a refusal
@@ -2825,7 +2810,7 @@ if len(found) == 1 and all(found[0][k] == r[k] for k in ("pool", "model")) and f
 	# C07: a missing or non-executable run-session.sh, or a prompt too long for one argument, is never entered, so it is no start; the spawn below
 	# fails the same way, into session.stderr
 	if [ -f "$here/run-session.sh" ] && [ -x "$here/run-session.sh" ] && env true "$prompt" >/dev/null 2>&1; then
-		launch_note=$(python3 -I "$here/role_runs.py" launch "$q" --repo "$repo" --unit-kind "${u%%/*}" --unit-key "${u#*/}" 2>&1) ||
+		launch_note=$(python3 -I "$here/role_runs.py" launch "$q" --repo "${repo:-}" --unit-kind "${u%%/*}" --unit-key "${u#*/}" 2>&1) ||
 			say "${saw:+$saw; }$(task_name "$d"): role request $n: launch evidence could not be recorded${launch_note:+ ($launch_note)}"
 	fi
 	rm -f "$q/session.rc"
@@ -3043,7 +3028,7 @@ print(json.load(open(sys.argv[1]))["pool"])' "$q/route.json" 2>/dev/null)
 		*) cap_rc=1; note "${saw:+$saw; }$(task_name "$d"): role request $n: its capacity record, pool or session log cannot be read, its claim is settled at a later tick" ;;
 		esac
 	fi
-	[ "$cap_rc" = 0 ] || return 1   # handoff.json stays: the settlement is tried again
+	[ "$cap_rc" = 0 ] || return 0   # handoff.json stays: the settlement is tried again
 	rm -f "$q/handoff.json" "$q/stopping"
 	unset "role_pending[$q]"
 	if [ "$outcome" = stopped ]; then
@@ -3073,7 +3058,7 @@ role_evidence() {
 	for rf in "$d"/roles/*/request.json; do
 		[ -e "${rf%/request.json}/result.json" ] || [ ! -e "${rf%/request.json}/session.pid" ] || return 0
 	done
-	timeout -k 1 30 python3 -I "$here/role_runs.py" fill "$wt" "$d" --repo "$repo" </dev/null >/dev/null 2>&1 9>&- ||
+	timeout -k 1 30 python3 -I "$here/role_runs.py" fill "$wt" "$d" --repo "${repo:-}" </dev/null >/dev/null 2>&1 9>&- ||
 		say "${saw:+$saw; }$(task_name "$d"): the role request evidence could not be filled"
 }
 # role_end <request dir> <worktree>: the request's role session is gone (its session.pid names no live run-session.sh). A session that left no session.rc
@@ -3208,7 +3193,7 @@ role_stop() {
 # any unit state, until its result is written. A request with no route of a live unit is served (role_serve) unless the start hold stands (the
 # throttle, the disk hold) or the routed starts are off (route_on). A request that has a result and no handoff.json is done.
 role_tick() {
-	local rf q d id p live wt
+	local rf q d id p live wt rc text
 	local -a unfinished=()
 	local -A tree=() busy=()
 	# S60: a request with a result and no unfinished handoff is done, and is skipped before anything forks. Each role already
@@ -3244,6 +3229,20 @@ role_tick() {
 		[ "$route_on" = 1 ] && [ "$starthold" = 0 ] || continue
 		if [ -n "${busy[$wt]:-}" ] && [ ! -e "$q/snapshot" ]; then
 			role_wait "$q" "$(task_name "$d")" "${q##*/}" "another role request owns its worktree"
+			continue
+		fi
+		if role_lock_held "$q" "$wt"; then
+			case ${role_said[$q]:-} in
+			'another role request owns its worktree' | 'no model can take it'* | *'can never start' | 'the policy is unavailable'*) ;;   # a reason of the request's own stands while the tree is taken
+			*) role_wait "$q" "$(task_name "$d")" "${q##*/}" 'another role request owns its worktree' ;;
+			esac
+			continue
+		fi
+		rc=0; role_lock_acquire "$q" "$wt" || rc=$?
+		if [ "$rc" != 0 ]; then
+			text='another role request owns its worktree'
+			[ "$rc" != 2 ] || text='its worktree cannot be identified for exclusive access'
+			role_wait "$q" "$(task_name "$d")" "${q##*/}" "$text"
 			continue
 		fi
 		# A request that did not start and has no snapshot has not had its turn: it gives the tree up to the next one.
