@@ -756,6 +756,23 @@ def slice_figures(figures, row, runs, works):
         figures.add(last, "implementer", prod["model"], prod["pool"], "stopped." + label)
 
 
+def reviewed_launch(review, attempts):
+    """Match the verdict to work on this rung, allowing judgments appended after a tied review."""
+    expected = {"approve": "green", "request_changes": "review_rejected", "test_spec_conflict": "abandoned"}
+    candidates = [w["prod"] for w in attempts
+                  if w["prod"]["utc"] is not None and w["prod"]["utc"] <= review["utc"]]
+    # Prefer compatible outcomes, but keep the link when the only evidence disagrees.
+    compatible = [run for run in candidates if run["outcome"] in (expected[review["outcome"]], UNRECORDED)]
+    if compatible:
+        candidates = compatible
+    preceding = [run for run in candidates if when(run) < when(review)]
+    if preceding:
+        return max(preceding, key=when)
+    if len({run["difficult"] for run in candidates}) == 1:
+        return max(candidates, key=when)
+    return None
+
+
 def full_repo(objs, since, until):
     """One repository's day figures and coverage, from its owned rows. The whole history is linked first (a request's
     producing launch, a reviewer's reviewed attempt, a slice's runs); only then is each figure placed on its day."""
@@ -791,11 +808,8 @@ def full_repo(objs, since, until):
     for review in reviews:
         if review["utc"] is None:
             continue
-        # Compare producing launches, including file order for starts in the same second.
-        linked = [w["prod"] for w in attempts.get((slice_key(review["obj"]), review["attempt"]), [])
-                  if w["prod"]["utc"] is not None and when(w["prod"]) < when(review)]
-        if linked and len({run["difficult"] for run in linked}) == 1:
-            reviewed = max(linked, key=when)
+        reviewed = reviewed_launch(review, attempts.get((slice_key(review["obj"]), review["attempt"]), []))
+        if reviewed:
             model, pool = reviewed["model"], reviewed["pool"]
         else:
             model, pool = UNKNOWN, UNKNOWN
