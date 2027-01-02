@@ -95,6 +95,13 @@ attempt figures of each model from the role-run ledgers for a date range (the la
 pass rate, the fail rate by reason, the slices that reach attempt 4 or stop, the cost per completed slice and the
 reviewers' request-changes rate.
 
+`scheduler/attempt_stats.py --full [--json] [--repo <owner/name>] [--since YYYY-MM-DD] [--until YYYY-MM-DD]` prints the
+extended figures instead (version 2; `--json` gives the object of `daily()`, without it a table): per local day,
+repository, role, model and pool, the launches, retries, refusals, interrupted launches, missing verdicts, usage and cost,
+the judgments by attempt number (the difficult fallback apart), the reviews and the slices (on the day of their last
+run). `reviewed` gives the reviews by the reviewed attempt's model and pool, and `coverage` the last evidenced day and
+the undated, missing and conflicting evidence of each repository. Without `--full` the figures above do not change.
+
 ## Answering a question
 
 A session that needs a decision stops, and the loop posts the question as a comment on the unit's **home issue**. For
