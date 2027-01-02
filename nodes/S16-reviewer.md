@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | G12, S08, U05, U07 | S17 | L |
+| now | G12, S08, U05, U07 | S17, S75 | L |
 
 **Owns:** `scheduler/reviewer.py` (new: `candidates`, `prepare`, `draft`, `post`, the job folder, the regime checks and
 the frozen-line count it makes, the review JSON's schema, the review's body, the record), its tests `scheduler/reviewer.test.sh`, `scheduler/reviewer-draft.test.sh` and

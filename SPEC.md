@@ -112,7 +112,7 @@ object keys are unique. Names are stable identifiers. The file has one schema ve
 | Pool | Named admission boundary with concurrency and reservation settings. A subscription pool references one subscription and may set quota policy overrides. All targets drawing from the same subscription use its single pool. Metered pools may specify a spend cap. |
 | Target | Named tuple of harness, provider, exact provider model ID, exact effort and pool. Billing is either subscription or metered with decimal USD rates per million tokens for input, output and applicable cache buckets. A target's billing mode agrees with its pool's admission policy. |
 | Ladder | One ordered list of rungs, numbered consecutively from 1. Each rung contains a nonempty ordered list of distinct target names. A target may appear in several rungs. |
-| Role binding | Exactly one fixed target or one starting rung of that ladder, for orchestrator, pickup, triage, tester, implementer, slice reviewer, final reviewer and difficult. The eligible suffix supplies the ladder attempt budget. A fixed binding supplies one work attempt. |
+| Role binding | Exactly one fixed target or one starting rung of that ladder, for orchestrator, pickup, triage, tester, implementer, slice reviewer, final reviewer and difficult, and optionally answerer (without it no session answers a question). The eligible suffix supplies the ladder attempt budget. A fixed binding supplies one work attempt. |
 
 Every subscription, provider, pool and target reference must resolve. The selected adapter validates the
 specific endpoint, API format, model, effort and required headers and exposes the supported role and
