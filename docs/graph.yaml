@@ -22,6 +22,7 @@ groups:
   - system: Delivery
     subsystems:
       - {name: Session safety, nodes: [S60, S58, S64]}
+      - {name: Parallel planning, nodes: [S76, S77, S78]}
       - {name: Merge controls, nodes: [G15]}
       - {name: Test reliability, nodes: [D37, D38, D39, D43]}
       - {name: End-to-end trials, nodes: [S37, S43]}
@@ -218,3 +219,6 @@ nodes:
   - {id: S62, track: now, name: fixture-readiness, deps: [S52], summary: "The harness registry checks a job’s fixture requirements inside the actual session sandbox and records bounded readiness evidence for that setup"}
   - {id: S63, track: now, name: gate-routing, deps: [S62], summary: "The loop routes local gates by fixture readiness, accounts for bounded fallback across eligible runners and resumes waiting work when readiness changes"}
   - {id: S64, track: now, name: role-run-copy, deps: [S47], summary: "Guarded roles run tests and gates in a disposable copy of the exact candidate through one helper, the checkers and guard adapters write no bytecode, and the role instructions suppress bytecode and forbid deleting caches the role did not make, with the result check, rollback and limits unchanged"}
+  - {id: S76, track: now, name: spec-finalize, deps: [G01, G03, G05, A07], summary: "Spec drafts are finalized one at a time per repository by one command that checks them against fresh main, open spec PRs and other drafts, reserves their IDs durably and publishes only what it checked"}
+  - {id: S77, track: now, name: parallel-triage, deps: [S76, S07, G01, G03, A07, T09, T06], summary: "With SCHED_TRIAGE_MAX above 1, distinct issues are triaged at the same time on the ordinary pool selection, each with one owner, and a finished triage is not restarted from a stale label"}
+  - {id: S78, track: now, name: planning-status, deps: [S77], summary: "The status views show each planning unit as drafting, waiting or finalizing, with its pool and wait reason"}
