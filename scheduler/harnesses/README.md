@@ -161,36 +161,7 @@ The audit separates these execution paths:
 - **Internal scratch copies:** `scheduler/status-t06.test.sh`, `scheduler/reviewer-checks.test.sh`, `scheduler/api-s08.test.sh`, and `scheduler/models-s47.test.sh` left their input checkouts bytecode-free in the audit. Their relevant commands use a separate scratch copy or explicit suppression. These are clean controls, not evidence that the inline-import cases are safe.
 - **Adjacent plugin checkers:** the separately audited `plugin/skills/node/check-coverage.test.sh` and `check-regime.test.sh` passed but wrote `owns.py` and `check-spec-diff.py` caches under `plugin/skills/node/` in their input checkouts. These are adjacent deployed checker paths, distinct from scheduler entry points.
 
-At audit revision `9447c4a`, 16 existing script commands ran one at a time, each in a fresh detached local clone. All 16 shell tests exited 0; 12 left ignored bytecode in their own input checkout (the nine scheduler import tests, `scheduler/loop-g04-args.test.sh`, and the two adjacent plugin checker tests listed above), while the four internal-copy controls stayed clean. To repeat a frozen test without writing into the guarded checkout, use a full local Git clone so checks can inspect history, check out the committed revision, and run that exact script from the clone. For example:
-
-```sh
-set -eu
-source=$PWD
-rev=$(git rev-parse HEAD)
-scratch=$(mktemp -d) && [ -d "$scratch" ] || exit 1
-trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch/bin" "$scratch/home" "$scratch/tmp"
-for tool in gh claude curl wget ssh; do
-  printf '#!/bin/sh\nexit 99\n' >"$scratch/bin/$tool"
-  chmod +x "$scratch/bin/$tool"
-done
-test_path=scheduler/harness.test.sh
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
-git -c core.hooksPath=/dev/null clone --no-local --no-checkout "$source" "$scratch/repo"
-git -C "$scratch/repo" -c core.hooksPath=/dev/null checkout --detach "$rev"
-find "$scratch/repo" -path "$scratch/repo/.git" -prune -o \( -name __pycache__ -o -name '*.pyc' \) -print >"$scratch/before"
-test ! -s "$scratch/before"
-(
-  cd "$scratch/repo"
-  env -i PATH="$scratch/bin:/usr/bin:/bin" HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home" TMPDIR="$scratch/tmp" TZ=UTC \
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 \
-    sh "$test_path"
-  find . -path './.git' -prune -o \( -name __pycache__ -o -name '*.pyc' \) -print
-  git status --short --ignored --untracked-files=all
-)
-```
-
-Run one command per fresh clone, replacing the example path with an affected script from the audit. The test's fakes take precedence; the fallback PATH blocks live clients, and Git is restricted to local file transport. Inspect the listed bytecode and ignored status inside the disposable clone, then discard that clone. The enclosing guarded checkout is not used as a test input.
+At audit revision `9447c4a`, 16 existing script commands ran one at a time, each in a fresh detached local clone. All 16 shell tests exited 0; 12 left ignored bytecode in their own input checkout (the nine scheduler import tests, `scheduler/loop-g04-args.test.sh`, and the two adjacent plugin checker tests listed above), while the four internal-copy controls stayed clean. For node role verification, run a frozen command in a disposable candidate copy with the helper at `plugin/skills/node/run-in-copy.py`: from a folder of the worktree, use `python3 -I -B <absolute helper path> -- <command> [args]`. Run each command separately, inspect its output and status, and repeat from copies with and without the cache when the audit requires both states. The helper preserves the source worktree and removes its own scratch copy after the command.
 
 ### Codex role sessions
 
