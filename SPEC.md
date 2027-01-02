@@ -15,8 +15,13 @@ way.
    changes on a PR, and only for the exact head it reviewed. A node PR is merged by the forge's own
    auto-merge, under the branch protection the owner sets, once the auto-gate holds at its head (the
    reviewer App's approval at that head is one of its points); the loop only turns auto-merge on. Spec
-   and adoption PRs, and approvals of frozen-test changes, stay the owner's alone. Every result reaches
-   the owner as a PR, a comment or a question.
+   and adoption PRs stay the owner's alone. Only the owner may change approval rules or authorize
+   weaker or removed checks. For frozen tests the owner may delegate approval to an independent
+   answerer under a written owner-approved rule. It must inspect the exact diff, show why each
+   assertion is preserved or strengthened and cite the rule on the home issue. Bind approval to
+   the unit, base and exact frozen diff. A changed base or diff, owner override or revoked rule
+   invalidates it. Uncertainty goes to the owner. Until enforcement is in place only the owner
+   can approve. Every result reaches the owner as a PR, a comment or a question.
 2. **Not precious.** Every piece can be thrown away and rebuilt from Git and GitHub: a closed status
    issue is replaced, a lost worktree recreated, a restarted loop takes over running sessions. A failing
    part logs its failure and the rest carries on.
@@ -81,7 +86,8 @@ way.
   session with no forge credential writes a JSON review that `scheduler/reviewer.py draft` checks (the verdict
   follows the findings), and the loop posts it as one review at that head through a forge profile that allows only
   reviews and the reviewer's own threads. Its `request_changes` at a PR's current head is feedback like the owner's.
-  It never approves a frozen-test change the owner has not approved, nor a change that needs the owner's decision.
+  It verifies current owner approval or valid delegated evidence under §1.1 for every frozen-test
+  change, and leaves any unresolved owner decision for the owner.
 - **Backends.** The forge interface (`scheduler/forge.py`, node G04) and the harness interface
   (`scheduler/harness.py`, node S08) are core's only way to the code forge and the agent harness; what
   only makes sense for one backend (the GitHub App token script, gist publishing and the Pages
