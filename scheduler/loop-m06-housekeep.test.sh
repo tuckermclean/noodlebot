@@ -19,6 +19,7 @@ m6=$(cd "$tmp" && pwd -P)/M06 && mkdir -p "$m6/c" "$m6/nb/scheduler" "$m6/nb/plu
 for f in "$src"/*; do case $f in *.test.sh) ;; *) [ -f "$f" ] && cp "$f" "$m6/nb/scheduler/" ;; esac; done
 for d in harnesses forges; do [ -d "$src/$d" ] && cp -R "$src/$d" "$m6/nb/scheduler/"; done
 printf '#!/usr/bin/env python3\nprint("open: test opens")\n' >"$m6/nb/scheduler/usage.py"
+mkdir "$m6/proc" && sed -i 's|default="/proc"|default="'"$m6"'/proc"|' "$m6/nb/scheduler/disk.py" || exit 1
 # K2's scheduler has no disk.py; K3's has a disk.py that prints one line to stderr and exits 1 for every subcommand.
 mkdir -p "$m6/nb2" "$m6/nb3" && cp -R "$m6/nb/scheduler" "$m6/nb2/scheduler" && cp -R "$m6/nb/scheduler" "$m6/nb3/scheduler" &&
 	rm -f "$m6/nb2/scheduler/disk.py" || exit 1

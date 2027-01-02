@@ -75,8 +75,8 @@ TESTS = \
 	scheduler/models-s23-echo.test.sh \
 	scheduler/models-s26.test.sh \
 	scheduler/models-s31.test.sh \
-	scheduler/models-s47.test.sh \
-	scheduler/router.test.sh \
+	scheduler/loop-s20.test.sh \
+	plugin/skills/node/skill-g10.test.sh \
 	scheduler/router-s32.test.sh \
 	scheduler/loop-s23-refuse.test.sh \
 	scheduler/makefile-s23.test.sh \
@@ -85,10 +85,10 @@ TESTS = \
 	scheduler/loop-s17-fail.test.sh \
 	scheduler/review-u08.test.sh \
 	scheduler/turn-s17.test.sh \
-	scheduler/loop-s20.test.sh \
+	scheduler/models-s47.test.sh \
 	scheduler/loop-s20-queue.test.sh \
 	scheduler/loop-s20-pickup.test.sh \
-	scheduler/loop-s20-bootstrap.test.sh \
+	plugin/skills/node/skill-d27.test.sh \
 	scheduler/loop-s41.test.sh \
 	scheduler/report-s20.test.sh \
 	scheduler/report-m06.test.sh \
@@ -185,14 +185,14 @@ TESTS = \
 	scheduler/loop.test.sh \
 	scheduler/loop-s07-kinds.test.sh \
 	scheduler/loop-s07-units.test.sh \
-	scheduler/loop-s07-resume.test.sh \
+	scheduler/loop-s08-ramp.test.sh \
 	scheduler/loop-s07-resume2.test.sh \
 	scheduler/loop-s07-starve.test.sh \
 	scheduler/loop-s07-same.test.sh \
 	scheduler/loop-s07-caps.test.sh \
 	scheduler/loop-s08.test.sh \
 	scheduler/loop-s08-caps.test.sh \
-	scheduler/loop-s08-ramp.test.sh \
+	scheduler/loop-s07-resume.test.sh \
 	scheduler/loop-s09.test.sh \
 	scheduler/loop-s09-off.test.sh \
 	scheduler/loop-s09-budget.test.sh \
@@ -391,10 +391,10 @@ TESTS = \
 	plugin/skills/node/skill-g07.test.sh \
 	plugin/skills/node/skill-u05.test.sh \
 	plugin/skills/node/skill-a10.test.sh \
-	plugin/skills/node/skill-d27.test.sh \
+	scheduler/loop-s20-bootstrap.test.sh \
 	plugin/skills/triage/skill-g17.test.sh \
 	plugin/skills/node/skill-g08.test.sh \
-	plugin/skills/node/skill-g10.test.sh \
+	scheduler/router.test.sh \
 	plugin/skills/node/bounded-tests.test.sh \
 	plugin/skills/node/check-spec-diff.test.sh \
 	scheduler/site.test.sh \

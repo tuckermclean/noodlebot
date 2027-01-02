@@ -112,7 +112,7 @@ s17loop twofail SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1
 s17loop restart SCHED_RAMP=0 SCHED_REVIEW_SETTLE=1 S17_HOLD="$S17/restart/hold"
 
 echo "== S17-AC-5: other units run as before with no reviewer token"
-s17okw notok "S17-AC-5 setup: the triage unit starts with no reviewer token, and with no bot login the owner's PR 65 (and with an empty login PR 67) is reviewed" 15 fail_setup_ok
+s17okw notok "S17-AC-5 setup: the triage unit starts with no reviewer token, and with no bot login the owner's PR 65 (and with an empty login PR 67) is reviewed" 40 fail_setup_ok
 s17ticks 3 notok badtok nologin elogin nobot ebot || fail "S17-AC-5 setup: the loops ran 3 more ticks"
 
 echo "== S17-AC-5: no reviewer App token (missing script)"

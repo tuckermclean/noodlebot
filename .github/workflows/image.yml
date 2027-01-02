@@ -3,6 +3,7 @@
 # (the user, the tools, the copy of noodlebot, make test inside it), smoke-start it with container/compose.yaml
 # (loops.sh status, nested podman, a commit kept across a stop and a start) and validate container/k8s/ against the
 # Kubernetes schema. Only a push to main then pushes ghcr.io/<owner>/<name>, from the push job, with GITHUB_TOKEN.
+# A comment-only change here lets a non-container PR request these image checks.
 name: image
 on:
   pull_request:

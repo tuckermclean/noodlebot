@@ -4,7 +4,7 @@
 |---|---|---|---|
 | now | D35 | none | M |
 
-**Owns:** the test files of Change 1 and any later file that fails the same way, their directly implicated fixtures and helpers, scheduler paths the diagnosis shows defective, and a comment in `.github/workflows/image.yml` that makes the image job run on the node's PR.
+**Owns:** the order of TESTS in Makefile, the test files of Change 1 and any later file that fails the same way, their directly implicated fixtures and helpers, scheduler paths the diagnosis shows defective, and a comment in `.github/workflows/image.yml` that makes the image job run on the node's PR.
 **Resolves:** #451
 
 ## Purpose

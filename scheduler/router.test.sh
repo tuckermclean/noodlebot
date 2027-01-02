@@ -156,7 +156,23 @@ newroot() {
 cap_() { NOODLEBOT_DATA=$root HOME=$home SCHED_START_GAP=60 python3 $PYOPT "$src/capacity.py" --now "$T" "$@" >/dev/null 2>&1; }
 # led pool:five:seven ...: a record with the pools' windows (refreshed by capacity.py, the readings put in).
 led() {
-	for _s in "$@"; do cap_ refresh --profile "${_s%%:*}" || return 1; done
+	# Only pristine subscription records are reusable. windows sets all times at this case's T.
+	_record=$w/refresh
+	for _s in "$@"; do
+		case ${_s%%:*} in
+			sa|sb|sd|sfake|smax) _record=$_record-${_s%%:*} ;;
+			*) _record=; break ;;
+		esac
+	done
+	if [ -f "$cap" ] || [ -z "$_record" ]; then
+		for _s in "$@"; do cap_ refresh --profile "${_s%%:*}" || return 1; done
+	elif [ -f "$_record" ]; then
+		cp "$_record" "$cap" || exit 1
+		: >"$root/state/capacities.initialized" && (umask go-w && : >"$root/state/capacities.lock") || exit 1
+	else
+		for _s in "$@"; do cap_ refresh --profile "${_s%%:*}" || return 1; done
+		cp "$cap" "$_record" || exit 1
+	fi
 	j windows "$cap" "$T" "$@" >/dev/null
 }
 # why_: capacity.py's own refusal of the pool, the text after "none: " ("" when the pool is selected).
@@ -166,7 +182,21 @@ why_() {
 }
 # catalog <name:pool:tier:efforts:cost>... into $cat; policy <lo> <hi> <effort> into $pol.
 catalog() { cat=$w/cat$n.json; j mkcat "$cat" "$@"; }
-policy() { pol=$w/pol$n.json; j mkpol "$pol" "$@"; }
+policy() {
+	pol=$w/pol$n.json
+	[ "$#" -eq 3 ] || { j mkpol "$pol" "$@"; return; }
+	case "$*" in
+		"3 3 medium"|"2 4 medium"|"3 4 high") ;;
+		*) j mkpol "$pol" "$@"; return ;;
+	esac
+	_template=$w/policy-$1-$2-$3
+	if [ ! -f "$_template" ]; then
+		j mkpol "$pol" "$@" || return 1
+		cp "$pol" "$_template" || exit 1
+	else
+		cp "$_template" "$pol" || exit 1
+	fi
+}
 XE=
 # rp <router.py pick arguments...>: router.py with HOME and the data root; the standard output in $tmp/out, the standard error
 # in $tmp/err and the status in $rc; 127 when scheduler/router.py does not exist. The role is tester, the rung 0 and the unit
