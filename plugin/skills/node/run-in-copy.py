@@ -11,11 +11,12 @@ and the tree of the copied working files. The scratch folder under TMPDIR is rem
 termination; a folder that cannot be removed is named on stderr.
 
 It refuses, exiting 125 with a `run-in-copy: error:` line and running nothing, when there is no command, the folder is
-not in a worktree, an argument names a path in the worktree or in its git folder, or the scratch folder or the copy
-cannot be made.
+not in a worktree, an argument names a path in the worktree or in its git folder, alone or inside a longer text such as
+a shell string or a path list, or the scratch folder or the copy cannot be made.
 """
 import errno
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -144,6 +145,26 @@ def check_argument(arg, folder, protected):
             raise Refused(f"argument {arg!r} names a path in the source worktree or its git folder")
 
 
+def caller_top(source, top):
+    """The worktree's top as the caller's shell names it, which differs from top when a link leads there."""
+    seen = os.environ.get("PWD", "")
+    if not os.path.isabs(seen) or os.path.realpath(seen) != os.path.realpath(source):
+        return top
+    while seen != top and inside(os.path.realpath(os.path.dirname(seen)), top):
+        seen = os.path.dirname(seen)
+    return seen
+
+
+def check_text(arg, roots):
+    """Refuse a source path anywhere in the argument: in a shell string, a path list or a value. It must start where a
+    path can (not inside another path, but right after a short option) and end where its name does, so that a sibling
+    such as <root>-other is allowed."""
+    for root in roots:
+        name = re.escape(root).replace(os.sep, os.sep + "+")
+        if re.search(r"(?:^|[^\w.~}/-])(?:-\w+)?" + name + r"(?![\w.@+~-])", arg):
+            raise Refused(f"argument {arg!r} names a path in the source worktree or its git folder")
+
+
 def copy_filters(top, copy, env, common):
     """Keep repository filters in config order. Git already inherits system and global filters."""
     settings = _git(top, env, ("config", "-z", "--show-scope", "--get-regexp", r"^filter\."))
@@ -201,15 +222,18 @@ def make_copy(source, top, env, common, copy):
     index = text(git(source, env, "rev-parse", "--path-format=absolute", "--git-path", "index"))
     os.mkdir(copy)
     git(copy, env, "init", "-q")
-    # HEAD names no branch until it is set below, so the fetch may write every branch of the source.
+    # HEAD names no branch until it is set below, so the fetch may write every branch of the source. A shallow source
+    # passes its boundary on; without --update-shallow git would skip the refs that reach it.
     git(copy, env, "symbolic-ref", "HEAD", "refs/run-in-copy/unborn")
-    git(copy, env, "fetch", "-q", "--no-tags", top, "+refs/*:refs/*", head)
+    git(copy, env, "fetch", "-q", "--no-tags", "--update-shallow", top, "+refs/*:refs/*", head)
     if ref:
         git(copy, env, "symbolic-ref", "HEAD", ref)
         label = ref.removeprefix("refs/heads/")
     else:
         git(copy, env, "update-ref", "--no-deref", "HEAD", head)
         label = "a detached HEAD"
+    if text(git(copy, env, "rev-parse", "--verify", "HEAD^{commit}")) != head:
+        raise Refused("the copy's HEAD is not the worktree's")
     copy_settings(top, copy, env)
     copy_index = os.path.join(copy, ".git", "index")
     if os.path.isfile(index):
@@ -324,6 +348,8 @@ def main(argv):
         common = os.path.realpath(text(git(source, env, "rev-parse", "--path-format=absolute", "--git-common-dir")))
         prefix = text(git(source, env, "rev-parse", "--show-prefix"))
         protected = (top, common)
+        for arg in command:
+            check_text(arg, {*protected, caller_top(source, top)})
         base = os.environ.get("TMPDIR") or tempfile.gettempdir()
         try:
             scratch = os.path.realpath(tempfile.mkdtemp(prefix="run-in-copy.", dir=base))
