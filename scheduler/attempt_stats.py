@@ -14,6 +14,14 @@ minus 6 to today). Without --json the output is a table; with --json, the object
 that exists but cannot be read is skipped and named in skipped.ledgers. Malformed lines, undated runs and unlabeled rows
 with ambiguous ownership are counted in skipped.lines. A bad date, an unknown repository or a range that ends before
 it starts exits 2 with one line on stderr. Standard library only.
+
+  attempt_stats.py --full [--repo <owner/name>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
+
+--full (C09) gives the extended figures instead: daily()'s version-2 object with --json, else a text table. Each local
+day, repository, role, model and pool carries its launches, retries, refusals, interrupted launches, missing verdicts,
+usage and costs, and its judgments by attempt number (the difficult fallback apart), its reviews, and its slices on the
+day of their last run. "reviewed" gives the reviews by the reviewed attempt's model and pool. Totals and coverage
+complete it. The whole history is linked before the range filters; undated runs are only counted in coverage.
 """
 import argparse
 import datetime
@@ -38,6 +46,13 @@ JUDGED_OUTCOMES = {
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z")
 REPO = re.compile(r"[^/\s]+/[^/\s]+")  # The owner/name format accepted by role_runs.py.
+FULL_VERSION = 2
+LOGICAL_ROLES = ("tester", "implementer", "reviewer")
+FALLBACK_ROLES = {"difficult": "implementer", "slice_reviewer": "reviewer", "final_reviewer": "reviewer"}
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+TURNED_AWAY = ("refused", "limit", "error")  # A launch that never ran: it used no attempt.
+INTERRUPTED = ("cancelled", "violation")
+MIN_UTC = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
 
 
 def day(value):
@@ -168,7 +183,7 @@ def read_snapshot(path, entries, snapshots):
         return opened, after_entries, raw
 
 
-def open_ledgers(paths_by_repo, selected):
+def open_ledgers(paths_by_repo, selected, full=False):
     """Read selected snapshots with one descriptor at a time; stat other ledgers."""
     by_path = {}
     for repo, path in paths_by_repo.items():
@@ -193,7 +208,7 @@ def open_ledgers(paths_by_repo, selected):
                 continue
             opened, entries, raw = snapshot
             if raw is not None:
-                snapshots[opened] = parse_ledger(raw.split(b"\n"))
+                snapshots[opened] = parse_ledger(raw.split(b"\n"), full)
         owners.setdefault(opened, set()).update(aliases)
         for entry in entries:
             by_entry.setdefault(entry, []).append((opened, path))
@@ -269,9 +284,39 @@ def valid_record(obj):
             and positive_integer(obj.get("slice")) and positive_integer(obj.get("attempt")))
 
 
-def parse_ledger(lines):
+def full_role(obj):
+    """A run's logical role (tester, implementer or reviewer) from its logical_role or guard, else from its role: a
+    difficult fallback is an implementer, a slice or final reviewer a reviewer. None when the row names none."""
+    for key in ("logical_role", "guard", "role"):
+        if obj.get(key) in LOGICAL_ROLES:
+            return obj[key]
+    role = obj.get("role")
+    return FALLBACK_ROLES.get(role) if isinstance(role, str) else None
+
+
+def valid_full(obj):
+    """Accept launch evidence independently of the fields needed for a judgment."""
+    if obj.get("kind") != "run":
+        return valid_record(obj)
+    if "request_id" in obj or "launch_id" in obj:
+        return bool(obj.get("launch_id"))
+    if isinstance(obj.get("dispatch"), str) and obj["dispatch"]:
+        return True
+    role = full_role(obj)
+    return valid_record(dict(obj, role=role) if role is not None else obj)
+
+
+def judged(run):
+    """Only a role verdict or an abandoned work handoff is a judgment."""
+    role, outcome = run["role"], run["outcome"]
+    return (outcome in JUDGED_OUTCOMES.get(role, ())
+            or (role in ("tester", "implementer") and outcome == "abandoned"))
+
+
+def parse_ledger(lines, full=False):
     """Pair each valid producer record with its canonical label, if any. Malformed records count once.
-    Undated runs remain for slice and reviewer attribution even though their date is counted as skipped."""
+    Undated runs remain for slice and reviewer attribution even though their date is counted as skipped. full
+    validates with valid_full, for the --full figures."""
     items, skipped = [], 0
     for raw in lines:
         try:
@@ -286,7 +331,7 @@ def parse_ledger(lines):
             obj = json.loads(text)
         except (ValueError, RecursionError):
             obj = None
-        if not isinstance(obj, dict) or not valid_record(obj):
+        if not isinstance(obj, dict) or not (valid_full(obj) if full else valid_record(obj)):
             skipped += 1
             continue
         label = obj.get("repo")
@@ -312,6 +357,11 @@ def parse_ledger(lines):
 def model_of(obj):
     model = obj.get("model")
     return model if isinstance(model, str) and model else UNKNOWN
+
+
+def pool_of(obj):
+    pool = obj.get("pool")
+    return pool if isinstance(pool, str) and pool else UNKNOWN
 
 
 def outcome_of(obj):
@@ -515,14 +565,8 @@ def group_row(key, f):
     return row
 
 
-def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
-    """The version-1 object of the figures of the repositories' ledgers under root, for the runs and slices in the range
-    since..until (YYYY-MM-DD or dates, both ends included). state_dirs can override a repository's state directory;
-    ownership is checked against the selected repositories and, by default, all listed repositories."""
-    since, until = day(since), day(until)
-    repos = list(dict.fromkeys(canonical_repo(repo) for repo in repos))
-    if ownership_repos is None:
-        ownership_repos = repo_list(os.path.expanduser("~"))
+def ledger_files(root, repos, ownership_repos, state_dirs):
+    """The ledger path of each repository the figures read: the selected ones and every listed one, for ownership."""
     population = dict.fromkeys(repos)
     population.update(dict.fromkeys(canonical_repo(repo) for repo in ownership_repos))
 
@@ -533,7 +577,18 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
                     return os.path.join(path, "role-runs.jsonl")
         return ledger_path(root, repo)
 
-    paths_by_repo = {repo: path_for(repo) for repo in population}
+    return {repo: path_for(repo) for repo in population}
+
+
+def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
+    """The version-1 object of the figures of the repositories' ledgers under root, for the runs and slices in the range
+    since..until (YYYY-MM-DD or dates, both ends included). state_dirs can override a repository's state directory;
+    ownership is checked against the selected repositories and, by default, all listed repositories."""
+    since, until = day(since), day(until)
+    repos = list(dict.fromkeys(canonical_repo(repo) for repo in repos))
+    if ownership_repos is None:
+        ownership_repos = repo_list(os.path.expanduser("~"))
+    paths_by_repo = ledger_files(root, repos, ownership_repos, state_dirs)
     selected = set(repos)
     groups, lines = {}, 0
     snapshots, owners, unreadable = open_ledgers(paths_by_repo, selected)
@@ -552,6 +607,319 @@ def stats(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
         "groups": [group_row(key, groups[key]) for key in sorted(groups)],
         "skipped": {"ledgers": [repo for repo in repos if repo in unreadable], "lines": lines},
     }
+
+
+class DayFigures:
+    """One repository's figures of the range, placed on local days: counts keyed by (day, role, model, pool), and the
+    reviewed figures keyed by (day, model, pool) as [reviews, request changes]. A figure outside the range is
+    dropped."""
+
+    def __init__(self, since, until):
+        self.since, self.until = since, until
+        self.counts, self.reviewed = {}, {}
+
+    def add(self, on, role, model, pool, name, value=1):
+        if on is not None and self.since <= on <= self.until:
+            cell = self.counts.setdefault((on, role, model, pool), {})
+            cell[name] = cell.get(name, 0) + value
+
+    def run(self, launch, name, value=1):
+        """A count on a run's own day, role, model and pool."""
+        self.add(launch["date"], launch["role"], launch["model"], launch["pool"], name, value)
+
+    def review(self, on, model, pool, request_changes):
+        if on is not None and self.since <= on <= self.until:
+            cell = self.reviewed.setdefault((on, model, pool), [0, 0])
+            cell[0] += 1
+            cell[1] += 1 if request_changes else 0
+
+
+def run_key(obj, index):
+    """A run's identity: its routed launch, else its historical dispatch. A row with neither is a line of its own."""
+    if obj.get("request_id") is not None or obj.get("launch_id") is not None:
+        parts = ["routed", obj.get("parent_session"), obj.get("unit_kind"), obj.get("unit_key"), obj.get("request_id"),
+                 obj.get("launch_id")]
+    elif isinstance(obj.get("dispatch"), str) and obj["dispatch"]:
+        parts = ["dispatch", obj.get("session"), obj["dispatch"]]
+    else:
+        parts = ["line", index]
+    return json.dumps(parts)
+
+
+def request_of(obj, key):
+    """The request a run is a launch of: the routed request it names, else the run itself."""
+    if obj.get("request_id") is not None:
+        return json.dumps(["request", obj.get("parent_session"), obj.get("unit_kind"), obj.get("unit_key"),
+                           obj["request_id"]])
+    return key
+
+
+def when(item):
+    """The order of runs and works: undated first, then by instant, then by file order."""
+    return (item["utc"] is not None, item["utc"] or MIN_UTC, item["index"])
+
+
+def ladder_label(item):
+    """An implementer attempt's key: its recorded number, or difficult for the fallback."""
+    if item["difficult"]:
+        return "difficult"
+    return str(item["attempt"]) if item["attempt"] is not None else UNKNOWN
+
+
+def launches(objs):
+    """One repository's runs, each proven identity once (its first copy). A later copy with another outcome marks the
+    identity as conflicting."""
+    out, seen = [], {}
+    for index, obj in enumerate(objs):
+        if obj.get("kind") != "run":
+            continue
+        key = run_key(obj, index)
+        if key in seen:
+            seen[key]["conflict"] = seen[key]["conflict"] or outcome_of(obj) != seen[key]["outcome"]
+            continue
+        seen[key] = {"index": index, "obj": obj, "key": key, "conflict": False, "utc": obj["_utc"],
+                     "date": obj["_date"], "role": full_role(obj) or UNKNOWN, "model": model_of(obj), "pool": pool_of(obj),
+                     "outcome": outcome_of(obj), "status": obj.get("status"), "attempt": attempt_of(obj),
+                     "difficult": obj.get("role") == "difficult", "request": request_of(obj, key)}
+        out.append(seen[key])
+    return out
+
+
+def deciding(group):
+    """A request's producing launch: its last verdict, else its last ended launch, else its last launch that ran, else
+    its last launch."""
+    for candidates in ([r for r in group if judged(r)],
+                       [r for r in group if r["status"] == "ended"],
+                       [r for r in group if r["status"] not in TURNED_AWAY], group):
+        if candidates:
+            return max(candidates, key=when)
+
+
+def count_launch(figures, launch, retry):
+    """One launch on its start day: the launch, a retry, a refusal or an interruption, its tokens and its cost."""
+    obj = launch["obj"]
+    figures.run(launch, "launches")
+    if retry:
+        figures.run(launch, "retries")
+    if launch["status"] == "refused":
+        figures.run(launch, "refusals")
+    if launch["status"] == "cancelled":
+        figures.run(launch, "interrupted")
+    tokens = [obj.get(name) for name in TOKEN_FIELDS]
+    for name, value in zip(TOKEN_FIELDS, tokens):
+        if type(value) is int and value >= 0:
+            figures.run(launch, name, value)
+    if not all(type(value) is int and value >= 0 for value in tokens):
+        figures.run(launch, "usage_unknown")
+    billing = obj.get("billing")
+    basis = billing.get("basis") if isinstance(billing, dict) else None
+    cost = known_cost(obj.get("cost_usd"))
+    if basis == "subscription":
+        figures.run(launch, "cost.subscription")
+    elif basis == "metered" and cost is not None:
+        figures.run(launch, "cost.metered_usd", cost)
+    elif billing is None and cost is not None:
+        figures.run(launch, "cost.historical_usd", cost)
+    else:
+        figures.run(launch, "cost.unknown")
+
+
+def slice_figures(figures, row, runs, works):
+    """A completed slice's figures, on the day of its last run over the whole history. Model and pool are those of its
+    first implementer attempt (C04's attribution), an interrupted one only when no other ran. Each attempt reached is
+    counted once; a stopped slice stops on its last attempt, or on the difficult fallback when that ran."""
+    if not runs:
+        return
+    last = max(runs, key=when)["date"]
+    ordinary = [w for w in works if not w["difficult"]]
+    first = min(works, default=None, key=lambda w: (w["prod"]["status"] in INTERRUPTED, w["difficult"],
+                                                    0 if w["difficult"] else w["attempt"], w["index"]))
+    model, pool = (first["prod"]["model"], first["prod"]["pool"]) if first else (UNKNOWN, UNKNOWN)
+    outcome = outcome_of(row)
+    figures.add(last, "implementer", model, pool, "slice." + outcome)
+    if outcome == "passed":
+        cost = known_cost(row.get("cost_usd"))
+        if cost is None:
+            figures.add(last, "implementer", model, pool, "slice.cost_unknown")
+        else:
+            figures.add(last, "implementer", model, pool, "slice.cost_known")
+            figures.add(last, "implementer", model, pool, "slice.cost_usd", cost)
+    latest = {}
+    for work in sorted(works, key=when):
+        latest[ladder_label(work)] = work["prod"]
+    for label, prod in latest.items():
+        figures.add(last, "implementer", prod["model"], prod["pool"], "reached." + label)
+    if outcome == "stopped" and works:
+        if "difficult" in latest:
+            label, prod = "difficult", latest["difficult"]
+        else:
+            final = max(ordinary, key=when)
+            label, prod = ladder_label(final), final["prod"]
+        figures.add(last, "implementer", prod["model"], prod["pool"], "stopped." + label)
+
+
+def reviewed_launch(review, attempts):
+    """Match the verdict to work on this rung, allowing judgments appended after a tied review."""
+    expected = {"approve": "green", "request_changes": "review_rejected", "test_spec_conflict": "abandoned"}
+    candidates = [w["prod"] for w in attempts
+                  if w["prod"]["utc"] is not None and w["prod"]["utc"] <= review["utc"]]
+    # Prefer compatible outcomes, but keep the link when the only evidence disagrees.
+    compatible = [run for run in candidates if run["outcome"] in (expected[review["outcome"]], UNRECORDED)]
+    if compatible:
+        candidates = compatible
+    preceding = [run for run in candidates if when(run) < when(review)]
+    if preceding:
+        return max(preceding, key=when)
+    if len({run["difficult"] for run in candidates}) == 1:
+        return max(candidates, key=when)
+    return None
+
+
+def full_repo(objs, since, until):
+    """One repository's day figures and coverage, from its owned rows. The whole history is linked first (a request's
+    producing launch, a reviewer's reviewed attempt, a slice's runs); only then is each figure placed on its day."""
+    figures = DayFigures(since, until)
+    runs = launches(objs)
+    requests = {}
+    for run in runs:
+        requests.setdefault(run["request"], []).append(run)
+    works, reviews = [], []
+    for group in requests.values():
+        group.sort(key=when)
+        dated = [run for run in group if run["utc"] is not None]
+        for n, run in enumerate(dated):
+            count_launch(figures, run, retry=n > 0)
+        prod = deciding(group)
+        if judged(prod):
+            if prod["role"] == "reviewer":
+                reviews.append(prod)
+                figures.run(prod, "reviews")
+                figures.run(prod, "verdict." + prod["outcome"])
+            else:
+                figures.run(prod, "work")
+                figures.run(prod, "work.%s.%s" % (ladder_label(prod), prod["outcome"]))
+        elif prod["status"] == "ended":
+            figures.run(prod, "missing_verdicts")
+        # A request that was only turned away used no attempt: no slice reaches it and no review is of it.
+        if (prod["role"] == "implementer" and positive_integer(prod["attempt"])
+                and prod["status"] not in TURNED_AWAY):
+            works.append({"key": slice_key(prod["obj"]), "attempt": prod["attempt"], "difficult": prod["difficult"],
+                          "prod": prod, "utc": dated[0]["utc"] if dated else None, "index": prod["index"]})
+    attempts = {}
+    for work in works:
+        if work["attempt"] is not None:
+            attempts.setdefault((work["key"], work["attempt"]), []).append(work)
+    for review in reviews:
+        if review["utc"] is None:
+            continue
+        reviewed = reviewed_launch(review, attempts.get((slice_key(review["obj"]), review["attempt"]), []))
+        if reviewed:
+            model, pool = reviewed["model"], reviewed["pool"]
+        else:
+            model, pool = UNKNOWN, UNKNOWN
+        figures.review(review["date"], model, pool, review["outcome"] == "request_changes")
+    runs_by_slice, works_by_slice, rows = {}, {}, {}
+    for run in runs:
+        if run["utc"] is not None:
+            runs_by_slice.setdefault(slice_key(run["obj"]), []).append(run)
+    for work in works:
+        if work["utc"] is not None:
+            works_by_slice.setdefault(work["key"], []).append(work)
+    for obj in objs:
+        if obj.get("kind") == "slice":
+            rows[slice_key(obj)] = obj  # of several lines for one slice, the last in the file wins
+    for key, row in rows.items():
+        slice_figures(figures, row, runs_by_slice.get(key, []), works_by_slice.get(key, []))
+    dated = [run["date"] for run in runs if run["date"] is not None]
+    coverage = {
+        "last_activity": max(dated).isoformat() if dated else None,
+        "undated": sum(run["utc"] is None for run in runs),
+        "missing": sum(run["utc"] is None or UNKNOWN in (run["role"], run["model"], run["pool"]) for run in runs),
+        "conflicting": sum(run["conflict"] for run in runs),
+    }
+    return figures, coverage
+
+
+def empty_coverage():
+    """A repository with no ledger, or none read: no activity, and no missing, undated or conflicting evidence."""
+    return {"last_activity": None, "undated": 0, "missing": 0, "conflicting": 0}
+
+
+def sum_counts(many):
+    """The key-wise sum of several count objects; a key is present when one of them has it."""
+    out = {}
+    for counts in many:
+        for name, value in counts.items():
+            out[name] = out.get(name, 0) + value
+    return out
+
+
+def daily(root, repos, since, until, *, state_dirs=None, ownership_repos=None):
+    """The version-2 object of --full: per local day, repository, role, model and pool the counts, the reviewed
+    attempts' verdicts, the totals (per repository and "all") and each repository's coverage. Ledgers and ownership
+    are read as stats() reads them."""
+    since, until = day(since), day(until)
+    repos = list(dict.fromkeys(canonical_repo(repo) for repo in repos))
+    if ownership_repos is None:
+        ownership_repos = repo_list(os.path.expanduser("~"))
+    paths_by_repo = ledger_files(root, repos, ownership_repos, state_dirs)
+    selected = set(repos)
+    snapshots, owners, unreadable = open_ledgers(paths_by_repo, selected, full=True)
+    figures, coverage, lines = {}, {repo: empty_coverage() for repo in repos}, 0
+    for key, snapshot in snapshots.items():
+        items, skipped = snapshot
+        requested = (selected & owners[key]) - unreadable
+        owned, ambiguous = group_owned(items, owners[key])
+        lines += skipped + ambiguous
+        for repo in requested:
+            figures[repo], coverage[repo] = full_repo(owned.get(repo, ()), since, until)
+    rows = [{"date": d.isoformat(), "repo": repo, "role": role, "model": model, "pool": pool, "counts": counts}
+            for repo, fig in figures.items() for (d, role, model, pool), counts in fig.counts.items()]
+    rows.sort(key=lambda row: (row["date"], row["repo"], row["role"], row["model"], row["pool"]))
+    reviewed = [{"date": d.isoformat(), "repo": repo, "model": model, "pool": pool, "reviews": cell[0],
+                 "request_changes": cell[1]}
+                for repo, fig in figures.items() for (d, model, pool), cell in fig.reviewed.items()]
+    reviewed.sort(key=lambda row: (row["date"], row["repo"], row["model"], row["pool"]))
+    totals = {repo: sum_counts(row["counts"] for row in rows if row["repo"] == repo) for repo in repos}
+    totals[ALL] = sum_counts(row["counts"] for row in rows)
+    return {"version": FULL_VERSION, "since": since.isoformat(), "until": until.isoformat(), "repos": repos,
+            "days": rows, "reviewed": reviewed, "totals": totals, "coverage": coverage,
+            "skipped": {"ledgers": [repo for repo in repos if repo in unreadable], "lines": lines}}
+
+
+def full_table(obj):
+    """Daily launch and reviewed-model groups followed by totals and coverage."""
+    sk = obj["skipped"]
+    out = [
+        "attempt figures, %s to %s (local dates; a judgment is on its producing launch's day, a slice on its last run "
+        "day)" % (obj["since"], obj["until"]),
+        "repositories: " + (", ".join(obj["repos"]) or "none listed"),
+        "skipped: %d malformed, undated, or ambiguously owned line(s)" % sk["lines"]
+        + ("; unreadable ledger(s): " + ", ".join(sk["ledgers"]) if sk["ledgers"] else ""),
+    ]
+    out += ["", "date repo role model pool counts"]
+    for row in obj["days"]:
+        counts = " ".join(f"{name}={value}" for name, value in sorted(row["counts"].items()))
+        out.append("{date} {repo} {role} {model} {pool} ".format(**row) + counts)
+    out += ["", "date repo reviewed_model pool reviews request_changes"]
+    for row in obj["reviewed"]:
+        out.append("{date} {repo} {model} {pool} {reviews} {request_changes}".format(**row))
+    for repo in obj["repos"] + [ALL]:
+        out += ["", repo if repo != ALL else "all repositories"]
+        if repo in sk["ledgers"]:
+            out.append("  ledger unreadable: skipped")
+            continue
+        counts = obj["totals"][repo]
+        if not counts:
+            out.append("  no role runs in the range")
+        for name in sorted(counts):
+            value = counts[name]
+            out.append("  %-34s %s" % (name, "%g" % value if isinstance(value, float) else value))
+        if repo != ALL:
+            c = obj["coverage"][repo]
+            out.append("  coverage: last activity %s; undated %d, missing %d, conflicting %d"
+                       % (c["last_activity"] or "none", c["undated"], c["missing"], c["conflicting"]))
+    return "\n".join(out) + "\n"
 
 
 def frac(n, d):
@@ -628,6 +996,8 @@ def main(argv):
     ap.add_argument("--since", metavar="YYYY-MM-DD", help="the first local date (default: six days before --until)")
     ap.add_argument("--until", metavar="YYYY-MM-DD", help="the last local date (default: today)")
     ap.add_argument("--json", action="store_true", help="print the object of stats() instead of the table")
+    ap.add_argument("--full", action="store_true",
+                    help="the extended figures (version 2): every launch, attempt, fallback, review and slice")
     a = ap.parse_args(argv)
     dates = {}
     for name in ("since", "until"):
@@ -648,6 +1018,10 @@ def main(argv):
     repos = [selected] if selected is not None else listed
     root = os.path.abspath(os.environ.get("NOODLEBOT_DATA")
                            or os.path.join(os.path.expanduser("~"), ".local/share/noodlebot"))
+    if a.full:
+        obj = daily(root, repos, since, until, ownership_repos=listed)
+        sys.stdout.write(json.dumps(obj, indent=2, sort_keys=True) + "\n" if a.json else full_table(obj))
+        return 0
     obj = stats(root, repos, since, until, ownership_repos=listed)
     sys.stdout.write(json.dumps(obj, indent=2, sort_keys=True) + "\n" if a.json else table(obj))
     return 0
