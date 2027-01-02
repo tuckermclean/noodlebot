@@ -123,16 +123,17 @@ export function mount(doc = document, win = window) {
     root.innerHTML = html;
     const control = focusKey && root.querySelector && root.querySelector(`[data-focus-key="${focusKey}"]`);
     const date = focused && root.querySelector && root.querySelector(`input[type="date"][name="${focused.getAttribute('name')}"]`);
-    if (control && control.focus) control.focus();
+    // focus() scrolls the page to the element unless told not to; a redraw must not move the reader
+    if (control && control.focus) control.focus({ preventScroll: true });
     else if (focusKey && root.querySelectorAll) {
       const selected = parseViewState(win.location.hash).node;
       const node = selected && Array.from(root.querySelectorAll('[data-select]'))
         .find((el) => el.getAttribute('data-select') === selected);
-      if (node && node.focus) node.focus();
+      if (node && node.focus) node.focus({ preventScroll: true });
       else {
         const heading = selected && Array.from(root.querySelectorAll('[data-panel-heading]'))
           .find((el) => el.getAttribute('data-panel-heading') === selected);
-        if (heading && heading.focus) heading.focus();
+        if (heading && heading.focus) heading.focus({ preventScroll: true });
       }
     }
     else if (date) date.focus();
