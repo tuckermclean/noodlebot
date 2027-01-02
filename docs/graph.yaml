@@ -11,7 +11,7 @@ groups:
       - {name: Measurement, nodes: [C05, C10]}
   - system: Owner tools
     subsystems:
-      - {name: Models & Attempts, nodes: [W12, W13]}
+      - {name: Models & Attempts, nodes: [W12, W13, W18]}
       - {name: Operating status, nodes: [T11, S35, U09]}
       - {name: Project explorer, nodes: [W14, W15, W16, W17]}
   - system: Inference
@@ -22,6 +22,7 @@ groups:
   - system: Delivery
     subsystems:
       - {name: Session safety, nodes: [S60, S58, S64]}
+      - {name: Owner questions, nodes: [S67, S68, S69, S70, S71, S72, S73, S74, S75]}
       - {name: Merge controls, nodes: [G15]}
       - {name: Test reliability, nodes: [D37, D38, D39, D43]}
       - {name: End-to-end trials, nodes: [S37, S43]}
@@ -218,3 +219,13 @@ nodes:
   - {id: S62, track: now, name: fixture-readiness, deps: [S52], summary: "The harness registry checks a job’s fixture requirements inside the actual session sandbox and records bounded readiness evidence for that setup"}
   - {id: S63, track: now, name: gate-routing, deps: [S62], summary: "The loop routes local gates by fixture readiness, accounts for bounded fallback across eligible runners and resumes waiting work when readiness changes"}
   - {id: S64, track: now, name: role-run-copy, deps: [S47], summary: "Guarded roles run tests and gates in a disposable copy of the exact candidate through one helper, the checkers and guard adapters write no bytecode, and the role instructions suppress bytecode and forbid deleting caches the role did not make, with the result check, rollback and limits unchanged"}
+  - {id: S67, track: now, name: pr-question-status, deps: [M01, G06], summary: "The loops.sh status and status.sh lists of what waits on the owner include the question, answer and failure markers of PR update and PR feedback units"}
+  - {id: S68, track: now, name: reversible-choices, deps: [S17], summary: "A session takes its recommendation on a reversible choice, lists it in the PR and goes on; owner-only classes are never such a choice, the reviewer judges the list and the owner reverses an entry with a comment"}
+  - {id: S69, track: now, name: answer-check, deps: [S68], summary: "Written answering rules in the repository, an answerer prompt with a reusable prefix and a deterministic check that refuses a stale, ungrounded, partial or owner-only proposed answer"}
+  - {id: S70, track: now, name: answer-shadow, deps: [S52, C07, S69], summary: "A new question starts a separate read-only answerer in an optional role binding; its checked proposal is recorded and shown, never posted"}
+  - {id: S71, track: now, name: answer-live, deps: [S70, U01], summary: "With the owner's setting a checked answer is posted under its rule and restarts the unit, with one automatic retry, an owner override and no standing as owner approval"}
+  - {id: S72, track: now, name: fault-park, deps: [U01], summary: "A session reports an environment or tooling fault instead of a question; the loop files one issue per fault, parks the unit and releases it on the owner's confirmation"}
+  - {id: S73, track: now, name: start-checks, deps: [S72], summary: "Each start runs named environment checks; a failing one parks the unit on a fault that is released only when the same check passes"}
+  - {id: S74, track: now, name: review-repair, deps: [S34], summary: "Each new independent review finding gets one guarded test-first repair cycle and a fresh review, and a repeated finding goes to the owner"}
+  - {id: S75, track: now, name: spec-stuck-points, deps: [S16, G13], summary: "A spec PR's review and triage name where a builder could get stuck, and an unsettled point is settled in the spec before any build"}
+  - {id: W18, track: now, name: answerer-attempts, deps: [S70, W13], summary: "The public data and Models & attempts show the answerer's runs, models, efforts, cache usage, decisions and outcomes"}

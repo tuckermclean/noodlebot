@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | S51, C06, S45, S61 | C05, S46, S55, S59, S62 | M |
+| now | S51, C06, S45, S61 | C05, S46, S55, S59, S62, S70 | M |
 
 **Owns:** target activation in `scheduler/loop.sh`, `scheduler/run-session.sh`, `scheduler/harness.py`, the harness backends, capacity, pickup and reporting consumers, legacy runtime readers `scheduler/models.py` and `scheduler/catalog.py`, the role-dispatch skills and templates, and the cutover tests, fixtures and operator documentation.
 **Resolves:** #440, #345

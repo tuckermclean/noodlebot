@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| now | W12 | none | M |
+| now | W12 | W18 | M |
 
 **Owns:** Models & attempts in `site/views.js`, `site/app.js`, `site/style.css`, `site/test/ladder.test.mjs`, `scheduler/site-w13.test.sh`, its fixture and Makefile entry, and the reconciliation procedure in README.md.
 **Resolves:** #296
