@@ -12,11 +12,11 @@ groups:
   - system: Owner tools
     subsystems:
       - {name: Models & Attempts, nodes: [W12, W13]}
-      - {name: Operating status, nodes: [T11, S35, U09]}
+      - {name: Operating status, nodes: [T11, S35, U09, S66]}
       - {name: Project explorer, nodes: [W14, W15, W16, W17]}
   - system: Inference
     subsystems:
-      - {name: Routing, nodes: [S52, S59, S62, S63]}
+      - {name: Routing, nodes: [S52, S59, S62, S63, S65]}
       - {name: Quotas, nodes: [S46, T10, S56]}
       - {name: Provider connections, nodes: [S53, S55]}
   - system: Delivery
@@ -217,4 +217,6 @@ nodes:
   - {id: D41, track: now, name: local-gate-comparison, deps: [D40], summary: "An offline tool runs the same two revisions' large test runs together and one at a time and records wall time with queueing, CPU time, processes, passing evidence, first failed events and scratch high-water, and the node's recorded comparison says whether contention or scratch capacity explains the failures and whether the slot should be on"}
   - {id: S62, track: now, name: fixture-readiness, deps: [S52], summary: "The harness registry checks a job’s fixture requirements inside the actual session sandbox and records bounded readiness evidence for that setup"}
   - {id: S63, track: now, name: gate-routing, deps: [S62], summary: "The loop routes local gates by fixture readiness, accounts for bounded fallback across eligible runners and resumes waiting work when readiness changes"}
+  - {id: S65, track: now, name: subscription-ranking, deps: [S52], summary: "Two owner settings, both off by default, rank subscriptions on the usage windows they all report and break an exact tie by fewer running and pending claims; every hold and limit still applies to every window, each selection records why a pool won, and a full preferred pool is shown to fall back in the same pass"}
+  - {id: S66, track: now, name: start-wait-view, deps: [S65], summary: "A read-only view tells no eligible work from a held start and an idle compatible pool: it names the control that holds each waiting unit, each pool's own hold and why the last selection chose its pool"}
   - {id: S64, track: now, name: role-run-copy, deps: [S47], summary: "Guarded roles run tests and gates in a disposable copy of the exact candidate through one helper, the checkers and guard adapters write no bytecode, and the role instructions suppress bytecode and forbid deleting caches the role did not make, with the result check, rollback and limits unchanged"}
