@@ -22,6 +22,9 @@ never reads the working tree. Standard library only.
 import importlib.util
 import os
 import re
+import sys
+
+sys.dont_write_bytecode = True
 
 REGIME_EXTRA = ["AGENTS.md", ".noodlebot/roles.yaml"]
 

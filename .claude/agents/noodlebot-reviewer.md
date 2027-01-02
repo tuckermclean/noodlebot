@@ -18,6 +18,7 @@ The brief path; the base, RED and head SHAs; the RED and GREEN evidence (command
 4. **Spec conformance:** the diff makes the node spec's numbered changes and nothing else.
 5. **Principles and traps** (`SPEC.md` §1, `AGENTS.md`): nothing names one repository; no credential printed, logged or committed; a failing part does not stop the loop; scripts a running loop executes are replaced by rename; a wait loop fetches a fresh token per poll; no closing keyword where nothing should close.
 6. **GREEN:** re-run the red target and the quick gate (`TEST_JOBS=2 make test TESTS="<files>"`) at head; the whole suite's evidence is the PR's CI run.
+   - Role sessions run the red targets and the quick gate through `run-in-copy.py` (`python3 -I -B <helper path> -- <command> [args]`, from a folder of the worktree).
    - Local test runs: run the quick gate with `TEST_JOBS=2`, one test runner at a time, and never a whole suite with its cache off. A script that repeats the tests (a mutation sweep) applies each mutant in a scratch copy of the tree, outside the node's worktree and removed after the sweep, never in the node's own worktree; it makes one run at a time, one test file at a time, and `git status` shows the worktree clean after it.
 
 ## Verdict (≤ 40 lines)
