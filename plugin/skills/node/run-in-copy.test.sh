@@ -307,4 +307,37 @@ else
 	fail "S64-AC-2: stale linked worktree index checksum and mtime ($(why))"
 fi
 
+fresh options
+run "$candidate" -- sh -c 'echo started; echo report >"${1#--output=}"' x --output="$candidate/report"
+if [ "$rc" = 125 ] && grep -q '^run-in-copy: error:' "$tmp/err" &&
+	[ ! -s "$tmp/out" ] && [ ! -e "$candidate/report" ]; then
+	pass "S64-AC-2: refuses an output option naming a source path before execution"
+else
+	fail "S64-AC-2: refuses an output option naming a source path ($(why); $(cat "$tmp/out"))"
+fi
+run "$candidate" -- sh -c 'echo ok >"${1#KEY=}" && cat "relative value"' x 'KEY=relative value'
+if [ "$rc" = 0 ] && grep -qx ok "$tmp/out" && [ ! -e "$candidate/relative value" ]; then
+	pass "S64-AC-2: relative assignment runs inside the copy"
+else
+	fail "S64-AC-2: relative assignment runs inside the copy ($(why))"
+fi
+
+fresh filtered
+git -C "$candidate" config --local filter.strip.clean 'sed "/^# generated$/d"' || exit 1
+echo 'document filter=strip' >"$candidate/.gitattributes"
+printf "# generated\nbody\n" >"$candidate/document"
+git -C "$candidate" add .gitattributes document || exit 1
+git -C "$candidate" commit -qm filtered || exit 1
+touch -t 200001010000 "$candidate/document" || exit 1
+git -C "$candidate" status --porcelain >"$tmp/status" && [ ! -s "$tmp/status" ] || { cat "$tmp/status"; exit 1; }
+index=$(git -C "$candidate" rev-parse --absolute-git-dir)/index
+cp "$index" "$tmp/filter.index" || exit 1
+tree=$(cd "$candidate" && export GIT_INDEX_FILE="$tmp/filter.index" && git add -A && git write-tree) || exit 1
+run "$candidate" -- git status --porcelain
+if [ "$rc" = 0 ] && cmp -s "$tmp/status" "$tmp/out" && grep -Fq "$(printf %.12s "$tree")" "$tmp/err"; then
+	pass "S64-AC-1: local clean filter governs status and reported tree"
+else
+	fail "S64-AC-1: clean filter expected clean status and tree $tree, saw $(cat "$tmp/out") ($(why))"
+fi
+
 [ "$fails" -eq 0 ]
